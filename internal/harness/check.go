@@ -47,6 +47,8 @@ type Trigger struct {
 }
 
 type Input struct {
+	Bibliography []paper.Reference `json:"bibliography,omitempty"`
+
 	References  []graph.Node       `json:"references,omitempty"`
 	Lines       []string           `json:"paper_lines"`
 	Attachments []paper.Attachment `json:"attachments"`

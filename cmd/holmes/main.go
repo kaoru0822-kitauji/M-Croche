@@ -30,7 +30,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: holmes review|stream|gate|eval|audit [flags]")
+		return errors.New("usage: holmes review|stream|gate|eval|audit|render|sample [flags]")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -85,6 +85,23 @@ func run(args []string) error {
 			return err
 		}
 		return loop.Run(ctx, c, papers)
+	case "render":
+		path := f.String("review", "", "frozen review.json")
+		out := f.String("out", "", "Markdown path")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		return render(*path, *out)
+	case "sample":
+		root := f.String("run", "", "stream directory")
+		out := f.String("out", "", "queue path")
+		k := f.Int("random", 1, "number sampled uniformly")
+		m := f.Int("disputed", 1, "additional disputed reviews")
+		expert := f.String("expert", "", "annotations by paper ID, each an array of category, line, comment objects")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		return sample(*root, *out, *expert, *k, *m)
 	case "audit":
 		root := f.String("run", "", "run directory")
 		expert := f.String("expert", "", "expert audit JSON")

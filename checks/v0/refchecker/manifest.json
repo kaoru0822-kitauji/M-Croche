@@ -3,7 +3,7 @@
   "kind": "deterministic_code",
   "status": "active",
   "trigger": {
-    "pattern": "(?i)(doi\\s*:|doi\\.org/|\\\\cite)"
+    "pattern": "(?i)(doi\\s*:|doi\\.org/|\\\\cite|r\\s*eferences|bibliography|\\\\bibitem|@\\w+\\{)"
   },
   "entrypoint": [
     "python3",

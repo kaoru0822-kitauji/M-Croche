@@ -66,12 +66,21 @@ func Inspect(root string) (map[string]string, error) {
 	return files, err
 }
 
-// RunCode accepts a relative Python entrypoint, never shell commands.
-func RunCode(ctx context.Context, files map[string]string, name string) ([]byte, error) {
-	if _, ok := files[name]; !ok || !strings.HasSuffix(name, ".py") || strings.HasPrefix(name, "-") {
-		return nil, errors.New("invalid code entrypoint")
+// RunPython stages only files supplied by the caller. The script and staged
+// files share the same read-only sandbox and process-group limits as plugins.
+func RunPython(ctx context.Context, files map[string]string, code string, seconds int) ([]byte, error) {
+	if seconds == 0 {
+		seconds = 5
 	}
-	return Run(ctx, []string{"python3", name}, files, nil, 5*time.Second)
+	if seconds < 1 || seconds > 10 || len(code) > 16384 || strings.TrimSpace(code) == "" {
+		return nil, errors.New("invalid script or timeout (1-10 seconds)")
+	}
+	staged := make(map[string]string, len(files)+1)
+	for name, text := range files {
+		staged[name] = text
+	}
+	staged["verify.py"] = code
+	return Run(ctx, []string{"python3", "verify.py"}, staged, nil, time.Duration(seconds)*time.Second)
 }
 
 func Run(ctx context.Context, entry []string, files map[string]string, input []byte, timeout time.Duration) ([]byte, error) {

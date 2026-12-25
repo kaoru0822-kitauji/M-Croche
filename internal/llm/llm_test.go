@@ -54,3 +54,15 @@ func TestChat(t *testing.T) {
 		})
 	}
 }
+
+func TestImagePayload(t *testing.T) {
+	msg := Message{Role: "user", Content: "figure", Image: []byte("png")}
+	b, err := json.Marshal(payload([]Message{msg}))
+	if err != nil || !strings.Contains(string(b), `"image_url":{"url":"data:image/png;base64,cG5n"}`) || !strings.Contains(string(b), `"text":"figure"`) {
+		t.Fatal(err, string(b))
+	}
+	trace, _ := json.Marshal(msg)
+	if strings.Contains(string(trace), "cG5n") {
+		t.Fatal("image bytes persisted in trace")
+	}
+}

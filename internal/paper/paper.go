@@ -1,12 +1,10 @@
 package paper
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -16,10 +14,17 @@ import (
 )
 
 type Attachment struct {
+	Data []byte `json:"-"`
 	Name string `json:"name"`
 	Text string `json:"text,omitempty"`
 }
 type Bundle struct {
+	Sections   []Section   `json:"sections"`
+	Figures    []Figure    `json:"figures"`
+	Tables     []Figure    `json:"tables"`
+	References []Reference `json:"references"`
+	Parser     string      `json:"parser"`
+
 	Authors      []string     `json:"authors,omitempty"`
 	Institutions []string     `json:"institutions,omitempty"`
 	ID           string       `json:"id"`
@@ -36,6 +41,7 @@ var validID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
 func Load(dir string) (Bundle, error) {
 	var p Bundle
+	var bib []string
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -55,13 +61,17 @@ func Load(dir string) (Bundle, error) {
 			return nil
 		}
 		switch strings.ToLower(filepath.Ext(name)) {
-		case ".csv", ".xlsx":
+		case ".bib", ".bbl":
+			bib = append(bib, path)
+		case ".csv", ".tsv", ".xlsx":
 			a := Attachment{Name: name}
-			if strings.HasSuffix(strings.ToLower(name), ".csv") {
-				data, err := os.ReadFile(path)
-				if err != nil {
-					return err
-				}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if strings.EqualFold(filepath.Ext(name), ".xlsx") {
+				a.Data = data
+			} else {
 				a.Text = string(data)
 			}
 			p.Attachments = append(p.Attachments, a)
@@ -86,7 +96,7 @@ func Load(dir string) (Bundle, error) {
 	if _, err := time.Parse(time.DateOnly, p.Date); err != nil || !validID.MatchString(p.ID) {
 		return p, errors.New("invalid paper id or submission date")
 	}
-	for _, ext := range []string{".tex", ".md", ".txt", ".pdf"} {
+	for _, ext := range []string{".tex", ".html", ".md", ".txt", ".pdf"} {
 		path := filepath.Join(dir, "manuscript"+ext)
 		b, err := os.ReadFile(path)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -95,34 +105,46 @@ func Load(dir string) (Bundle, error) {
 		if err != nil {
 			return p, err
 		}
+		p.Parser = ext[1:]
+		text := strings.ReplaceAll(string(b), "\r\n", "\n")
+		images := dir
 		if ext == ".pdf" {
-			b, err = pdfText(path, b)
+			text, images, p.Parser, err = parsePDF(path, b)
 			if err != nil {
 				return p, err
 			}
 		}
-		if len(b) == 0 {
+		if ext == ".html" {
+			text = htmlText(text)
+		}
+		if strings.TrimSpace(text) == "" {
 			return p, errors.New("empty manuscript")
 		}
-		p.Lines = strings.Split(strings.TrimSuffix(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n"), "\n")
+		if ext == ".tex" && !strings.Contains(text, "\\bibitem") {
+			for _, file := range bib {
+				if filepath.Ext(file) == ".bbl" {
+					bib = []string{file}
+					break
+				}
+			}
+			for _, file := range bib {
+				data, err := os.ReadFile(file)
+				if err != nil {
+					return p, err
+				}
+				text += "\n## References\n" + string(data)
+			}
+		}
+		if err := p.index(text, images); err != nil {
+			return p, err
+		}
+		if ext == ".pdf" {
+			// Publish the normalized document separately from the immutable converter output.
+			if err := store.Write(filepath.Join(images, "manuscript.md"), []byte(strings.Join(p.Lines, "\n")+"\n")); err != nil {
+				return p, err
+			}
+		}
 		return p, nil
 	}
 	return p, fmt.Errorf("missing manuscript in %s", dir)
-}
-
-func pdfText(path string, data []byte) ([]byte, error) {
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		return nil, err
-	}
-	file := filepath.Join(cache, "holmes", fmt.Sprintf("%x.txt", sha256.Sum256(data)))
-	b, err := os.ReadFile(file)
-	if !errors.Is(err, fs.ErrNotExist) {
-		return b, err
-	}
-	b, err = exec.Command("pdftotext", "-layout", path, "-").Output()
-	if err != nil {
-		return nil, err
-	}
-	return b, store.Write(file, b)
 }

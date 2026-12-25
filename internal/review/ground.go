@@ -1,0 +1,80 @@
+package review
+
+import (
+	"context"
+	"regexp"
+	"strings"
+	"sync"
+
+	"github.com/Mila/Holmes/internal/graph"
+	"github.com/Mila/Holmes/internal/paper"
+)
+
+type Grounding struct {
+	Queries int            `json:"queries"`
+	Hits    map[string]int `json:"eligible_records"`
+	Matches map[string]int `json:"matched_references"`
+}
+
+var doi = regexp.MustCompile(`(?i)10\.[0-9]{4,9}/[^\s]+`)
+var punctuation = regexp.MustCompile(`[^\pL\pN]+`)
+
+func normalized(s string) string { return strings.ToLower(punctuation.ReplaceAllString(s, "")) }
+
+// Preserve bibliography order regardless of request completion order.
+func ground(ctx context.Context, p paper.Bundle, g *graph.Graph) ([]graph.Node, Grounding, error) {
+	var queries []string
+	seen := map[string]bool{}
+	add := func(q string) {
+		q = strings.TrimRight(q, ".,;}")
+		if len(q) > 3 && len(q) <= 400 && !seen[q] && len(queries) < 64 {
+			queries = append(queries, q)
+			seen[q] = true
+		}
+	}
+	for _, r := range p.References {
+		if r.DOI != "" {
+			add(r.DOI)
+		} else if r.Title != "" {
+			add(r.Title)
+		} else if r.Arxiv != "" {
+			add(r.Arxiv)
+		}
+	}
+	for _, id := range doi.FindAllString(strings.Join(p.Lines, "\n"), 16) {
+		add(id)
+	}
+	stats := Grounding{Queries: len(queries), Hits: map[string]int{}, Matches: map[string]int{}}
+	rows := make([][]graph.Node, len(queries))
+	errs := make([]error, len(queries))
+	var wg sync.WaitGroup
+	for k := 0; k < min(3, len(queries)); k++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := k; i < len(queries); i += 3 {
+				rows[i], errs[i] = g.Search(ctx, p.Date, queries[i])
+			}
+		}()
+	}
+	wg.Wait()
+	var records []graph.Node
+	for i, hits := range rows {
+		if errs[i] != nil {
+			return nil, stats, errs[i]
+		}
+		found := map[string]bool{}
+		for _, n := range hits {
+			stats.Hits[n.Provider]++
+			if !strings.EqualFold(n.ID, queries[i]) && normalized(n.Title) != normalized(queries[i]) {
+				continue
+			}
+			if !found[n.Provider] {
+				stats.Matches[n.Provider]++
+				found[n.Provider] = true
+			}
+			records = append(records, n)
+		}
+	}
+	return records, stats, nil
+}

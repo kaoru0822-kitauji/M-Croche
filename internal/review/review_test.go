@@ -59,14 +59,14 @@ func TestSpecialistToolTurns(t *testing.T) {
 			return
 		}
 		n := len(req.Messages)
-		if n == 2 || n == 4 {
+		if n <= 12 {
 			if !strings.Contains(string(req.Tools), "query_graph") || !strings.Contains(string(req.Tools), "search_text") {
 				t.Error("missing read-only tools")
 			}
 			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"%d","type":"function","function":{"name":"search_text","arguments":"{\"q\":\"claim\"}"}}]}}]}`, n)
 			return
 		}
-		if n != 6 || len(req.Tools) != 0 {
+		if n != 15 || len(req.Tools) != 0 {
 			t.Error("expected final JSON-only turn")
 		}
 		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"{\"findings\":[]}"}}]}`)
@@ -84,7 +84,7 @@ func TestSpecialistToolTurns(t *testing.T) {
 		t.Fatal(err, a)
 	}
 	for _, tr := range traces {
-		if len(tr.Messages) != 7 || tr.Messages[3].Role != "tool" || tr.Messages[5].Content != "1: Claim\n" {
+		if len(tr.Messages) != 16 || tr.Messages[3].Role != "tool" || tr.Messages[5].Content != "1: Claim\n" {
 			t.Error(tr)
 		}
 	}

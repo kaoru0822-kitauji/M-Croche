@@ -3,6 +3,7 @@ package llm
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +48,7 @@ type Call struct {
 	} `json:"function"`
 }
 type Message struct {
+	Image     []byte `json:"-"`
 	Role      string `json:"role"`
 	Content   string `json:"content"`
 	Reasoning string `json:"reasoning_content,omitempty"`
@@ -55,6 +57,7 @@ type Message struct {
 }
 
 type endpoint struct {
+	Vision     *bool   `json:"vision"`
 	Base       string  `json:"endpoint"`
 	Model      string  `json:"model"`
 	KeyFile    string  `json:"key_file"`
@@ -119,8 +122,33 @@ func connect(p endpoint, key string) (*Client, error) {
 
 var transport = &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
+func (c *Client) Vision() bool {
+	if c.pin.Vision != nil {
+		return *c.pin.Vision
+	}
+	return strings.Contains(strings.ToLower(c.pin.Model), "minimax-m4")
+}
+
+// Keep image bytes out of durable conversation traces.
+func payload(messages []Message) []any {
+	out := make([]any, len(messages))
+	for i, m := range messages {
+		out[i] = m
+		if len(m.Image) > 0 {
+			out[i] = map[string]any{"role": m.Role, "content": []any{
+				map[string]string{"type": "text", "text": m.Content},
+				map[string]any{"type": "image_url", "image_url": map[string]string{"url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(m.Image)}},
+			}}
+		}
+	}
+	return out
+}
 func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMessage, meter *Usage) (Message, error) {
-	body := map[string]any{"model": c.pin.Model, "messages": messages, "max_tokens": 16384, "temperature": 0.3, "top_p": 0.95}
+	body := map[string]any{"model": c.pin.Model, "messages": payload(messages), "max_tokens": 16384, "temperature": 0.3, "top_p": 0.95}
+	// Optional for OpenAI-compatible reasoning endpoints with costly tool turns.
+	if effort := os.Getenv("HOLMES_REASONING_EFFORT"); effort != "" {
+		body["reasoning_effort"] = effort
+	}
 	if len(tools) > 0 {
 		body["tools"] = tools
 	} else {

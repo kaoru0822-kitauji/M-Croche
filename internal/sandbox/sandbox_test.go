@@ -81,7 +81,7 @@ except OSError:
     pass
 print(os.getpid(),flush=True)
 while True: pass`, path, listener.Addr().(*net.TCPAddr).Port)
-	out, err := Run(t.Context(), []string{"python3", "run.py"}, map[string]string{"run.py": script}, nil, time.Second)
+	out, err := RunPython(t.Context(), map[string]string{"run.py": "readonly"}, script, 1)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("isolation failed: %v", err)
 	}

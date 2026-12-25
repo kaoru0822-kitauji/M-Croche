@@ -17,6 +17,10 @@ import (
 )
 
 type Node struct {
+	Provider  string   `json:"provider,omitempty"`
+	Authors   []string `json:"authors,omitempty"`
+	Retracted bool     `json:"retracted,omitempty"`
+
 	ID        string `json:"id"`
 	Title     string `json:"title"`
 	PubDate   string `json:"pub_date"`

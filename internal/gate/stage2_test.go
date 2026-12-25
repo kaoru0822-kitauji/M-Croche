@@ -11,8 +11,10 @@ import (
 
 	v0 "github.com/Mila/Holmes/checks/v0"
 	"github.com/Mila/Holmes/internal/evolve"
+	"github.com/Mila/Holmes/internal/graph"
 	"github.com/Mila/Holmes/internal/harness"
 	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/Holmes/internal/paper"
 )
 
 func seedVersion(t *testing.T) harness.Version {
@@ -177,4 +179,43 @@ func TestMergePreservesBothSuites(t *testing.T) {
 	if r := Verify(t.Context(), v, p, nil, ""); r.Adopted || r.Regression != "regressed" {
 		t.Fatal(r)
 	}
+}
+
+func TestBibliographyGrounding(t *testing.T) {
+	v := seedVersion(t)
+	for _, c := range v.Checks {
+		if c.ID != "refchecker" {
+			continue
+		}
+		title := "A rigorous experiment with controls"
+		in := harness.Input{Lines: []string{"References", "Smith. " + title + ". Journal, 2019."}, Bibliography: []paper.Reference{{Line: 2, Title: title, Authors: "Smith", Year: "2019"}}}
+		for _, tc := range []struct {
+			record graph.Node
+			want   int
+		}{
+			{graph.Node{}, 0},
+			{graph.Node{Title: title, Authors: []string{"Smith"}, PubDate: "2019-01-01"}, 0},
+			{graph.Node{Title: title, Authors: []string{"SmithJames"}, PubDate: "2019-01-01"}, 0},
+			{graph.Node{Title: title, Authors: []string{"Смит"}, PubDate: "2019-01-01"}, 0},
+			{graph.Node{Title: title, Authors: []string{"Other"}, PubDate: "2005-01-01"}, 0},
+			{graph.Node{Title: title, Authors: []string{"Jones"}, PubDate: "2019-01-01"}, 1},
+			{graph.Node{Title: title, PubDate: "2019-01-01", Retracted: true}, 1},
+		} {
+			if tc.record.Title != "" {
+				in.References = []graph.Node{tc.record}
+				if tc.want == 1 {
+					second := tc.record
+					second.Provider = "openalex"
+					in.References[0].Provider = "crossref"
+					in.References = append(in.References, second)
+				}
+			}
+			out, err := c.Run(t.Context(), in)
+			if err != nil || len(out.Findings) != tc.want {
+				t.Fatal(out, err)
+			}
+		}
+		return
+	}
+	t.Fatal("missing plugin")
 }

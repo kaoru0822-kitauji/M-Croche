@@ -76,17 +76,42 @@ func TestSearchTemporalCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := g.search(t.Context(), srv.URL, "2021-02-01", "topic")
+	rows, err := g.provider(t.Context(), "crossref", srv.URL, "2021-02-01", "topic")
 	if err != nil || len(rows) != 2 {
 		t.Fatal(rows, err)
 	}
 	srv.Close()
-	rows, err = g.search(t.Context(), srv.URL, "2020-01-01", "topic")
+	rows, err = g.provider(t.Context(), "crossref", srv.URL, "2020-01-01", "topic")
 	if err != nil || len(rows) != 1 || rows[0].ID != "old" {
 		t.Fatal(rows, err)
 	}
-	rows, err = g.search(t.Context(), srv.URL, "2020-01-01", "offline")
+	rows, err = g.provider(t.Context(), "crossref", srv.URL, "2020-01-01", "offline")
 	if err != nil || len(rows) != 0 {
 		t.Fatal(rows, err)
+	}
+}
+
+func TestOpenAlexCutoff(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"results":[
+ {"id":"A","title":"First","publication_date":"2023-12-31","is_retracted":true,"updated_date":"2024-04-04"},
+ {"id":"B","title":"Second","publication_date":"2024-02"},
+ {"id":"C","title":"Third","publication_year":2024},
+ {"id":"D","title":"Undated"}]}`)
+	}))
+	defer srv.Close()
+	g, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		date  string
+		count int
+	}{{"2024-12-31", 3}, {"2024-02-29", 2}, {"2024-02-28", 1}} {
+		rows, err := g.provider(t.Context(), "openalex", srv.URL, tc.date, "topic")
+		if err != nil || len(rows) != tc.count || rows[0].Retracted != (tc.count == 3) {
+			t.Fatal(rows, err)
+		}
+		srv.Close()
 	}
 }

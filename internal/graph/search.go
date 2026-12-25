@@ -11,79 +11,187 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Mila/Holmes/internal/store"
 )
 
-type work struct {
-	DOI       string   `json:"DOI"`
+type dateParts struct {
+	Parts [][]int `json:"date-parts"`
+}
+type crossWork struct {
+	DOI       string
 	Titles    []string `json:"title"`
-	Published struct {
-		Parts [][]int `json:"date-parts"`
-	} `json:"published"`
+	Author    []struct{ Family string }
+	Published dateParts
+	Updates   []struct {
+		Type    string
+		Updated dateParts
+	} `json:"updated-by"`
+}
+type alexWork struct {
+	ID, DOI, Title string
+	Date           string `json:"publication_date"`
+	Year           int    `json:"publication_year"`
+	Authorships    []struct {
+		Author struct {
+			Name string `json:"display_name"`
+		}
+	}
+	Retracted bool   `json:"is_retracted"`
+	Updated   string `json:"updated_date"`
 }
 
-// Search caches provider records, never cutoff decisions. Missing dates
-// are excluded and partial dates resolve to their latest possible day.
-func (g *Graph) Search(ctx context.Context, date, q string) ([]Node, error) {
-	return g.search(ctx, "https://api.crossref.org/works", date, q)
-}
-func (g *Graph) search(ctx context.Context, base, date, q string) ([]Node, error) {
-	if !valid(date) || strings.TrimSpace(q) == "" {
-		return nil, errors.New("invalid literature query")
+func latest(parts []int) string {
+	if len(parts) == 0 || len(parts) > 3 || parts[0] <= 0 {
+		return ""
 	}
-	key := fmt.Sprintf("%x.json", sha256.Sum256([]byte(base+q)))
-	path := filepath.Join(g.dir, "cache", key)
-	var records []work
-	if err := store.Read(path, &records); errors.Is(err, os.ErrNotExist) {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		params := url.Values{"query.bibliographic": {q}, "rows": {"5"}, "select": {"DOI,title,published"}}
-		req, err := http.NewRequestWithContext(ctx, "GET", base+"?"+params.Encode(), nil)
+	y, m, d := parts[0], 12, 31
+	if len(parts) >= 2 {
+		m = parts[1]
+		d = time.Date(y, time.Month(m)+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	}
+	if len(parts) == 3 {
+		d = parts[2]
+	}
+	date := fmt.Sprintf("%04d-%02d-%02d", y, m, d)
+	if !valid(date) {
+		return ""
+	}
+	return date
+}
+func (d dateParts) date() string {
+	if len(d.Parts) == 0 {
+		return ""
+	}
+	return latest(d.Parts[0])
+}
+func isoDate(date string) string {
+	var parts []int
+	for _, s := range strings.Split(date, "-") {
+		n, err := strconv.Atoi(s)
 		if err != nil {
-			return nil, err
+			return ""
 		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return g.Query(date, q).Nodes, nil
-		}
-		defer resp.Body.Close()
-		var data struct{ Message struct{ Items []work } }
-		if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&data) != nil {
-			return g.Query(date, q).Nodes, nil
-		}
-		records = data.Message.Items
-		if err := store.JSON(path, records); err != nil {
-			return nil, err
-		}
-	} else if err != nil {
+		parts = append(parts, n)
+	}
+	return latest(parts)
+}
+
+// Only provider payloads are cached. Reapply the temporal filter on every read.
+func decodeWorks(raw []byte, provider, asOf string) ([]Node, error) {
+	var data struct {
+		Message struct{ Items []crossWork }
+		Results []alexWork
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
 		return nil, err
 	}
 	var hits []Node
-	for _, w := range records {
-		if w.DOI == "" || len(w.Titles) == 0 || len(w.Published.Parts) == 0 {
-			continue
+	add := func(n Node) {
+		if n.ID == "" || n.Title == "" || !valid(n.PubDate) || n.PubDate > asOf {
+			return
 		}
-		d := w.Published.Parts[0]
-		if len(d) < 1 || len(d) > 3 {
-			continue
+		n.Text = n.Title
+		n.Provider = provider
+		n.Hash = fmt.Sprintf("%x", sha256.Sum256([]byte(n.Title)))
+		hits = append(hits, n)
+	}
+	if provider == "crossref" {
+		for _, w := range data.Message.Items {
+			if len(w.Titles) == 0 {
+				continue
+			}
+			n := Node{ID: w.DOI, Title: w.Titles[0], PubDate: w.Published.date(), SourceURL: "https://doi.org/" + w.DOI}
+			for _, a := range w.Author {
+				n.Authors = append(n.Authors, a.Family)
+			}
+			for _, u := range w.Updates {
+				if d := u.Updated.date(); u.Type == "retraction" && d != "" && d <= asOf {
+					n.Retracted = true
+				}
+			}
+			add(n)
 		}
-		y, m, day := d[0], 12, 31
-		if len(d) > 1 {
-			m = d[1]
-			day = time.Date(y, time.Month(m)+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	} else {
+		for _, w := range data.Results {
+			date := isoDate(w.Date)
+			if w.Date == "" {
+				date = latest([]int{w.Year})
+			}
+			id := strings.TrimPrefix(w.DOI, "https://doi.org/")
+			if id == "" {
+				id = w.ID
+			}
+			n := Node{ID: id, Title: w.Title, PubDate: date, SourceURL: w.ID}
+			for _, a := range w.Authorships {
+				n.Authors = append(n.Authors, a.Author.Name)
+			}
+			// An undated current retraction status cannot be projected into the past.
+			if updated := isoDate(strings.Split(w.Updated, "T")[0]); updated != "" && updated <= asOf {
+				n.Retracted = w.Retracted
+			}
+			add(n)
 		}
-		if len(d) > 2 {
-			day = d[2]
-		}
-		pub := fmt.Sprintf("%04d-%02d-%02d", y, m, day)
-		if !valid(pub) || pub > date {
-			continue
-		}
-		title := w.Titles[0]
-		hits = append(hits, Node{ID: w.DOI, Title: title, PubDate: pub, Text: title, SourceURL: "https://doi.org/" + w.DOI, Hash: fmt.Sprintf("%x", sha256.Sum256([]byte(title)))})
 	}
 	return hits, nil
+}
+
+func (g *Graph) Search(ctx context.Context, date, q string) ([]Node, error) {
+	if !valid(date) || strings.TrimSpace(q) == "" || len(q) > 1024 {
+		return nil, errors.New("invalid literature query")
+	}
+	var hits []Node
+	for _, provider := range []string{"crossref", "openalex"} {
+		rows, err := g.provider(ctx, provider, "https://api."+provider+".org/works", date, q)
+		if err != nil {
+			return nil, err
+		}
+		hits = append(hits, rows...)
+	}
+	if len(hits) == 0 {
+		return g.Query(date, q).Nodes, nil
+	}
+	return hits, nil
+}
+
+func (g *Graph) provider(ctx context.Context, name, base, date, q string) ([]Node, error) {
+	params := url.Values{"query.bibliographic": {q}, "rows": {"4"}}
+	if name == "openalex" {
+		params = url.Values{"search": {q}, "per_page": {"4"}}
+	}
+	target := base + "?" + params.Encode()
+	file := filepath.Join(g.dir, "cache", name, fmt.Sprintf("%x.json", sha256.Sum256([]byte(target))))
+	raw, err := os.ReadFile(file)
+	if err == nil {
+		return decodeWorks(raw, name, date)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(deadline, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, ctx.Err()
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return nil, nil
+	}
+	raw, err = io.ReadAll(io.LimitReader(res.Body, 2<<20))
+	if err != nil {
+		return nil, ctx.Err()
+	}
+	hits, err := decodeWorks(raw, name, date)
+	if err != nil {
+		return nil, nil
+	}
+	return hits, store.Write(file, raw)
 }
