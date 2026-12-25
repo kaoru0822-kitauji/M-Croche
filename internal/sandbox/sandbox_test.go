@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -23,6 +24,37 @@ func TestProcessLimits(t *testing.T) {
 	}
 	if err := run("print('x' * 300000)", 3*time.Second); err == nil {
 		t.Fatal("accepted oversized output")
+	}
+	err := run("import sys; print('x'*800, file=sys.stderr); raise TypeError('bad input')", 3*time.Second)
+	if err == nil || !strings.HasSuffix(err.Error(), "TypeError: bad input") || len(err.Error()) > len("exit status 1: ")+400 {
+		t.Fatalf("expected bounded traceback ending with exception: %v", err)
+	}
+}
+
+func TestInspectSkipsNonSources(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{".git/config", "src/__pycache__/cache", "big", "src/main.py", "image"} {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		body := "source"
+		if name == "image" {
+			body = "binary\x00"
+		}
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Truncate(filepath.Join(root, "big"), (8<<20)+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("src/main.py", filepath.Join(root, "linked.py")); err != nil {
+		t.Fatal(err)
+	}
+	files, err := Inspect(root)
+	if err != nil || len(files) != 1 || files["src/main.py"] != "source" {
+		t.Fatalf("inspected %d files: %v", len(files), err)
 	}
 }
 

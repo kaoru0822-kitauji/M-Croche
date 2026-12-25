@@ -60,7 +60,7 @@ func TestForensicSuites(t *testing.T) {
 func TestMaintenance(t *testing.T) {
 	v := seedVersion(t)
 	ledger := map[string]harness.Stats{"rngdetect": {Triggers: 5}}
-	c := evolve.Maintenance(v, ledger)
+	c := evolve.Maintenance(v, ledger, nil)
 	if c == nil || c.Trigger.MinLines == 0 {
 		t.Fatal("did not narrow")
 	}
@@ -70,7 +70,7 @@ func TestMaintenance(t *testing.T) {
 	}
 	v = p.Next(v)
 	ledger[c.ID] = harness.Stats{Hits: 2, FalseAlarms: 2}
-	retired := evolve.Maintenance(v, ledger)
+	retired := evolve.Maintenance(v, ledger, nil)
 	if retired == nil || retired.Status != "retired" {
 		t.Fatal("did not retire")
 	}
@@ -115,6 +115,48 @@ func TestPairedConfirmation(t *testing.T) {
 				t.Fatal(r, err)
 			}
 		})
+	}
+}
+
+func TestPairedSmallPoolWithAutomatedEvidence(t *testing.T) {
+	v := seedVersion(t)
+	for i, c := range v.Checks {
+		if c.ID != "paperconan" && c.ID != "rngdetect" {
+			v.Checks[i].Status = "retired"
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		var batch []struct {
+			Checks map[string]harness.Output `json:"automated_checks"`
+		}
+		if err := json.Unmarshal([]byte(req.Messages[1].Content), &batch); err != nil || len(batch) != 9 {
+			t.Error("invalid paired batch", err)
+			return
+		}
+		for i, id := range []string{"paperconan", "rngdetect"} {
+			if len(batch[3*i].Checks[id].Findings) == 0 {
+				t.Errorf("missing evidence from %s", id)
+			}
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"flags\":[true,false,false,true,false,false,true,false,false]}"}}]}`)
+	}))
+	defer srv.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOLMES_API_BASE", srv.URL)
+	t.Setenv("HOLMES_API_KEY", "test")
+	client, err := llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Proposal{Prompt: "review carefully", Tests: &v.Checks[0].Tests}
+	r, err := Evaluate(t.Context(), v, p, nil, "", client, 0, false)
+	if err != nil || !r.Adopted || r.Anchors != 6 || r.Offline.Calls != 2 {
+		t.Fatal(r, err)
 	}
 }
 

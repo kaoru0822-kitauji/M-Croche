@@ -117,17 +117,26 @@ var roles = []struct{ name, task string }{
 	{"Code-Forensics", "Verify implementations, supporting data and reproducibility. Compare executable behavior with stated methods."},
 }
 
+func executionEvidence(f harness.Finding) bool {
+	return f.CheckID != "" || f.EvidenceType == "check_plugin" || f.EvidenceType == "code_rerun"
+}
+
 func merge(a *Artifact, f harness.Finding) {
 	for i, old := range a.Findings {
+		if old.Category != f.Category {
+			continue
+		}
 		same := strings.EqualFold(strings.TrimSpace(f.Claim), strings.TrimSpace(old.Claim))
-		if !same && (old.Category != f.Category || !slices.ContainsFunc(f.Lines, func(l int) bool { return slices.Contains(old.Lines, l) })) {
+		if !same && !slices.ContainsFunc(f.Lines, func(l int) bool { return slices.Contains(old.Lines, l) }) {
 			continue
 		}
 		if old.Status != f.Status {
 			a.Friction = append(a.Friction, Friction{"panel_disagreement", old.Category, "conflicting verification of the same claim", 0})
-			if old.CheckID == "" {
-				a.Findings[i].Status = "unresolved"
-			}
+		}
+		if f.Status == "verified" && (old.Status != "verified" || executionEvidence(f) && !executionEvidence(old)) {
+			a.Findings[i] = f
+		} else if old.Status == "refuted" && f.Status == "unresolved" {
+			a.Findings[i] = f
 		}
 		return
 	}
@@ -275,10 +284,11 @@ func (s session) specialist(ctx context.Context, client *llm.Client, system, evi
 	var a Artifact
 	msgs := []llm.Message{{Role: "system", Content: system}, {Role: "user", Content: evidence}}
 	steps := 0
-	// Full short documents and automatic verification results are already in context.
-	for turn := 0; turn < 3; turn++ {
+	// Reserve the final turn for the structured report.
+	const turns = 3
+	for turn := 0; turn < turns; turn++ {
 		var available json.RawMessage
-		if turn == 0 && (strings.Contains(system, "Literature:") || slices.ContainsFunc(s.p.Attachments, func(a paper.Attachment) bool { return len(a.Text) > 4000 })) {
+		if turn < turns-1 {
 			available = tools
 		}
 		m, err := client.Chat(ctx, msgs, available, &a.Online)
@@ -295,7 +305,7 @@ func (s session) specialist(ctx context.Context, client *llm.Client, system, evi
 				Edge *graph.Edge `json:"edge"`
 			}
 			if err := llm.Decode(m.Content, &answer); err != nil || answer.Findings == nil {
-				if turn == 0 {
+				if turn < turns-1 {
 					msgs = append(msgs, llm.Message{Role: "user", Content: "Return a JSON object with the findings array only."})
 					continue
 				}

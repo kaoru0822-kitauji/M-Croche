@@ -21,6 +21,9 @@ func TestPaperBoundaries(t *testing.T) {
 	write("manuscript.md", "Summary")
 	write("code/labels.py", "")
 	write("code/private.csv", "")
+	if err := os.Symlink("../manuscript.md", filepath.Join(root, "code/link")); err != nil {
+		t.Fatal(err)
+	}
 	write("class_labels.csv", "class\na")
 	p, err := Load(root)
 	if err != nil || p.CodeDir == "" || len(p.Attachments) != 1 || p.Attachments[0].Name != "class_labels.csv" {

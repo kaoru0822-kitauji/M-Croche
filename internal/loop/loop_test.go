@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ import (
 	v0 "github.com/Mila/Holmes/checks/v0"
 	"github.com/Mila/Holmes/internal/evolve"
 	"github.com/Mila/Holmes/internal/graph"
+	"github.com/Mila/Holmes/internal/harness"
 	"github.com/Mila/Holmes/internal/llm"
 	"github.com/Mila/Holmes/internal/paper"
 	"github.com/Mila/Holmes/internal/review"
@@ -90,9 +92,16 @@ func TestResumeBetweenUpdates(t *testing.T) {
 	root := t.TempDir()
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 1 {
+		n := calls.Add(1)
+		if n == 1 {
 			w.WriteHeader(403)
 			return
+		}
+		if n >= 4 {
+			body, err := io.ReadAll(r.Body)
+			if err != nil || !strings.Contains(string(body), "TypeError: invalid argument") {
+				t.Errorf("missing plugin traceback in repair request %d: %v", n, err)
+			}
 		}
 		checks, err := v0.Checks()
 		if err != nil {
@@ -106,7 +115,10 @@ func TestResumeBetweenUpdates(t *testing.T) {
 			return
 		}
 		content := string(body)
-		if calls.Load() == 3 {
+		switch n {
+		case 3:
+			content = `{"lines":["raise TypeError('invalid argument')"]}`
+		case 5:
 			source, err := json.Marshal(map[string][]string{"lines": strings.Split(strings.TrimSpace(seed.Files["run.py"]), "\n")})
 			if err != nil {
 				t.Error(err)
@@ -145,8 +157,40 @@ func TestResumeBetweenUpdates(t *testing.T) {
 	if err := Run(t.Context(), cfg, papers); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Read(path, &state); err != nil || state.Round != 2 || len(state.Pending) != 0 || state.Offline.USD != 0.5 || state.Online.Calls != 1 {
+	if err := store.Read(path, &state); err != nil || state.Round != 3 || len(state.Pending) != 0 || state.Offline.USD != 1 || state.Online.Calls != 1 {
 		t.Fatalf("resumed %+v %v", state, err)
+	}
+}
+
+func TestRejectedMaintenanceSurvivesResume(t *testing.T) {
+	root := t.TempDir()
+	checks, err := v0.Checks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := harness.Version{Name: "v0"}
+	s := State{Active: v.Name, Block: 1, Ledger: map[string]harness.Stats{}}
+	for _, c := range checks {
+		if c.ID == "paperconan" || c.ID == "rngdetect" {
+			c.RequiredLines = 1000 // Narrowing would now skip the positive case.
+			v.Checks = append(v.Checks, c)
+			s.Ledger[c.ID] = harness.Stats{Triggers: 2}
+		}
+	}
+	if err := v.Publish(root, s.Ledger); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{1, 2, 2} {
+		if err := s.flush(t.Context(), Config{Root: root}, nil, ""); err != nil {
+			t.Fatal(err)
+		}
+		s = State{}
+		if err := store.Read(filepath.Join(root, "state.json"), &s); err != nil {
+			t.Fatal(err)
+		}
+		if s.Active != "v0" || s.Round != want || len(s.RejectedMaintenance) != want {
+			t.Fatalf("expected %d distinct rejections, got %+v", want, s)
+		}
 	}
 }
 

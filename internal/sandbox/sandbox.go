@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 type limited struct{ buf bytes.Buffer }
@@ -33,11 +35,11 @@ func Inspect(root string) (map[string]string, error) {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() {
-			return nil
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == "__pycache__") {
+			return filepath.SkipDir
 		}
 		if !d.Type().IsRegular() {
-			return errors.New("invalid code file")
+			return nil
 		}
 		name, err := filepath.Rel(root, path)
 		if err != nil {
@@ -48,11 +50,14 @@ func Inspect(root string) (map[string]string, error) {
 			return err
 		}
 		if info.Size() > int64((8<<20)-total) {
-			return errors.New("code bundle exceeds 8 MiB")
+			return nil
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
+		}
+		if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+			return nil
 		}
 		total += len(data)
 		files[name] = string(data)
@@ -123,6 +128,14 @@ func Run(ctx context.Context, entry []string, files map[string]string, input []b
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return out.buf.Bytes(), ctx.Err()
+		}
+		// Python tracebacks put the exception type and message at the end.
+		if detail := bytes.TrimSpace(stderr.buf.Bytes()); len(detail) > 0 {
+			detail = bytes.ReplaceAll(detail, []byte(filepath.Dir(dir)+"/"), []byte("<tmp>/"))
+			if len(detail) > 400 {
+				detail = detail[len(detail)-400:]
+			}
+			return nil, fmt.Errorf("%w: %s", err, bytes.ToValidUTF8(detail, nil))
 		}
 		return nil, err
 	}

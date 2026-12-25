@@ -50,10 +50,8 @@ func Load(dir string) (Bundle, error) {
 		if d.IsDir() {
 			if path == filepath.Join(dir, "code") {
 				p.CodeDir = path
+				return filepath.SkipDir
 			}
-			return nil
-		}
-		if strings.HasPrefix(filepath.ToSlash(name), "code/") {
 			return nil
 		}
 		switch strings.ToLower(filepath.Ext(name)) {

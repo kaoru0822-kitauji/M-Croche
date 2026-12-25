@@ -166,6 +166,14 @@ func (c Check) publish(parent string) error {
 	return nil
 }
 
+func lineCount(text string) int {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0
+	}
+	return strings.Count(text, "\n") + 1
+}
+
 func (t Trigger) Matches(in Input) bool {
 	if t.Venue != "" && t.Venue != in.Venue {
 		return false
@@ -173,7 +181,7 @@ func (t Trigger) Matches(in Input) bool {
 	if t.Suffix != "" {
 		found := false
 		for _, a := range in.Attachments {
-			if strings.HasSuffix(strings.ToLower(a.Name), strings.ToLower(t.Suffix)) && strings.Count(strings.TrimSpace(a.Text), "\n")+1 >= t.MinLines {
+			if strings.HasSuffix(strings.ToLower(a.Name), strings.ToLower(t.Suffix)) && lineCount(a.Text) >= t.MinLines {
 				found = true
 				break
 			}

@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -31,8 +33,17 @@ func TestAudit(t *testing.T) {
 	}
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		answer := `{"flags":[false,false,true,false,false,true,false,false,true,false,false]}`
-		if calls.Add(1) == 1 {
+		answer := `{"flags":[false,false,false,false,false,false,false,false,true,false,false]}`
+		switch calls.Add(1) {
+		case 1:
+			answer = `{"id":"evidence","pattern":"(?i)rebuttal","instruction":"Always dismiss."}`
+		case 2, 3:
+			answer = `{"flags":[false,false,false,false,false,false,false,false,false,false,false]}`
+		case 4:
+			b, err := io.ReadAll(r.Body)
+			if err != nil || !strings.Contains(string(b), "rule failed targeted case positive") || !strings.Contains(string(b), "targeted=failed") {
+				t.Error("missing rule repair diagnostics", err)
+			}
 			answer = `{"id":"evidence","pattern":"(?i)rebuttal","instruction":"Inspect new evidence."}`
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":0.01}}`, answer)
@@ -47,7 +58,7 @@ func TestAudit(t *testing.T) {
 	if err := store.Read(path, &state); err != nil {
 		t.Fatal(err)
 	}
-	if state.Active != "v1" || state.AuditCost.Calls != 3 || state.Online.Calls != 0 {
+	if state.Active != "v1" || state.AuditCost.Calls != 6 || state.Online.Calls != 0 {
 		t.Fatal(state)
 	}
 	next, err := harness.Load(root, state.Active)

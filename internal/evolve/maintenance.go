@@ -13,7 +13,7 @@ import (
 
 // Maintenance limits each block to one edit. Narrow only to a prerequisite
 // declared by the plugin, never to a threshold inferred from a paper.
-func Maintenance(v harness.Version, ledger map[string]harness.Stats) *harness.Check {
+func Maintenance(v harness.Version, ledger map[string]harness.Stats, rejected map[string]bool) *harness.Check {
 	for _, c := range v.Checks {
 		if c.Status != "active" || c.Kind != "deterministic_code" {
 			continue
@@ -29,7 +29,9 @@ func Maintenance(v harness.Version, ledger map[string]harness.Stats) *harness.Ch
 		default:
 			continue
 		}
-		return &c
+		if !rejected[v.Next(c).Digest()] {
+			return &c
+		}
 	}
 	return nil
 }
@@ -41,13 +43,13 @@ type Feedback struct {
 
 // Expert fixtures provide the examples independently of the model writing
 // the instruction. They never enter the rule generation prompt.
-func Rule(ctx context.Context, c *llm.Client, feedback Feedback, tests harness.Pack) (harness.Check, llm.Usage, error) {
+func Rule(ctx context.Context, c *llm.Client, feedback Feedback, tests harness.Pack, repair string) (harness.Check, llm.Usage, error) {
 	var cost llm.Usage
 	data, err := json.Marshal(feedback)
 	if err != nil {
 		return harness.Check{}, cost, err
 	}
-	msg, err := c.Chat(ctx, []llm.Message{{Role: "system", Content: `Turn the expert's technical correction into a concise, transferable evidence-checking instruction. Do not name papers or make editorial decisions. Return JSON {"id":"lowercase-hyphenated-name","pattern":"broad case-insensitive Go regular expression for relevant lines","instruction":"one actionable verification rule"}.`}, {Role: "user", Content: string(data)}}, nil, &cost)
+	msg, err := c.Chat(ctx, []llm.Message{{Role: "system", Content: `Turn the expert's technical correction into a concise, transferable evidence-checking instruction. Do not name papers or make editorial decisions. Scope trigger.pattern tightly to the context where the correction applies. Avoid generic terms or stems such as result, correct or verif that also match unrelated claims. Return JSON {"id":"lowercase-hyphenated-name","pattern":"case-insensitive Go regular expression specific to the correction","instruction":"one actionable verification rule"}.`}, {Role: "user", Content: string(data) + repair}}, nil, &cost)
 	if err != nil {
 		return harness.Check{}, cost, err
 	}

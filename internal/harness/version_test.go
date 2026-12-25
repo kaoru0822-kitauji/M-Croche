@@ -7,7 +7,19 @@ import (
 
 	v0 "github.com/Mila/Holmes/checks/v0"
 	"github.com/Mila/Holmes/internal/harness"
+	"github.com/Mila/Holmes/internal/paper"
 )
+
+func TestMinLinesIgnoresEmptyAttachment(t *testing.T) {
+	trigger := harness.Trigger{Suffix: ".xlsx", MinLines: 1}
+	in := harness.Input{Lines: []string{"data"}, Attachments: []paper.Attachment{{Name: "sheet.xlsx"}}}
+	for _, text := range []string{"", " \n\t", "row"} {
+		in.Attachments[0].Text = text
+		if trigger.Matches(in) != (text == "row") {
+			t.Errorf("wrong line count for %q", text)
+		}
+	}
+}
 
 func TestVersionIntegrity(t *testing.T) {
 	checks, err := v0.Checks()

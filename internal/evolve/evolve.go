@@ -105,7 +105,7 @@ func Propose(ctx context.Context, c *llm.Client, prompts map[string]string, even
 	if err := llm.Decode(manifest.Content, &check.CheckManifest); err != nil {
 		return check, cost, fmt.Errorf("invalid evolver manifest (%T, %d completion, %d reasoning tokens)", err, cost.Completion, cost.Reasoning)
 	}
-	messages = []llm.Message{{Role: "system", Content: prompts["script"]}, {Role: "user", Content: string(b) + "\n" + manifest.Content}}
+	messages = []llm.Message{{Role: "system", Content: prompts["script"]}, {Role: "user", Content: string(b) + "\n" + manifest.Content + repair}}
 	script, err := c.Chat(ctx, messages, nil, &cost)
 	if err != nil {
 		return check, cost, err
