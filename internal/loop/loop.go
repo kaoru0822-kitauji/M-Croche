@@ -1,0 +1,260 @@
+package loop
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	v0 "github.com/Mila/Holmes/checks/v0"
+	"github.com/Mila/Holmes/internal/evolve"
+	"github.com/Mila/Holmes/internal/gate"
+	"github.com/Mila/Holmes/internal/graph"
+	"github.com/Mila/Holmes/internal/harness"
+	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/Holmes/internal/paper"
+	"github.com/Mila/Holmes/internal/review"
+	"github.com/Mila/Holmes/internal/store"
+)
+
+type State struct {
+	Active    string                   `json:"active_version"`
+	Block     int                      `json:"block_size"`
+	Completed []string                 `json:"completed_papers"`
+	Pending   []review.Friction        `json:"pending_friction"`
+	Versions  []string                 `json:"versions"`
+	Ledger    map[string]harness.Stats `json:"check_ledger"`
+	Online    llm.Usage                `json:"total_online_cost"`
+	Offline   llm.Usage                `json:"total_offline_cost"`
+	Round     int                      `json:"round"`
+}
+
+type Config struct {
+	Root              string
+	Block             int
+	Reviewer, Evolver *llm.Client
+}
+
+func ReadPapers(dir string) ([]paper.Bundle, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var papers []paper.Bundle
+	ids := map[string]bool{}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		p, err := paper.Load(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return nil, err
+		}
+		if ids[p.ID] {
+			return nil, errors.New("duplicate paper id")
+		}
+		ids[p.ID] = true
+		papers = append(papers, p)
+	}
+	if len(papers) == 0 {
+		return nil, errors.New("empty stream")
+	}
+	slices.SortFunc(papers, func(a, b paper.Bundle) int {
+		if a.Date == b.Date {
+			return strings.Compare(a.ID, b.ID)
+		}
+		return strings.Compare(a.Date, b.Date)
+	})
+	return papers, nil
+}
+
+func ReviewPath(root string, index int, id string) string {
+	return filepath.Join(root, "reviews", fmt.Sprintf("%03d-%s", index+1, id), "review.json")
+}
+
+func freeze(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Version, g *graph.Graph, path string) (review.Artifact, error) {
+	var a review.Artifact
+	err := store.Read(path, &a)
+	if err == nil {
+		if a.ID != p.ID || a.Version != v.Name {
+			return a, errors.New("frozen review mismatch")
+		}
+		return a, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return a, err
+	}
+	a, trace, err := review.Run(ctx, client, p, v, g)
+	if err != nil {
+		return a, err
+	}
+	var b bytes.Buffer
+	for _, m := range trace {
+		if err := json.NewEncoder(&b).Encode(m); err != nil {
+			return a, err
+		}
+	}
+	if err := store.Write(filepath.Join(filepath.Dir(path), "trace.jsonl"), b.Bytes()); err != nil {
+		return a, err
+	}
+	return a, store.JSON(path, a)
+}
+
+func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
+	if c.Block < 1 {
+		return errors.New("block size must be positive")
+	}
+	path := filepath.Join(c.Root, "state.json")
+	var s State
+	if err := store.Read(path, &s); errors.Is(err, os.ErrNotExist) {
+		s = State{Block: c.Block, Active: "v0", Versions: []string{"v0"}, Ledger: map[string]harness.Stats{v0.Seed.ID: {}}}
+		seed := harness.Version{Name: "v0", Checks: []harness.Check{v0.Seed}}
+		if err := seed.Publish(c.Root, s.Ledger); err != nil {
+			return err
+		}
+		if err := store.JSON(path, s); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	if s.Block != c.Block || len(s.Completed) > len(papers) {
+		return errors.New("incompatible stream checkpoint")
+	}
+	g, err := graph.Open(filepath.Join(c.Root, "graph"))
+	if err != nil {
+		return err
+	}
+	for i, p := range papers {
+		if i < len(s.Completed) {
+			if s.Completed[i] != p.ID {
+				return errors.New("stream prefix changed")
+			}
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		v, err := harness.Load(c.Root, s.Active)
+		if err != nil {
+			return err
+		}
+		a, err := freeze(ctx, c.Reviewer, p, v, g, ReviewPath(c.Root, i, p.ID))
+		if err != nil {
+			return fmt.Errorf("review %s: %w", p.ID, err)
+		}
+		s.Online.Add(a.Online)
+		for id, delta := range a.Stats {
+			stats := s.Ledger[id]
+			stats.Triggers += delta.Triggers
+			stats.Hits += delta.Hits
+			stats.Errors += delta.Errors
+			stats.Seconds += delta.Seconds
+			s.Ledger[id] = stats
+		}
+		s.Completed = append(s.Completed, p.ID)
+		if c.Evolver != nil {
+			s.Pending = append(s.Pending, a.Friction...)
+			if a.Edge != nil {
+				if err := s.update(ctx, c, g, v, p.Date, a.Edge); err != nil {
+					return err
+				}
+			}
+			if len(s.Completed)%c.Block == 0 && len(s.Pending) > 0 {
+				if err := s.update(ctx, c, g, v, p.Date, nil); err != nil {
+					return err
+				}
+				s.Pending = nil
+			}
+		}
+		if err := store.JSON(filepath.Join(c.Root, "check_ledger.json"), s.Ledger); err != nil {
+			return err
+		}
+		if err := store.JSON(path, s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type proposal struct {
+	gate.Proposal
+	Usage llm.Usage `json:"usage"`
+}
+
+// Each step is durable before the next. Replaying after a crash reuses both
+// the frozen review and any completed proposals or gate decisions.
+func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.Version, date string, edge *graph.Edge) error {
+	summary := evolve.Sanitize(s.Pending)
+	if edge == nil && len(summary) == 0 {
+		return nil
+	}
+	repair := ""
+	for attempt := 0; attempt <= 1; attempt++ {
+		s.Round++
+		dir := filepath.Join(c.Root, "evolve", fmt.Sprintf("round-%d", s.Round))
+		if err := store.JSON(filepath.Join(dir, "sanitized_input.json"), summary); err != nil {
+			return err
+		}
+		var p proposal
+		path := filepath.Join(dir, "proposal.json")
+		if err := store.Read(path, &p); errors.Is(err, os.ErrNotExist) {
+			p.Edge = edge
+			if edge == nil {
+				check, cost, err := evolve.Propose(ctx, c.Evolver, summary, repair)
+				if err != nil {
+					return err
+				}
+				p.Check = &check
+				p.Usage = cost
+			}
+			if err := store.JSON(path, p); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		var r gate.Result
+		path = filepath.Join(dir, "gate.json")
+		if err := store.Read(path, &r); errors.Is(err, os.ErrNotExist) {
+			r = gate.Verify(ctx, v, p.Proposal, g, date)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			r.Retry = attempt
+			r.Offline = p.Usage
+			r.Offline.Seconds += r.GateSeconds
+			if err := store.JSON(path, r); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		s.Offline.Add(r.Offline)
+		if r.Adopted {
+			if p.Edge != nil {
+				return g.Append(date, *p.Edge)
+			}
+			next := v.Next(*p.Check)
+			if _, ok := s.Ledger[p.Check.ID]; !ok {
+				s.Ledger[p.Check.ID] = harness.Stats{}
+			}
+			if err := next.Publish(c.Root, s.Ledger); err != nil {
+				return err
+			}
+			s.Active = next.Name
+			s.Versions = append(s.Versions, next.Name)
+			return nil
+		}
+		if r.Identity == "unchanged" || edge != nil {
+			break
+		}
+		repair = " Regenerate once. Previous gate: targeted=" + r.Targeted + ", regression=" + r.Regression
+	}
+	return nil
+}

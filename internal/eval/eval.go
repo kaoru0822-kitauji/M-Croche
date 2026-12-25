@@ -1,0 +1,167 @@
+// Package eval is the only consumer of benchmark labels.
+package eval
+
+import (
+	"errors"
+	"math/rand"
+	"path/filepath"
+	"slices"
+
+	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/Holmes/internal/loop"
+	"github.com/Mila/Holmes/internal/review"
+	"github.com/Mila/Holmes/internal/store"
+)
+
+type label struct {
+	Category string `json:"category"`
+	Line     int    `json:"line"`
+	Family   string `json:"family"`
+}
+
+type counts struct{ hits, reported, total, clean, alarms, repeated, forgotten int }
+
+func scorePaper(a review.Artifact, truth []label, learned map[string]bool) counts {
+	c := counts{total: len(truth)}
+	hit := make([]bool, len(truth))
+	seen := map[string]map[int]bool{}
+	for _, f := range a.Findings {
+		if f.Status != "verified" {
+			continue
+		}
+		if seen[f.Category] == nil {
+			seen[f.Category] = map[int]bool{}
+		}
+		duplicate := false
+		for _, line := range f.Lines {
+			if seen[f.Category][line] {
+				duplicate = true
+			}
+			seen[f.Category][line] = true
+		}
+		if duplicate {
+			continue
+		}
+		c.reported++
+		for i, l := range truth {
+			if !hit[i] && f.Category == l.Category && slices.Contains(f.Lines, l.Line) {
+				c.hits++
+				hit[i] = true
+				break
+			}
+		}
+	}
+	if c.total == 0 {
+		c.clean = 1
+		if c.reported > 0 {
+			c.alarms = 1
+		}
+	}
+	// Forgetting is a miss on a later instance of a previously solved family.
+	for i, l := range truth {
+		if learned[l.Family] {
+			c.repeated++
+			if !hit[i] {
+				c.forgotten++
+			}
+		}
+	}
+	for i, l := range truth {
+		if hit[i] && l.Family != "" {
+			learned[l.Family] = true
+		}
+	}
+	return c
+}
+
+func ratio(n, d int) *float64 {
+	if d == 0 {
+		return nil
+	}
+	r := float64(n) / float64(d)
+	return &r
+}
+
+func metrics(rows []counts) map[string]*float64 {
+	var c counts
+	for _, r := range rows {
+		c.hits += r.hits
+		c.reported += r.reported
+		c.total += r.total
+		c.clean += r.clean
+		c.alarms += r.alarms
+		c.repeated += r.repeated
+		c.forgotten += r.forgotten
+	}
+	return map[string]*float64{"precision": ratio(c.hits, c.reported), "recall": ratio(c.hits, c.total), "false_alarm_rate": ratio(c.alarms, c.clean), "forgetting_rate": ratio(c.forgotten, c.repeated)}
+}
+
+func intervals(rows []counts) map[string][2]float64 {
+	rng := rand.New(rand.NewSource(1))
+	sample := make([]counts, len(rows))
+	draws := map[string][]float64{}
+	for range 1000 {
+		for i := range sample {
+			sample[i] = rows[rng.Intn(len(rows))]
+		}
+		for k, v := range metrics(sample) {
+			// A resample can have no clean papers or no eligible findings.
+			if v != nil {
+				draws[k] = append(draws[k], *v)
+			}
+		}
+	}
+	bounds := map[string][2]float64{}
+	for k, v := range draws {
+		slices.Sort(v)
+		bounds[k] = [2]float64{v[len(v)/40], v[len(v)*39/40]}
+	}
+	return bounds
+}
+
+func Score(root, labels string) error {
+	var s loop.State
+	if err := store.Read(filepath.Join(root, "state.json"), &s); err != nil {
+		return err
+	}
+	var truth map[string][]label
+	if err := store.Read(labels, &truth); err != nil {
+		return err
+	}
+	if len(s.Completed) == 0 {
+		return errors.New("no completed reviews")
+	}
+	learned := map[string]bool{}
+	var rows []counts
+	hits := 0
+	for i, id := range s.Completed {
+		expected, ok := truth[id]
+		if !ok {
+			return errors.New("missing paper labels")
+		}
+		var a review.Artifact
+		if err := store.Read(loop.ReviewPath(root, i, id), &a); err != nil {
+			return err
+		}
+		if a.ID != id {
+			return errors.New("review id mismatch")
+		}
+		row := scorePaper(a, expected, learned)
+		rows = append(rows, row)
+		hits += row.hits
+	}
+	scores := map[string]any{"papers": len(rows), "confirmed_findings": hits, "online_cost": s.Online, "offline_cost": s.Offline, "bootstrap_95": intervals(rows)}
+	for k, v := range metrics(rows) {
+		scores[k] = v
+	}
+	total := llm.Usage{}
+	total.Add(s.Online)
+	total.Add(s.Offline)
+	scores["tokens_per_finding"] = ratio(total.Prompt+total.Completion, hits)
+	if hits > 0 && total.USD > 0 {
+		scores["cost_per_finding_usd"] = total.USD / float64(hits)
+	} else {
+		scores["cost_per_finding_usd"] = nil
+	}
+	return store.JSON(filepath.Join(root, "eval", "scores.json"), scores)
+}
