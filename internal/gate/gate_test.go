@@ -1,60 +1,108 @@
 package gate
 
 import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	v0 "github.com/Mila/Holmes/checks/v0"
+	"github.com/Mila/Holmes/internal/graph"
 	"github.com/Mila/Holmes/internal/harness"
 )
 
-func TestMain(m *testing.M) {
-	if len(os.Args) == 3 && os.Args[1] == "_check" {
-		if err := harness.Plugin(os.Args[2], os.Stdin, os.Stdout); err != nil {
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}
-	os.Exit(m.Run())
-}
-
 func TestThreeAxes(t *testing.T) {
-	v := harness.Version{Name: "v0", Checks: []harness.Check{v0.Seed}}
-	check := harness.Check{Rule: harness.Rule{ID: "separation", Category: "data_split", Trigger: harness.Trigger{Pattern: "unseen", Suffix: ".csv"}, Key: "entity", Group: "part", Left: "train", Right: "test"}, Timeout: 3,
-		Tests: harness.Pack{
-			Positive: harness.Case{Line: "unseen people", CSV: "entity,part\nx,train\nx,test"},
-			Hard:     harness.Case{Line: "unseen people", CSV: "entity,part\nx,train\ny,test"},
-			Clean:    harness.Case{Line: "known people", CSV: "entity,part\nx,train\nx,test"},
-		}}
+	seed, err := v0.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := harness.Version{Name: "v0", Checks: []harness.Check{seed}}
 	run := func(c harness.Check) Result { return Verify(t.Context(), v, Proposal{Check: &c}, nil, "") }
-	if r := run(v0.Seed); r.Adopted || r.Identity != "unchanged" || r.Targeted != "passed" || r.Regression != "passed" {
+	if r := run(seed); r.Adopted || r.Identity != "unchanged" || r.Targeted != "passed" || r.Regression != "passed" {
 		t.Fatal(r)
 	}
-	if r := run(check); !r.Adopted || r.Candidate != "v1" {
+	// The new plugin sorts before the seed. Regression must match the old ID.
+	c := seed
+	c.ID = "bad-total"
+	c.Trigger.Pattern = "."
+	c.Tests.Positive.Lines = []string{"total is negative"}
+	c.Files = map[string]string{"run.py": `import sys, json, os
+assert "PRIVATE_TEST" not in os.environ
+line=json.load(sys.stdin)["paper_lines"][0]
+hits=[]
+if "negative" in line:
+    hits=[dict(category="numeric",severity="major",line_refs=[1],claim=line,evidence="negative total",status="verified")]
+json.dump(dict(triggered=True,findings=hits,error=""),sys.stdout)`}
+	t.Setenv("PRIVATE_TEST", "hidden")
+	if r := run(c); !r.Adopted || r.Candidate != "v1" {
 		t.Fatal(r)
 	}
-	for _, pattern := range []string{"never", "people"} {
-		bad := check
-		bad.Trigger.Pattern = pattern
+	for i := range 3 {
+		bad := c
+		switch i {
+		case 0:
+			bad.Tests.Positive = seed.Tests.Hard
+		case 1:
+			bad.Tests.Hard = c.Tests.Positive
+		case 2:
+			bad.Tests.Clean = c.Tests.Positive
+		}
 		if r := run(bad); r.Adopted || r.Targeted != "failed" || r.Regression != "passed" {
 			t.Fatal(r)
 		}
 	}
-	invalid := check
-	invalid.Category = "subject_level"
-	if r := run(invalid); r.Targeted != "failed" || r.Adopted {
+	c.ID = seed.ID
+	if r := run(c); r.Adopted || r.Targeted != "passed" || r.Regression != "regressed" {
 		t.Fatal(r)
 	}
-	eager := check
-	eager.Key = ""
-	eager.Group = ""
-	eager.Left = ""
-	eager.Right = ""
-	if r := run(eager); r.Adopted || r.Targeted != "failed" {
+}
+
+func TestEdgeGate(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Create(filepath.Join(dir, "nodes.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b"} {
+		n := graph.Node{ID: id, PubDate: "2025-01-01", Text: "proof", Hash: fmt.Sprintf("%x", sha256.Sum256([]byte("proof")))}
+		if err := json.NewEncoder(f).Encode(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	g, err := graph.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	date := "2025-02-01"
+	edge := graph.Edge{ID: "edge", From: "a", To: "b", SourceDate: date, Quote: "proof"}
+	run := func(g *graph.Graph, e graph.Edge) Result {
+		return Verify(t.Context(), harness.Version{Name: "v0"}, Proposal{Edge: &e}, g, date)
+	}
+	if r := run(nil, edge); r.Adopted || r.Targeted != "failed" {
 		t.Fatal(r)
 	}
-	check.ID = v0.Seed.ID
-	if r := run(check); r.Adopted || r.Targeted != "passed" || r.Regression != "regressed" {
+	bad := edge
+	bad.Quote = "invented"
+	if r := run(g, bad); r.Adopted || r.Targeted != "failed" {
+		t.Fatal(r)
+	}
+	bad = edge
+	bad.SourceDate = "2025-02-02"
+	if r := run(g, bad); r.Adopted || r.Targeted != "failed" {
+		t.Fatal(r)
+	}
+	if r := run(g, edge); !r.Adopted {
+		t.Fatal(r)
+	}
+	if err := g.Append(date, edge); err != nil {
+		t.Fatal(err)
+	}
+	if r := run(g, edge); r.Identity != "unchanged" || r.Adopted {
 		t.Fatal(r)
 	}
 }

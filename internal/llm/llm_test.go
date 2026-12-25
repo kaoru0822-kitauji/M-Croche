@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,28 +11,41 @@ import (
 )
 
 func TestChat(t *testing.T) {
-	for _, status := range []int{401, 403, 404, 429, 503} {
+	for _, status := range []int{401, 403, 404, 429, 503, 400, 0} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			var calls atomic.Int32
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/v1/chat/completions" {
 					t.Errorf("wrong path %s", r.URL.Path)
 				}
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				if body["temperature"] != 0.3 || body["top_p"] != 0.95 || body["max_tokens"] != float64(16384) {
+					t.Error("incorrect sampling parameters")
+				}
 				if calls.Add(1) == 1 {
+					if status == 0 {
+						return
+					} // empty response (EOF)
 					http.Error(w, "private response", status)
 					return
 				}
-				fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","reasoning_content":"logic","tool_calls":[{"id":"call","type":"function","function":{"name":"read_lines","arguments":"{}"}}]}}],"usage":{"prompt_tokens":8,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":5},"completion_tokens_details":{"reasoning_tokens":2}}}`)
+				if status == 400 && body["response_format"] != nil {
+					t.Error("did not drop unsupported JSON mode")
+				}
+				fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","reasoning_content":"logic","tool_calls":[{"id":"call","type":"function","function":{"name":"read_lines","arguments":"{}"}}]}}],"usage":{"cost":0.0042,"prompt_tokens":8,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":5},"completion_tokens_details":{"reasoning_tokens":2}}}`)
 			}))
 			defer s.Close()
-			c, err := connect(endpoint{Model: "test", Base: s.URL}, "private key")
+			c, err := connect(endpoint{Model: "test", Base: s.URL, InputRate: 5}, "private key")
 			if err != nil {
 				t.Fatal(err)
 			}
 			var usage Usage
 			m, err := c.Chat(t.Context(), nil, nil, &usage)
-			if status == 429 || status >= 500 {
-				if err != nil || calls.Load() != 2 || m.Reasoning != "logic" || len(m.Calls) != 1 || usage.Cached != 5 || usage.Reasoning != 2 || usage.Calls != 1 {
+			if status == 429 || status >= 500 || status == 0 || status == 400 {
+				if err != nil || calls.Load() != 2 || m.Reasoning != "logic" || len(m.Calls) != 1 || usage.Cached != 5 || usage.Reasoning != 2 || usage.Calls != 1 || usage.USD != 0.0042 {
 					t.Fatalf("%v %+v %+v", err, m, usage)
 				}
 			} else if err == nil || strings.Contains(err.Error(), "private") || calls.Load() != 1 {

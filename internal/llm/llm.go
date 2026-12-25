@@ -7,11 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Mila/Holmes/internal/store"
@@ -119,70 +120,44 @@ func connect(p endpoint, key string) (*Client, error) {
 var transport = &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMessage, meter *Usage) (Message, error) {
-	body := map[string]any{"model": c.pin.Model, "messages": messages, "max_tokens": 4096}
+	body := map[string]any{"model": c.pin.Model, "messages": messages, "max_tokens": 16384, "temperature": 0.3, "top_p": 0.95}
 	if len(tools) > 0 {
 		body["tools"] = tools
 	} else {
 		body["response_format"] = map[string]string{"type": "json_object"}
-		body["max_tokens"] = 8192
-	}
-	b, err := json.Marshal(body)
-	if err != nil {
-		return Message{}, err
 	}
 	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, "POST", c.pin.Base+"/chat/completions", bytes.NewReader(b))
+		b, err := json.Marshal(body)
+		if err != nil {
+			return Message{}, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.pin.Base+"/chat/completions", bytes.NewReader(b))
 		if err != nil {
 			return Message{}, errors.New("invalid endpoint URL")
 		}
 		req.Header.Set("Authorization", "Bearer "+c.key)
 		req.Header.Set("Content-Type", "application/json")
 		start := time.Now()
-		res, err := transport.Do(req)
-		if err != nil {
-			if ctx.Err() != nil {
-				return Message{}, ctx.Err()
-			}
-			var e *url.Error
-			if errors.As(err, &e) {
-				return Message{}, fmt.Errorf("chat transport failed (%T, timeout=%t)", e.Err, e.Timeout())
-			}
-			return Message{}, fmt.Errorf("chat transport failed (%T)", err)
-		}
-		status := res.StatusCode
-		if status == 200 {
-			defer res.Body.Close()
-			var reply struct {
-				Choices []struct {
-					Message Message `json:"message"`
-				} `json:"choices"`
-				Usage struct {
-					Usage
-					PromptDetails struct {
-						Cached int `json:"cached_tokens"`
-					} `json:"prompt_tokens_details"`
-					CompletionDetails struct {
-						Reasoning int `json:"reasoning_tokens"`
-					} `json:"completion_tokens_details"`
-				} `json:"usage"`
-			}
-			if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&reply); err != nil || len(reply.Choices) == 0 {
-				return Message{}, errors.New("invalid chat response")
-			}
-			u := reply.Usage.Usage
-			u.Cached = max(u.Cached, reply.Usage.PromptDetails.Cached)
-			u.Reasoning = max(u.Reasoning, reply.Usage.CompletionDetails.Reasoning)
-			u.Calls = 1
+		msg, u, status, err := c.send(req)
+		if err == nil {
 			u.Seconds = time.Since(start).Seconds()
-			if c.pin.InputRate != 0 || c.pin.OutputRate != 0 {
-				u.USD = (float64(u.Prompt)*c.pin.InputRate + float64(u.Completion)*c.pin.OutputRate) / 1e6
-			}
 			meter.Add(u)
-			return reply.Choices[0].Message, nil
+			return msg, nil
 		}
-		res.Body.Close()
-		if attempt == 3 || (status != 429 && status < 500) {
-			return Message{}, fmt.Errorf("chat HTTP %d", status)
+		if ctx.Err() != nil {
+			return Message{}, ctx.Err()
+		}
+		if (status == 400 || status == 422) && body["response_format"] != nil {
+			delete(body, "response_format")
+			continue
+		}
+		var netErr net.Error
+		transient := status == 429 || status >= 500 || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.As(err, &netErr) && netErr.Timeout()
+		if attempt >= 3 || !transient {
+			if status != 0 && status != 200 {
+				return Message{}, fmt.Errorf("chat HTTP %d", status)
+			}
+			return Message{}, fmt.Errorf("chat request or response failed (%T)", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -190,6 +165,47 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMes
 		case <-time.After(time.Second << attempt):
 		}
 	}
+}
+
+func (c *Client) send(req *http.Request) (Message, Usage, int, error) {
+	res, err := transport.Do(req)
+	if err != nil {
+		return Message{}, Usage{}, 0, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return Message{}, Usage{}, res.StatusCode, errors.New("chat request rejected")
+	}
+	var reply struct {
+		Choices []struct {
+			Message Message `json:"message"`
+		} `json:"choices"`
+		Usage struct {
+			Usage
+			Cost          float64 `json:"cost"`
+			PromptDetails struct {
+				Cached int `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
+			CompletionDetails struct {
+				Reasoning int `json:"reasoning_tokens"`
+			} `json:"completion_tokens_details"`
+		} `json:"usage"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&reply); err != nil {
+		return Message{}, Usage{}, 200, err
+	}
+	if len(reply.Choices) == 0 {
+		return Message{}, Usage{}, 200, errors.New("no chat choices")
+	}
+	u := reply.Usage.Usage
+	u.Cached = max(u.Cached, reply.Usage.PromptDetails.Cached)
+	u.Reasoning = max(u.Reasoning, reply.Usage.CompletionDetails.Reasoning)
+	u.Calls = 1
+	u.USD = reply.Usage.Cost
+	if u.USD == 0 {
+		u.USD = (float64(u.Prompt)*c.pin.InputRate + float64(u.Completion)*c.pin.OutputRate) / 1e6
+	}
+	return reply.Choices[0].Message, u, 200, nil
 }
 
 func Decode(content string, dst any) error {

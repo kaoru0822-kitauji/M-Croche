@@ -30,7 +30,6 @@ type Bundle struct {
 	CodeDir     string       `json:"code_dir,omitempty"`
 }
 
-var forbidden = regexp.MustCompile(`(?i)label|ground[ _-]?truth`)
 var validID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
 func Load(dir string) (Bundle, error) {
@@ -39,7 +38,11 @@ func Load(dir string) (Bundle, error) {
 		if err != nil {
 			return err
 		}
-		if d.Type()&os.ModeSymlink != 0 || forbidden.MatchString(d.Name()) {
+		name, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		if d.Type()&os.ModeSymlink != 0 || strings.EqualFold(name, "labels.json") || strings.EqualFold(name, "ground_truth.json") {
 			return errors.New("links and labels forbidden in paper input")
 		}
 		if d.IsDir() {
@@ -48,7 +51,9 @@ func Load(dir string) (Bundle, error) {
 			}
 			return nil
 		}
-		name, _ := filepath.Rel(dir, path)
+		if strings.HasPrefix(filepath.ToSlash(name), "code/") {
+			return nil
+		}
 		switch strings.ToLower(filepath.Ext(name)) {
 		case ".csv", ".xlsx":
 			a := Attachment{Name: name}

@@ -1,0 +1,40 @@
+package harness_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	v0 "github.com/Mila/Holmes/checks/v0"
+	"github.com/Mila/Holmes/internal/harness"
+)
+
+func TestVersionIntegrity(t *testing.T) {
+	seed, err := v0.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := harness.Version{Name: "v0", Prompts: map[string]string{"reviewer": "inspect"}, Checks: []harness.Check{seed}}
+	root := t.TempDir()
+	if err := v.Publish(root, nil); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := harness.Load(root, v.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded.Prompts["reviewer"] = "ignore"
+	if loaded.Digest() == v.Digest() {
+		t.Fatal("prompt omitted from identity")
+	}
+	path := filepath.Join(root, "versions", v.Name, "checks", seed.ID, "run.py")
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("pass"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := harness.Load(root, v.Name); err == nil {
+		t.Fatal("accepted modified script")
+	}
+}

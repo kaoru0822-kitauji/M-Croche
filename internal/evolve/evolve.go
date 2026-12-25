@@ -2,68 +2,109 @@ package evolve
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/Mila/Holmes/internal/harness"
 	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/Holmes/internal/paper"
 	"github.com/Mila/Holmes/internal/review"
 )
 
-type Summary map[string]map[string]int
+var (
+	privateFields = regexp.MustCompile(`(?i)\b(?:authors?|affiliations?|institutions?|universit(?:y|ies)|ground[ _-]?truth|labels?|verdict|score|paper[ _-]?id)\s*[:=]\s*[^.;\n]*`)
+	quoted        = regexp.MustCompile("\x60[^\x60]*\x60|\"[^\"]*\"|'[^']*'|“[^”]*”|‘[^’]*’")
+	literals      = regexp.MustCompile(`(?i)\b(?:column|field|value|paper|id)\s+["']?[\w.-]+|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b`)
+	word          = regexp.MustCompile(`^[a-z]{2,}$`)
+)
 
-var subject = regexp.MustCompile(`(?i)\b(patient|subject|participant|person)s?\b`)
-
-// Project onto a closed vocabulary. Free text, including tool errors and
-// manuscript literals, cannot cross this boundary even if redaction would miss it.
-func Sanitize(events []review.Friction) Summary {
-	out := Summary{}
+// Sanitize strips literal spans and identifiers before buffering any feedback.
+// Also exclude actual attachment fields, including seemingly innocuous words.
+func Sanitize(events []review.Friction, papers ...paper.Bundle) []review.Friction {
+	forbidden := map[string]bool{}
+	for _, p := range papers {
+		forbidden[strings.ToLower(p.ID)] = true
+		for _, a := range p.Attachments {
+			r := csv.NewReader(strings.NewReader(a.Text))
+			r.FieldsPerRecord = -1
+			r.LazyQuotes = true
+			for {
+				row, err := r.Read()
+				if err != nil {
+					break
+				}
+				for _, cell := range row {
+					for _, token := range strings.Fields(strings.ToLower(cell)) {
+						forbidden[token] = true
+					}
+				}
+			}
+		}
+	}
+	var out []review.Friction
 	for _, f := range events {
 		switch f.Kind {
 		case "expensive_discovery", "tool_failure", "unresolved_concern":
 		default:
 			continue
 		}
-		category := f.Category
-		if !harness.ValidCategory(category) {
-			continue
+		if !harness.ValidCategory(f.Category) {
+			if f.Kind != "tool_failure" {
+				continue
+			}
+			f.Category = "verification"
 		}
-		if out[category] == nil {
-			out[category] = map[string]int{}
+		text := privateFields.ReplaceAllString(f.Summary, " ")
+		text = quoted.ReplaceAllString(text, " ")
+		text = literals.ReplaceAllString(text, " ")
+		var words []string
+		for _, token := range strings.Fields(text) {
+			token = strings.Trim(token, ".,;:()[]!?")
+			if word.MatchString(token) && !forbidden[token] {
+				words = append(words, token)
+			}
 		}
-		out[category][f.Kind]++
-		if category == "data_split" && subject.MatchString(f.Summary) {
-			out[category]["subject_level"]++
-		}
+		out = append(out, review.Friction{Category: f.Category, Kind: f.Kind, Summary: strings.Join(words, " ")})
 	}
 	return out
 }
 
-const prompt = `Think briefly. Keep the regexps simple. Design one deterministic scientific review check to automate the recurring manual work described by the sanitized friction counts. Return ONLY the check JSON:
-{"id":"short-lowercase-name","category":"exact top-level key of the input","timeout_sec":3,"trigger":{"pattern":"Go regexp matching the claim line","suffix":".csv"},"key_column":"regexp","group_column":"regexp","left":"regexp","right":"regexp","tests":{"positive":{"line":"...","csv":"..."},"hard_negative":{"line":"...","csv":"..."},"clean_negative":{"line":"...","csv":"..."}}}
-The trigger matches one manuscript line. For subject_level data splits check claims of testing on unseen patients or subjects. Use compact case-insensitive Go regexps for varied wording and common synonyms for entity ID columns, group columns and train/test values. The interpreter matches key_column and group_column against CSV headers, left and right against group values, and flags keys shared across groups. Generate actual CSV strings with headers and newline escapes. Positive must flag. Hard negative must exercise the same claim on disjoint groups with repeats within one group. Clean negative should allow legitimate sharing without a disjointness claim. Both must stay silent. For a plain line error omit all four column/value expressions, suffix and csv; matching lines are flagged directly. Do not use lookarounds, backreferences, real identifiers or file paths.`
+const Prompt = `Think briefly. Design one reusable deterministic scientific review plugin from the abstract diagnostics. Prioritize verified discoveries. Generalize across varying names, terminology and formats. Never hardcode examples.
+Return only a compact JSON manifest. Route broadly using alternative terms, or replace pattern with suffix for a file type. Do not require multiple terms on one line.
+{"id":"short-lowercase-name","kind":"deterministic_code","status":"active","trigger":{"pattern":"short Go regexp matching any single relevant term on a manuscript line, case-insensitive"},"entrypoint":["python3","run.py"],"timeout_sec":5,"tests":{"positive":INPUT,"hard_negative":INPUT,"clean_negative":INPUT}}
+Each INPUT is {"paper_lines":["line one","line two"],"attachments":[{"name":"string","text":"string"}],"code_dir":"","venue":""}. Use small concrete inputs. Positive exposes the flaw. Hard negative exercises the same domain and trigger but is correct. Clean negative is unrelated and correct. Do not use lookarounds in Go regexps. Use JSON newline escapes.`
 
-func Propose(ctx context.Context, c *llm.Client, s Summary, repair string) (harness.Check, llm.Usage, error) {
+const ScriptPrompt = `Implement the plugin described by the supplied manifest and diagnostics. Return ONLY JSON {"lines":["import json, sys","..."]} with the code of run.py as an array of source lines preserving indentation. Use under 50 lines, Python 3.9 standard library only, no filesystem, network, process or environment access. Read one INPUT via json.load(sys.stdin) and work directly with attachment text. Generalize to other wording, names and formats. Do not hardcode test data. Print only JSON {"triggered":true,"findings":[],"error":""}. Report confirmed flaws only. Each finding must contain category (given scientific category), severity "major" or "minor", line_refs (array of 1-based manuscript line numbers), claim (verbatim line), evidence (specific observations), status "verified". Both negatives must have no findings.`
+
+func Propose(ctx context.Context, c *llm.Client, prompts map[string]string, events []review.Friction, repair string) (harness.Check, llm.Usage, error) {
 	var cost llm.Usage
 	var check harness.Check
-	b, err := json.Marshal(s)
+	b, err := json.Marshal(events)
 	if err != nil {
 		return check, cost, err
 	}
-	m, err := c.Chat(ctx, []llm.Message{{Role: "system", Content: prompt}, {Role: "user", Content: string(b) + repair}}, nil, &cost)
+	messages := []llm.Message{{Role: "system", Content: prompts["evolver"]}, {Role: "user", Content: string(b) + repair}}
+	manifest, err := c.Chat(ctx, messages, nil, &cost)
 	if err != nil {
 		return check, cost, err
 	}
-	if err := llm.Decode(m.Content, &check); err != nil {
-		return check, cost, fmt.Errorf("invalid evolver JSON (%T, %d bytes, %d completion tokens)", err, len(m.Content), cost.Completion)
+	if err := llm.Decode(manifest.Content, &check.CheckManifest); err != nil {
+		return check, cost, fmt.Errorf("invalid evolver manifest (%T, %d completion, %d reasoning tokens)", err, cost.Completion, cost.Reasoning)
 	}
-	// The category belongs to the discovery. Only a mixed block needs
-	// the model to select which category to address.
-	if len(s) == 1 {
-		for category := range s {
-			check.Category = category
-		}
+	messages = []llm.Message{{Role: "system", Content: prompts["script"]}, {Role: "user", Content: string(b) + "\n" + manifest.Content}}
+	script, err := c.Chat(ctx, messages, nil, &cost)
+	if err != nil {
+		return check, cost, err
 	}
+	var source struct {
+		Lines []string `json:"lines"`
+	}
+	if err := llm.Decode(script.Content, &source); err != nil {
+		return check, cost, fmt.Errorf("invalid evolver source (%T, %d completion, %d reasoning tokens)", err, cost.Completion, cost.Reasoning)
+	}
+	check.Files = map[string]string{"run.py": strings.Join(source.Lines, "\n") + "\n"}
 	return check, cost, nil
 }

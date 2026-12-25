@@ -1,4 +1,4 @@
-// Package sandbox runs only the embedded check interpreter, never model-supplied commands.
+// Package sandbox runs each check in a fresh process group and working directory.
 package sandbox
 
 import (
@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 )
@@ -20,16 +22,30 @@ func (b *limited) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
-func Run(ctx context.Context, rule string, input []byte, timeout time.Duration) ([]byte, error) {
-	exe, err := os.Executable()
+func Run(ctx context.Context, entry []string, files map[string]string, input []byte, timeout time.Duration) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "holmes-check-*")
 	if err != nil {
 		return nil, err
 	}
+	defer os.RemoveAll(dir)
+	for name, body := range files {
+		if !filepath.IsLocal(name) || filepath.Base(name) != name {
+			return nil, errors.New("invalid plugin path")
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0500); err != nil {
+			return nil, err
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `ulimit -t 10 && ulimit -n 64 && ulimit -f 0 && exec "$@"`, "sh", exe, "_check", rule)
-	cmd.Dir = "/"
-	cmd.Env = []string{"GORACE=atexit_sleep_ms=0"}
+	if runtime.GOOS == "darwin" {
+		// Protect local credentials and workspace from generated scripts on macOS.
+		entry = append([]string{"/usr/bin/sandbox-exec", "-p", `(version 1)(allow default)(deny network*)(deny file-read* (subpath "/Users"))(deny file-write*)`}, entry...)
+	}
+	args := []string{"-c", `ulimit -t 10 && ulimit -n 64 && ulimit -f 0 && exec "$@"`, "sh"}
+	cmd := exec.CommandContext(ctx, "/bin/sh", append(args, entry...)...)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/local/bin", "HOME=" + dir, "TMPDIR=" + dir, "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	var out, stderr limited

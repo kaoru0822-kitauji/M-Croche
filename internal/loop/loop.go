@@ -23,6 +23,7 @@ import (
 )
 
 type State struct {
+	Frozen    bool                     `json:"frozen"`
 	Active    string                   `json:"active_version"`
 	Block     int                      `json:"block_size"`
 	Completed []string                 `json:"completed_papers"`
@@ -112,8 +113,12 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 	path := filepath.Join(c.Root, "state.json")
 	var s State
 	if err := store.Read(path, &s); errors.Is(err, os.ErrNotExist) {
-		s = State{Block: c.Block, Active: "v0", Versions: []string{"v0"}, Ledger: map[string]harness.Stats{v0.Seed.ID: {}}}
-		seed := harness.Version{Name: "v0", Checks: []harness.Check{v0.Seed}}
+		check, err := v0.Seed()
+		if err != nil {
+			return err
+		}
+		s = State{Frozen: c.Evolver == nil, Block: c.Block, Active: "v0", Versions: []string{"v0"}, Ledger: map[string]harness.Stats{check.ID: {}}}
+		seed := harness.Version{Name: "v0", Checks: []harness.Check{check}, Prompts: map[string]string{"reviewer": review.Prompt, "evolver": evolve.Prompt, "script": evolve.ScriptPrompt}}
 		if err := seed.Publish(c.Root, s.Ledger); err != nil {
 			return err
 		}
@@ -123,7 +128,7 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 	} else if err != nil {
 		return err
 	}
-	if s.Block != c.Block || len(s.Completed) > len(papers) {
+	if s.Frozen != (c.Evolver == nil) || s.Block != c.Block || len(s.Completed) > len(papers) {
 		return errors.New("incompatible stream checkpoint")
 	}
 	g, err := graph.Open(filepath.Join(c.Root, "graph"))
@@ -134,6 +139,12 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		if i < len(s.Completed) {
 			if s.Completed[i] != p.ID {
 				return errors.New("stream prefix changed")
+			}
+			// A checkpoint after 4a may still have a full block awaiting 4b.
+			if i == len(s.Completed)-1 && s.ready() {
+				if err := s.flush(ctx, c, g, p.Date); err != nil {
+					return err
+				}
 			}
 			continue
 		}
@@ -158,28 +169,52 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 			s.Ledger[id] = stats
 		}
 		s.Completed = append(s.Completed, p.ID)
+		if err := store.JSON(filepath.Join(c.Root, "check_ledger.json"), s.Ledger); err != nil {
+			return err
+		}
 		if c.Evolver != nil {
-			s.Pending = append(s.Pending, a.Friction...)
+			s.Pending = append(s.Pending, evolve.Sanitize(a.Friction, p)...)
 			if a.Edge != nil {
 				if err := s.update(ctx, c, g, v, p.Date, a.Edge); err != nil {
 					return err
 				}
-			}
-			if len(s.Completed)%c.Block == 0 && len(s.Pending) > 0 {
-				if err := s.update(ctx, c, g, v, p.Date, nil); err != nil {
+				if err := store.JSON(path, s); err != nil {
 					return err
 				}
-				s.Pending = nil
 			}
-		}
-		if err := store.JSON(filepath.Join(c.Root, "check_ledger.json"), s.Ledger); err != nil {
-			return err
+			if s.ready() {
+				if err := s.flush(ctx, c, g, p.Date); err != nil {
+					return err
+				}
+				continue
+			}
+			if a.Edge != nil {
+				continue
+			}
 		}
 		if err := store.JSON(path, s); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// A review-tool invocation failure is not a scientific finding category.
+// Keep it in the checkpoint and send it with the next actionable block.
+func (s *State) ready() bool {
+	return len(s.Completed)%s.Block == 0 && slices.ContainsFunc(s.Pending, func(f review.Friction) bool { return harness.ValidCategory(f.Category) })
+}
+
+func (s *State) flush(ctx context.Context, c Config, g *graph.Graph, date string) error {
+	v, err := harness.Load(c.Root, s.Active)
+	if err != nil {
+		return err
+	}
+	if err := s.update(ctx, c, g, v, date, nil); err != nil {
+		return err
+	}
+	s.Pending = nil
+	return store.JSON(filepath.Join(c.Root, "state.json"), s)
 }
 
 type proposal struct {
@@ -190,9 +225,9 @@ type proposal struct {
 // Each step is durable before the next. Replaying after a crash reuses both
 // the frozen review and any completed proposals or gate decisions.
 func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.Version, date string, edge *graph.Edge) error {
-	summary := evolve.Sanitize(s.Pending)
-	if edge == nil && len(summary) == 0 {
-		return nil
+	summary := s.Pending
+	if edge != nil {
+		summary = []review.Friction{}
 	}
 	repair := ""
 	for attempt := 0; attempt <= 1; attempt++ {
@@ -206,7 +241,7 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 		if err := store.Read(path, &p); errors.Is(err, os.ErrNotExist) {
 			p.Edge = edge
 			if edge == nil {
-				check, cost, err := evolve.Propose(ctx, c.Evolver, summary, repair)
+				check, cost, err := evolve.Propose(ctx, c.Evolver, v.Prompts, summary, repair)
 				if err != nil {
 					return err
 				}

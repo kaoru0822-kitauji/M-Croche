@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/Mila/Holmes/internal/store"
 )
@@ -21,13 +23,18 @@ type Stats struct {
 }
 
 type Version struct {
-	Name   string  `json:"version"`
-	Parent string  `json:"parent"`
-	Checks []Check `json:"checks"`
+	Name    string            `json:"version"`
+	Parent  string            `json:"parent"`
+	Prompts map[string]string `json:"prompts"`
+	Checks  []Check           `json:"-"`
 }
 
-func Digest(v any) string {
-	b, err := json.Marshal(v)
+// Exclude lineage from identity, include every prompt, manifest and script.
+func (v Version) Digest() string {
+	b, err := json.Marshal(struct {
+		Prompts map[string]string
+		Checks  []Check
+	}{v.Prompts, v.Checks})
 	if err != nil {
 		panic(err)
 	}
@@ -44,7 +51,8 @@ func (v Version) Next(c Check) Version {
 	}
 	var n int
 	fmt.Sscanf(v.Name, "v%d", &n)
-	return Version{fmt.Sprintf("v%d", n+1), v.Name, checks}
+	slices.SortFunc(checks, func(a, b Check) int { return strings.Compare(a.ID, b.ID) })
+	return Version{Name: fmt.Sprintf("v%d", n+1), Parent: v.Name, Prompts: v.Prompts, Checks: checks}
 }
 
 func Load(root, name string) (Version, error) {
@@ -53,11 +61,26 @@ func Load(root, name string) (Version, error) {
 	if err := store.Read(filepath.Join(dir, "manifest.json"), &v); err != nil {
 		return v, err
 	}
+	plugins := os.DirFS(filepath.Join(dir, "checks"))
+	entries, err := fs.ReadDir(plugins, ".")
+	if err != nil {
+		return v, err
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			return v, errors.New("invalid plugin directory")
+		}
+		c, err := ReadCheck(plugins, e.Name())
+		if err != nil {
+			return v, err
+		}
+		v.Checks = append(v.Checks, c)
+	}
 	hash, err := os.ReadFile(filepath.Join(dir, "digest.sha256"))
 	if err != nil {
 		return v, err
 	}
-	if v.Name != name || Digest(v.Checks)+"\n" != string(hash) {
+	if v.Name != name || v.Digest()+"\n" != string(hash) {
 		return v, errors.New("version digest mismatch")
 	}
 	return v, nil
@@ -72,7 +95,7 @@ func (v Version) Publish(root string, ledger map[string]Stats) error {
 		if err != nil {
 			return err
 		}
-		if Digest(old) != Digest(v) {
+		if old.Digest() != v.Digest() || old.Parent != v.Parent {
 			return errors.New("conflicting immutable version")
 		}
 		return nil
@@ -87,10 +110,15 @@ func (v Version) Publish(root string, ledger map[string]Stats) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
+	for _, c := range v.Checks {
+		if err := c.publish(filepath.Join(tmp, "checks")); err != nil {
+			return err
+		}
+	}
 	if err := store.JSON(filepath.Join(tmp, "manifest.json"), v); err != nil {
 		return err
 	}
-	if err := store.Write(filepath.Join(tmp, "digest.sha256"), []byte(Digest(v.Checks)+"\n")); err != nil {
+	if err := store.Write(filepath.Join(tmp, "digest.sha256"), []byte(v.Digest()+"\n")); err != nil {
 		return err
 	}
 	if err := store.JSON(filepath.Join(tmp, "check_ledger.json"), ledger); err != nil {

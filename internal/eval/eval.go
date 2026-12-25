@@ -16,7 +16,16 @@ import (
 type label struct {
 	Category string `json:"category"`
 	Line     int    `json:"line"`
+	Start    int    `json:"start_line,omitempty"`
+	End      int    `json:"end_line,omitempty"`
 	Family   string `json:"family"`
+}
+
+func (l label) matches(lines []int) bool {
+	if l.Start == 0 && l.End == 0 {
+		return slices.Contains(lines, l.Line)
+	}
+	return slices.ContainsFunc(lines, func(n int) bool { return n >= l.Start && n <= l.End })
 }
 
 type counts struct{ hits, reported, total, clean, alarms, repeated, forgotten int }
@@ -44,7 +53,7 @@ func scorePaper(a review.Artifact, truth []label, learned map[string]bool) count
 		}
 		c.reported++
 		for i, l := range truth {
-			if !hit[i] && f.Category == l.Category && slices.Contains(f.Lines, l.Line) {
+			if !hit[i] && f.Category == l.Category && l.matches(f.Lines) {
 				c.hits++
 				hit[i] = true
 				break
@@ -157,11 +166,14 @@ func Score(root, labels string) error {
 	total := llm.Usage{}
 	total.Add(s.Online)
 	total.Add(s.Offline)
-	scores["tokens_per_finding"] = ratio(total.Prompt+total.Completion, hits)
-	if hits > 0 && total.USD > 0 {
-		scores["cost_per_finding_usd"] = total.USD / float64(hits)
-	} else {
-		scores["cost_per_finding_usd"] = nil
+	for prefix, u := range map[string]llm.Usage{"online_": s.Online, "": total} {
+		scores[prefix+"tokens_per_finding"] = ratio(u.Prompt+u.Completion, hits)
+		var dollars *float64
+		if hits > 0 && u.USD > 0 {
+			value := u.USD / float64(hits)
+			dollars = &value
+		}
+		scores[prefix+"cost_per_finding_usd"] = dollars
 	}
 	return store.JSON(filepath.Join(root, "eval", "scores.json"), scores)
 }

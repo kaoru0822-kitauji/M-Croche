@@ -28,9 +28,6 @@ func main() {
 }
 
 func run(args []string) error {
-	if len(args) == 2 && args[0] == "_check" {
-		return harness.Plugin(args[1], os.Stdin, os.Stdout)
-	}
 	if len(args) == 0 {
 		return errors.New("usage: holmes review|stream|gate|eval [flags]")
 	}
@@ -44,9 +41,11 @@ func run(args []string) error {
 		out := f.String("out", "", "run directory")
 		reviewer := f.String("reviewer-model", "minimax-m4", "reviewer endpoint name")
 		var evolver string
+		var frozen bool
 		block := 1
 		if stream {
 			f.StringVar(&input, "papers", "", "chronological collection directory")
+			f.BoolVar(&frozen, "no-evolve", false, "keep the seed harness frozen")
 			f.StringVar(&evolver, "evolver-model", "minimax-m4", "evolver endpoint name")
 			f.IntVar(&block, "block-size", 1, "papers per update")
 		} else {
@@ -70,9 +69,11 @@ func run(args []string) error {
 			}
 			return loop.Run(ctx, c, []paper.Bundle{p})
 		}
-		c.Evolver, err = llm.New(evolver)
-		if err != nil {
-			return err
+		if !frozen {
+			c.Evolver, err = llm.New(evolver)
+			if err != nil {
+				return err
+			}
 		}
 		papers, err := loop.ReadPapers(input)
 		if err != nil {
