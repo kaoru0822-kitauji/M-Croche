@@ -1,0 +1,35 @@
+# Private research docs / notes
+/docs
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Go build & test artifacts
+/.local/
+/bin/
+*.test
+*.out
+coverage.*
+
+# Runtime outputs & caches
+/runs/
+/tmp/
+*.log
+
+# Python plugin helpers / adapters
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Secrets (never commit)
+.env
+.env.*
+*.key
+*.pem
+endpoints.json
