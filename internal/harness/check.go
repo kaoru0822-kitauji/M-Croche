@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Mila/Holmes/internal/graph"
 	"github.com/Mila/Holmes/internal/paper"
 	"github.com/Mila/Holmes/internal/sandbox"
 	"github.com/Mila/Holmes/internal/store"
@@ -38,12 +40,14 @@ func ValidCategory(category string) bool {
 }
 
 type Trigger struct {
-	Pattern string `json:"pattern"`
-	Suffix  string `json:"suffix,omitempty"`
-	Venue   string `json:"venue,omitempty"`
+	MinLines int    `json:"min_attachment_lines,omitempty"`
+	Pattern  string `json:"pattern"`
+	Suffix   string `json:"suffix,omitempty"`
+	Venue    string `json:"venue,omitempty"`
 }
 
 type Input struct {
+	References  []graph.Node       `json:"references,omitempty"`
 	Lines       []string           `json:"paper_lines"`
 	Attachments []paper.Attachment `json:"attachments"`
 	CodeDir     string             `json:"code_dir"`
@@ -56,13 +60,16 @@ type Output struct {
 }
 
 type CheckManifest struct {
-	ID         string   `json:"id"`
-	Kind       string   `json:"kind"`
-	Status     string   `json:"status"`
-	Trigger    Trigger  `json:"trigger"`
-	Entrypoint []string `json:"entrypoint"`
-	Timeout    int      `json:"timeout_sec"`
-	Tests      Pack     `json:"tests"`
+	Replaces      []string `json:"replaces,omitempty"`
+	RequiredLines int      `json:"required_attachment_lines,omitempty"`
+	Instruction   string   `json:"instruction,omitempty"`
+	ID            string   `json:"id"`
+	Kind          string   `json:"kind"`
+	Status        string   `json:"status"`
+	Trigger       Trigger  `json:"trigger"`
+	Entrypoint    []string `json:"entrypoint"`
+	Timeout       int      `json:"timeout_sec"`
+	Tests         Pack     `json:"tests"`
 }
 
 type Pack struct {
@@ -73,7 +80,7 @@ type Pack struct {
 
 type Check struct {
 	CheckManifest `json:"manifest"`
-	Files         map[string]string `json:"files"`
+	Files         map[string]string `json:"files,omitempty"`
 }
 
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
@@ -87,6 +94,12 @@ func (c Check) Validate() error {
 	}
 	if _, err := regexp.Compile(c.Trigger.Pattern); err != nil {
 		return errors.New("invalid trigger expression")
+	}
+	if c.Kind == "llm_rule" {
+		if strings.TrimSpace(c.Instruction) == "" || len(c.Files) > 0 || len(c.Entrypoint) > 0 {
+			return errors.New("expected instruction only")
+		}
+		return nil
 	}
 	for name := range c.Files {
 		if !fs.ValidPath(name) || filepath.Base(name) != name || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "-") || name == "manifest.json" {
@@ -153,41 +166,53 @@ func (c Check) publish(parent string) error {
 	return nil
 }
 
-func (t Trigger) line(in Input) int {
+func (t Trigger) Matches(in Input) bool {
 	if t.Venue != "" && t.Venue != in.Venue {
-		return 0
+		return false
 	}
 	if t.Suffix != "" {
 		found := false
 		for _, a := range in.Attachments {
-			if strings.HasSuffix(strings.ToLower(a.Name), strings.ToLower(t.Suffix)) {
+			if strings.HasSuffix(strings.ToLower(a.Name), strings.ToLower(t.Suffix)) && strings.Count(strings.TrimSpace(a.Text), "\n")+1 >= t.MinLines {
 				found = true
 				break
 			}
 		}
 		if !found {
-			return 0
+			return false
 		}
 	}
 	re := regexp.MustCompile(t.Pattern)
-	for i, s := range in.Lines {
+	for _, s := range in.Lines {
 		if re.MatchString(s) {
-			return i + 1
+			return true
 		}
 	}
-	return 0
+	return false
 }
 
 func (c Check) Run(ctx context.Context, in Input) (Output, error) {
-	if c.Status != "active" || c.Kind != "deterministic_code" || c.Trigger.line(in) == 0 {
+	if c.Status != "active" || c.Kind != "deterministic_code" || !c.Trigger.Matches(in) {
 		return Output{}, nil
 	}
 	fail := Output{Triggered: true}
+	files := c.Files
+	if in.CodeDir != "" {
+		code, err := sandbox.Inspect(in.CodeDir)
+		if err != nil {
+			return fail, err
+		}
+		files = maps.Clone(c.Files)
+		for name, text := range code {
+			files[filepath.Join("code", name)] = text
+		}
+		in.CodeDir = "code"
+	}
 	data, err := json.Marshal(in)
 	if err != nil {
 		return fail, err
 	}
-	b, err := sandbox.Run(ctx, c.Entrypoint, c.Files, data, time.Duration(c.Timeout)*time.Second)
+	b, err := sandbox.Run(ctx, c.Entrypoint, files, data, time.Duration(c.Timeout)*time.Second)
 	if err != nil {
 		return fail, err
 	}

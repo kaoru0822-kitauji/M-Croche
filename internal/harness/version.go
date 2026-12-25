@@ -15,6 +15,7 @@ import (
 )
 
 type Stats struct {
+	Skipped     int     `json:"skipped"`
 	Triggers    int     `json:"triggers"`
 	Hits        int     `json:"hits"`
 	Errors      int     `json:"errors"`
@@ -43,16 +44,28 @@ func (v Version) Digest() string {
 
 func (v Version) Next(c Check) Version {
 	checks := slices.Clone(v.Checks)
+	for i := range checks {
+		if slices.Contains(c.Replaces, checks[i].ID) {
+			checks[i].Status = "retired"
+		}
+	}
 	i := slices.IndexFunc(checks, func(old Check) bool { return old.ID == c.ID })
 	if i < 0 {
 		checks = append(checks, c)
 	} else {
 		checks[i] = c
 	}
+	slices.SortFunc(checks, func(a, b Check) int { return strings.Compare(a.ID, b.ID) })
+	v = v.Advance()
+	v.Checks = checks
+	return v
+}
+
+func (v Version) Advance() Version {
 	var n int
 	fmt.Sscanf(v.Name, "v%d", &n)
-	slices.SortFunc(checks, func(a, b Check) int { return strings.Compare(a.ID, b.ID) })
-	return Version{Name: fmt.Sprintf("v%d", n+1), Parent: v.Name, Prompts: v.Prompts, Checks: checks}
+	v.Parent, v.Name = v.Name, fmt.Sprintf("v%d", n+1)
+	return v
 }
 
 func Load(root, name string) (Version, error) {
@@ -125,4 +138,15 @@ func (v Version) Publish(root string, ledger map[string]Stats) error {
 		return err
 	}
 	return os.Rename(tmp, dir)
+}
+
+// Instructions is shared by online specialists and the paired gate.
+func (v Version) Instructions(input Input) string {
+	prompt := v.Prompts["reviewer"]
+	for _, c := range v.Checks {
+		if c.Status == "active" && c.Kind == "llm_rule" && c.Trigger.Matches(input) {
+			prompt += "\n" + c.Instruction
+		}
+	}
+	return prompt
 }

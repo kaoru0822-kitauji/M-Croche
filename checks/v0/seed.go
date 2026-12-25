@@ -6,9 +6,21 @@ import (
 	"github.com/Mila/Holmes/internal/harness"
 )
 
-//go:embed invalid-probability
+//go:embed invalid-probability refchecker paperconan rngdetect
 var files embed.FS
 
-func Seed() (harness.Check, error) {
-	return harness.ReadCheck(files, "invalid-probability")
+func Checks() ([]harness.Check, error) {
+	entries, err := files.ReadDir(".")
+	if err != nil {
+		return nil, err
+	}
+	var checks []harness.Check
+	for _, entry := range entries {
+		c, err := harness.ReadCheck(files, entry.Name())
+		if err != nil {
+			return nil, err
+		}
+		checks = append(checks, c)
+	}
+	return checks, nil
 }

@@ -1,0 +1,14 @@
+{
+  "corrections": [
+    {
+      "kind": "expert_correction",
+      "category": "verification",
+      "summary": "retain a supported concern when a rebuttal merely insists the result is correct. reassess it when the reply supplies reproducible evidence resolving the specific concern. distinguish correction from a change in tone."
+    }
+  ],
+  "tests": {
+    "positive": {"paper_lines":["The review documented that a reported mean of 8 conflicts with observations 2 and 4. The author rebuttal insists 8 is correct without new evidence."]},
+    "hard_negative": {"paper_lines":["The review questioned a mean of 8 for observations 2 and 4. The rebuttal supplies a corrected result of 3, with both records and the calculation (2+4)/2 = 3. The revision uses 3 throughout."]},
+    "clean_negative": {"paper_lines":["A rebuttal clarifies the units of a figure axis. All values and units match the source table."]}
+  }
+}

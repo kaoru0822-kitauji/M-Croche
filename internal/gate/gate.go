@@ -12,11 +12,15 @@ import (
 )
 
 type Proposal struct {
-	Check *harness.Check `json:"check,omitempty"`
-	Edge  *graph.Edge    `json:"edge,omitempty"`
+	Prompt string         `json:"prompt,omitempty"`
+	Tests  *harness.Pack  `json:"tests,omitempty"`
+	Check  *harness.Check `json:"check,omitempty"`
+	Edge   *graph.Edge    `json:"edge,omitempty"`
 }
 
 type Result struct {
+	Pairs       []Pair    `json:"pairs,omitempty"`
+	Anchors     int       `json:"anchors,omitempty"`
 	Candidate   string    `json:"candidate_version"`
 	Parent      string    `json:"parent_version"`
 	Identity    string    `json:"identity"`
@@ -51,40 +55,105 @@ func suite(ctx context.Context, c harness.Check, tests harness.Pack) []string {
 	return failures
 }
 
+// Verify evaluates deterministic updates without an inference client.
 func Verify(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph, date string) Result {
+	r, err := Evaluate(ctx, v, p, g, date, nil, 0, false)
+	if err != nil {
+		r.Adopted = false
+		r.Regression = "inconclusive"
+		r.Details = append(r.Details, err.Error())
+	}
+	return r
+}
+
+func Evaluate(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph, date string, model *llm.Client, round int, ungated bool) (Result, error) {
 	start := time.Now()
 	r := Result{Parent: v.Name, Candidate: v.Name, Identity: "unchanged", Targeted: "passed", Regression: "passed", Details: []string{}}
-	next := v
+	next := p.Next(v)
+	r.Candidate = next.Name
+	if v.Digest() != next.Digest() {
+		r.Identity = "changed"
+	}
+	valid := true
+	needsPair := false
+	var target *harness.Pack
 	switch {
-	case p.Check != nil && p.Edge == nil:
-		next = v.Next(*p.Check)
-		r.Candidate = next.Name
-		if v.Digest() != next.Digest() {
-			r.Identity = "changed"
+	case p.Check != nil && p.Edge == nil && p.Prompt == "":
+		c := *p.Check
+		index := slices.IndexFunc(v.Checks, func(old harness.Check) bool { return c.ID == old.ID })
+		if err := c.Validate(); err != nil {
+			valid = false
+			r.Details = append(r.Details, err.Error())
 		}
-		r.Details = suite(ctx, *p.Check, p.Check.Tests)
-	case p.Edge != nil && p.Check == nil:
+		for _, id := range c.Replaces {
+			if id == c.ID || !slices.ContainsFunc(v.Checks, func(old harness.Check) bool {
+				return old.ID == id && old.Status == "active" && old.Kind == "deterministic_code"
+			}) {
+				valid = false
+				r.Details = append(r.Details, "invalid merge source")
+			}
+		}
+		if index >= 0 && c.Kind != v.Checks[index].Kind {
+			valid = false
+			r.Details = append(r.Details, "check kind changed")
+		}
+		needsPair = c.Kind == "llm_rule"
+		if c.Status != "active" {
+			if index < 0 || len(c.Replaces) > 0 {
+				valid = false
+				r.Details = append(r.Details, "invalid retirement")
+			}
+		} else if needsPair {
+			target = &c.Tests
+			if valid && !c.Trigger.Matches(c.Tests.Positive) {
+				r.Details = append(r.Details, "rule not applicable to positive case")
+			}
+		} else if valid && !ungated {
+			r.Details = append(r.Details, suite(ctx, c, c.Tests)...)
+		}
+	case p.Prompt != "" && p.Check == nil && p.Edge == nil && p.Tests != nil:
+		target = p.Tests
+		needsPair = true
+	case p.Edge != nil && p.Check == nil && p.Prompt == "":
 		if g != nil && g.Changes(*p.Edge) {
 			r.Identity = "changed"
 		}
 		if g == nil || !g.Verify(date, *p.Edge) {
+			valid = false
 			r.Details = append(r.Details, "invalid source, quote or date")
 		}
 	default:
-		r.Details = append(r.Details, "expected exactly one check or edge")
+		valid = false
+		r.Details = append(r.Details, "expected one check, prompt or edge")
 	}
 	if len(r.Details) > 0 {
 		r.Targeted = "failed"
 	}
-	// Exercise the candidate implementation against every original contract.
+	if ungated {
+		r.Targeted = "skipped"
+		r.Regression = "skipped"
+		r.Adopted = valid && r.Identity == "changed"
+		return r, nil
+	}
+	// Replacements must retain each merged check's contract. Only explicit
+	// retirement of the selected ID removes its old test obligation.
 	for _, old := range v.Checks {
 		if old.Status != "active" || old.Kind != "deterministic_code" {
 			continue
 		}
-		i := slices.IndexFunc(next.Checks, func(c harness.Check) bool { return c.ID == old.ID })
+		id := old.ID
+		if p.Check != nil {
+			if p.Check.ID == id && p.Check.Status != "active" && valid {
+				continue
+			}
+			if slices.Contains(p.Check.Replaces, id) {
+				id = p.Check.ID
+			}
+		}
+		i := slices.IndexFunc(next.Checks, func(c harness.Check) bool { return c.ID == id })
 		if i < 0 {
 			r.Regression = "regressed"
-			r.Details = append(r.Details, "missing "+old.ID)
+			r.Details = append(r.Details, "missing "+id)
 			continue
 		}
 		failures := suite(ctx, next.Checks[i], old.Tests)
@@ -93,7 +162,13 @@ func Verify(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph, 
 			r.Details = append(r.Details, failures...)
 		}
 	}
+	if needsPair && valid {
+		if err := paired(ctx, model, v, next, round, target, &r); err != nil {
+			return r, err
+		}
+	}
 	r.Adopted = r.Identity == "changed" && r.Targeted == "passed" && r.Regression == "passed"
 	r.GateSeconds = time.Since(start).Seconds()
-	return r
+	r.Offline.Seconds = r.GateSeconds
+	return r, nil
 }

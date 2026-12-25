@@ -1,0 +1,30 @@
+{
+  "id": "refchecker",
+  "kind": "deterministic_code",
+  "status": "active",
+  "trigger": {
+    "pattern": "(?i)(doi\\s*:|doi\\.org/|\\\\cite)"
+  },
+  "entrypoint": [
+    "python3",
+    "run.py"
+  ],
+  "timeout_sec": 5,
+  "tests": {
+    "positive": {
+      "paper_lines": [
+        "References: Study. doi:10.23/"
+      ]
+    },
+    "hard_negative": {
+      "paper_lines": [
+        "A study. doi:10.5555/abc123"
+      ]
+    },
+    "clean_negative": {
+      "paper_lines": [
+        "The figure depicts a circle."
+      ]
+    }
+  }
+}

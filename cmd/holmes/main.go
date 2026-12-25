@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/Mila/Holmes/internal/eval"
@@ -29,7 +30,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: holmes review|stream|gate|eval [flags]")
+		return errors.New("usage: holmes review|stream|gate|eval|audit [flags]")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -41,10 +42,11 @@ func run(args []string) error {
 		out := f.String("out", "", "run directory")
 		reviewer := f.String("reviewer-model", "minimax-m4", "reviewer endpoint name")
 		var evolver string
-		var frozen bool
+		var frozen, ungated bool
 		block := 1
 		if stream {
 			f.StringVar(&input, "papers", "", "chronological collection directory")
+			f.BoolVar(&ungated, "no-gate", false, "skip adoption tests (sandbox and input validation remain enforced)")
 			f.BoolVar(&frozen, "no-evolve", false, "keep the seed harness frozen")
 			f.StringVar(&evolver, "evolver-model", "minimax-m4", "evolver endpoint name")
 			f.IntVar(&block, "block-size", 1, "papers per update")
@@ -61,7 +63,10 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		c := loop.Config{Root: *out, Block: block, Reviewer: client}
+		if frozen && ungated {
+			return errors.New("incompatible stream controls")
+		}
+		c := loop.Config{Ungated: ungated, Root: *out, Block: block, Reviewer: client}
 		if !stream {
 			p, err := paper.Load(input)
 			if err != nil {
@@ -80,11 +85,38 @@ func run(args []string) error {
 			return err
 		}
 		return loop.Run(ctx, c, papers)
+	case "audit":
+		root := f.String("run", "", "run directory")
+		expert := f.String("expert", "", "expert audit JSON")
+		reviewer := f.String("reviewer-model", "minimax-m4", "paired reviewer model")
+		evolver := f.String("evolver-model", "minimax-m4", "evolver model")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *root == "" || *expert == "" {
+			return errors.New("--run and --expert required")
+		}
+		rc, err := llm.New(*reviewer)
+		if err != nil {
+			return err
+		}
+		ec, err := llm.New(*evolver)
+		if err != nil {
+			return err
+		}
+		return loop.Audit(ctx, loop.Config{Root: *root, Reviewer: rc, Evolver: ec}, *expert)
 	case "eval":
+		compare := f.String("compare", "", "comma-separated runs")
 		root := f.String("run", "", "run directory")
 		labels := f.String("labels", "", "isolated labels JSON")
 		if err := f.Parse(args[1:]); err != nil {
 			return err
+		}
+		if *compare != "" {
+			if *labels == "" || *root != "" {
+				return errors.New("--compare requires --labels and excludes --run")
+			}
+			return eval.Compare(os.Stdout, strings.Split(*compare, ","), *labels)
 		}
 		if *root == "" || *labels == "" {
 			return errors.New("--run and --labels required")
@@ -94,6 +126,7 @@ func run(args []string) error {
 		root := f.String("run", "", "run directory")
 		file := f.String("proposal", "", "proposal JSON")
 		out := f.String("out", "", "standalone gate result directory")
+		reviewer := f.String("reviewer-model", "minimax-m4", "paired reviewer model")
 		date := f.String("as-of", "", "submission date for graph verification")
 		if err := f.Parse(args[1:]); err != nil {
 			return err
@@ -117,7 +150,17 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		result := gate.Verify(ctx, v, p, g, *date)
+		var model *llm.Client
+		if p.Prompt != "" || p.Check != nil && p.Check.Kind == "llm_rule" {
+			model, err = llm.New(*reviewer)
+			if err != nil {
+				return err
+			}
+		}
+		result, err := gate.Evaluate(ctx, v, p, g, *date, model, s.Round, false)
+		if err != nil {
+			return err
+		}
 		return store.JSON(filepath.Join(*out, "gate.json"), result)
 	default:
 		return errors.New("unknown command")

@@ -3,9 +3,12 @@ package eval
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"math/rand"
 	"path/filepath"
 	"slices"
+	"text/tabwriter"
 
 	"github.com/Mila/Holmes/internal/llm"
 	"github.com/Mila/Holmes/internal/loop"
@@ -142,7 +145,7 @@ func Score(root, labels string) error {
 	}
 	learned := map[string]bool{}
 	var rows []counts
-	hits := 0
+	hits, infra := 0, 0
 	for i, id := range s.Completed {
 		expected, ok := truth[id]
 		if !ok {
@@ -155,11 +158,14 @@ func Score(root, labels string) error {
 		if a.ID != id {
 			return errors.New("review id mismatch")
 		}
+		for _, stats := range a.Stats {
+			infra += stats.Errors
+		}
 		row := scorePaper(a, expected, learned)
 		rows = append(rows, row)
 		hits += row.hits
 	}
-	scores := map[string]any{"papers": len(rows), "confirmed_findings": hits, "online_cost": s.Online, "offline_cost": s.Offline, "bootstrap_95": intervals(rows)}
+	scores := map[string]any{"infra_error": infra, "audit_cost": s.AuditCost, "papers": len(rows), "confirmed_findings": hits, "online_cost": s.Online, "offline_cost": s.Offline, "bootstrap_95": intervals(rows)}
 	for k, v := range metrics(rows) {
 		scores[k] = v
 	}
@@ -176,4 +182,43 @@ func Score(root, labels string) error {
 		scores[prefix+"cost_per_finding_usd"] = dollars
 	}
 	return store.JSON(filepath.Join(root, "eval", "scores.json"), scores)
+}
+
+func Compare(out io.Writer, roots []string, labels string) error {
+	if len(roots) < 2 {
+		return errors.New("compare requires two or more runs")
+	}
+	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(table, "Run\tPrecision\tRecall\tFalse alarm\tForgetting\tOnline tokens\tUSD\tOffline tokens\tUSD\tInfra errors")
+	var ids []string
+	for _, root := range roots {
+		var state loop.State
+		if err := store.Read(filepath.Join(root, "state.json"), &state); err != nil {
+			return err
+		}
+		if ids != nil && !slices.Equal(ids, state.Completed) {
+			return errors.New("cannot compare different paper sequences")
+		}
+		ids = state.Completed
+		if err := Score(root, labels); err != nil {
+			return err
+		}
+		var scores map[string]any
+		if err := store.Read(filepath.Join(root, "eval", "scores.json"), &scores); err != nil {
+			return err
+		}
+		fmt.Fprint(table, filepath.Base(root))
+		for _, key := range []string{"precision", "recall", "false_alarm_rate", "forgetting_rate"} {
+			if val := scores[key]; val != nil {
+				fmt.Fprintf(table, "\t%.4f", val)
+			} else {
+				fmt.Fprint(table, "\tn/a")
+			}
+		}
+		for _, cost := range []llm.Usage{state.Online, state.Offline} {
+			fmt.Fprintf(table, "\t%d\t%.7f", cost.Prompt+cost.Completion, cost.USD)
+		}
+		fmt.Fprintf(table, "\t%v\n", scores["infra_error"])
+	}
+	return table.Flush()
 }

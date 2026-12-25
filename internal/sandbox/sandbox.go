@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -22,6 +24,51 @@ func (b *limited) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
+// Inspect returns the staged relative names and bounded text sources for review.
+// Only ordinary files may enter the isolated tree.
+func Inspect(root string) (map[string]string, error) {
+	files := map[string]string{}
+	total := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return errors.New("invalid code file")
+		}
+		name, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if info.Size() > int64((8<<20)-total) {
+			return errors.New("code bundle exceeds 8 MiB")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		total += len(data)
+		files[name] = string(data)
+		return nil
+	})
+	return files, err
+}
+
+// RunCode accepts a relative Python entrypoint, never shell commands.
+func RunCode(ctx context.Context, files map[string]string, name string) ([]byte, error) {
+	if _, ok := files[name]; !ok || !strings.HasSuffix(name, ".py") || strings.HasPrefix(name, "-") {
+		return nil, errors.New("invalid code entrypoint")
+	}
+	return Run(ctx, []string{"python3", name}, files, nil, 5*time.Second)
+}
+
 func Run(ctx context.Context, entry []string, files map[string]string, input []byte, timeout time.Duration) ([]byte, error) {
 	dir, err := os.MkdirTemp("", "holmes-check-*")
 	if err != nil {
@@ -29,8 +76,11 @@ func Run(ctx context.Context, entry []string, files map[string]string, input []b
 	}
 	defer os.RemoveAll(dir)
 	for name, body := range files {
-		if !filepath.IsLocal(name) || filepath.Base(name) != name {
+		if !filepath.IsLocal(name) || filepath.Clean(name) != name {
 			return nil, errors.New("invalid plugin path")
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0700); err != nil {
+			return nil, err
 		}
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0500); err != nil {
 			return nil, err
@@ -38,13 +88,31 @@ func Run(ctx context.Context, entry []string, files map[string]string, input []b
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if runtime.GOOS == "darwin" {
-		// Protect local credentials and workspace from generated scripts on macOS.
-		entry = append([]string{"/usr/bin/sandbox-exec", "-p", `(version 1)(allow default)(deny network*)(deny file-read* (subpath "/Users"))(deny file-write*)`}, entry...)
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		// Block forks altogether on macOS. Linux reaps descendants with its PID namespace.
+		profile := `(version 1)(allow default)(deny network* process-fork file-write*)
+ (deny file-read* (subpath "/Users")(subpath "/private/tmp")(subpath "/private/var/folders"))
+ (allow file-read* (subpath (param "WORK")))`
+		entry = append([]string{"/usr/bin/sandbox-exec", "-D", "WORK=" + dir, "-p", profile}, entry...)
+	case "linux":
+		args := []string{"/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr"}
+		for _, path := range []string{"/bin", "/lib", "/lib64"} {
+			args = append(args, "--ro-bind-try", path, path)
+		}
+		args = append(args, "--dev", "/dev", "--proc", "/proc", "--ro-bind", dir, "/work", "--chdir", "/work", "--remount-ro", "/", "--")
+		entry = append(args, entry...)
+	default:
+		return nil, errors.New("unsupported sandbox platform")
 	}
 	args := []string{"-c", `ulimit -t 10 && ulimit -n 64 && ulimit -f 0 && exec "$@"`, "sh"}
 	cmd := exec.CommandContext(ctx, "/bin/sh", append(args, entry...)...)
 	cmd.Dir = dir
+	cmd.WaitDelay = time.Second
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/local/bin", "HOME=" + dir, "TMPDIR=" + dir, "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
@@ -54,7 +122,7 @@ func Run(ctx context.Context, entry []string, files map[string]string, input []b
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return out.buf.Bytes(), ctx.Err()
 		}
 		return nil, err
 	}

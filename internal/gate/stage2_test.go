@@ -1,0 +1,138 @@
+package gate
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	v0 "github.com/Mila/Holmes/checks/v0"
+	"github.com/Mila/Holmes/internal/evolve"
+	"github.com/Mila/Holmes/internal/harness"
+	"github.com/Mila/Holmes/internal/llm"
+)
+
+func seedVersion(t *testing.T) harness.Version {
+	t.Helper()
+	checks, err := v0.Checks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return harness.Version{Name: "v0", Prompts: map[string]string{"reviewer": "review"}, Checks: checks}
+}
+
+func TestForensicSuites(t *testing.T) {
+	v := seedVersion(t)
+	for _, c := range v.Checks {
+		t.Run(c.ID, func(t *testing.T) {
+			if failures := suite(t.Context(), c, c.Tests); len(failures) > 0 {
+				t.Fatal(failures)
+			}
+			if c.ID == "paperconan" {
+				for _, column := range []string{"same", "scaled", "tails"} {
+					in := c.Tests.Positive
+					var b strings.Builder
+					b.WriteString("a,b\n")
+					for i := 1; i <= 8; i++ {
+						switch column {
+						case "same":
+							fmt.Fprintf(&b, "%d,%d\n", i, i)
+						case "scaled":
+							fmt.Fprintf(&b, "%d,%d\n", i, 3*i)
+						case "tails":
+							fmt.Fprintf(&b, "%d,%d.%02d81\n", i, i*i, i)
+						}
+					}
+					in.Attachments[0].Text = b.String()
+					result, err := c.Run(t.Context(), in)
+					if err != nil || len(result.Findings) != 1 {
+						t.Fatal(column, result, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestMaintenance(t *testing.T) {
+	v := seedVersion(t)
+	ledger := map[string]harness.Stats{"rngdetect": {Triggers: 5}}
+	c := evolve.Maintenance(v, ledger)
+	if c == nil || c.Trigger.MinLines == 0 {
+		t.Fatal("did not narrow")
+	}
+	p := Proposal{Check: c}
+	if r := Verify(t.Context(), v, p, nil, ""); !r.Adopted {
+		t.Fatal(r)
+	}
+	v = p.Next(v)
+	ledger[c.ID] = harness.Stats{Hits: 2, FalseAlarms: 2}
+	retired := evolve.Maintenance(v, ledger)
+	if retired == nil || retired.Status != "retired" {
+		t.Fatal("did not retire")
+	}
+	p = Proposal{Check: retired}
+	if r := Verify(t.Context(), v, p, nil, ""); !r.Adopted {
+		t.Fatal(r)
+	}
+	v.Checks[0].Tests.Positive = v.Checks[0].Tests.Clean
+	if r := Verify(t.Context(), v, p, nil, ""); r.Adopted || r.Regression != "regressed" {
+		t.Fatal("remaining check skipped", r)
+	}
+}
+
+func TestPairedConfirmation(t *testing.T) {
+	v := seedVersion(t)
+	if anchors(v, 0)[0].input.Lines[0] == anchors(v, 1)[0].input.Lines[0] {
+		t.Fatal("anchors did not rotate")
+	}
+	for _, confirm := range []bool{false, true} {
+		t.Run(fmt.Sprint(confirm), func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := calls.Add(1)
+				flags := []bool{true, false, false, true, false, false, true, false, true, false, false}
+				if n == 2 || n == 4 && confirm {
+					flags[0] = false
+				}
+				body, _ := json.Marshal(map[string]any{"flags": flags})
+				fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":0.01}}`, body)
+			}))
+			defer srv.Close()
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("HOLMES_API_BASE", srv.URL)
+			t.Setenv("HOLMES_API_KEY", "test")
+			client, err := llm.New("test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := Proposal{Prompt: "more evidence", Tests: &v.Checks[0].Tests}
+			r, err := Evaluate(t.Context(), v, p, nil, "", client, 0, false)
+			if err != nil || r.Anchors != 8 || r.Offline.Calls != 4 || r.Adopted == confirm || (r.Regression == "regressed") != confirm {
+				t.Fatal(r, err)
+			}
+		})
+	}
+}
+
+func TestMergePreservesBothSuites(t *testing.T) {
+	v := seedVersion(t)
+	// Two versions of the same detector can consolidate. An unrelated
+	// detector cannot retire one simply by listing it as a merge source.
+	first := v.Checks[0]
+	second := first
+	second.ID = "older"
+	v.Checks = []harness.Check{first, second}
+	first.Replaces = []string{second.ID}
+	p := Proposal{Check: &first}
+	if r := Verify(t.Context(), v, p, nil, ""); !r.Adopted || p.Next(v).Checks[1].Status != "retired" {
+		t.Fatal(r)
+	}
+	v.Checks[1].Tests.Positive = v.Checks[1].Tests.Clean
+	if r := Verify(t.Context(), v, p, nil, ""); r.Adopted || r.Regression != "regressed" {
+		t.Fatal(r)
+	}
+}

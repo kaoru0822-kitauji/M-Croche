@@ -10,10 +10,11 @@ import (
 )
 
 func TestVersionIntegrity(t *testing.T) {
-	seed, err := v0.Seed()
+	checks, err := v0.Checks()
 	if err != nil {
 		t.Fatal(err)
 	}
+	seed := checks[0]
 	v := harness.Version{Name: "v0", Prompts: map[string]string{"reviewer": "inspect"}, Checks: []harness.Check{seed}}
 	root := t.TempDir()
 	if err := v.Publish(root, nil); err != nil {

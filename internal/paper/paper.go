@@ -20,14 +20,16 @@ type Attachment struct {
 	Text string `json:"text,omitempty"`
 }
 type Bundle struct {
-	ID          string       `json:"id"`
-	Title       string       `json:"title"`
-	Date        string       `json:"submission_date"`
-	Venue       string       `json:"venue"`
-	Rules       []string     `json:"venue_rules,omitempty"`
-	Lines       []string     `json:"paper_lines"`
-	Attachments []Attachment `json:"attachments"`
-	CodeDir     string       `json:"code_dir,omitempty"`
+	Authors      []string     `json:"authors,omitempty"`
+	Institutions []string     `json:"institutions,omitempty"`
+	ID           string       `json:"id"`
+	Title        string       `json:"title"`
+	Date         string       `json:"submission_date"`
+	Venue        string       `json:"venue"`
+	Rules        []string     `json:"venue_rules,omitempty"`
+	Lines        []string     `json:"paper_lines"`
+	Attachments  []Attachment `json:"attachments"`
+	CodeDir      string       `json:"code_dir,omitempty"`
 }
 
 var validID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
@@ -73,13 +75,15 @@ func Load(dir string) (Bundle, error) {
 	}
 	// Only metadata may come from paper.json, never file references.
 	var meta struct {
-		ID, Title, Venue string
-		Date             string   `json:"submission_date"`
-		Rules            []string `json:"venue_rules"`
+		Authors, Institutions []string
+		ID, Title, Venue      string
+		Date                  string   `json:"submission_date"`
+		Rules                 []string `json:"venue_rules"`
 	}
 	if err := store.Read(filepath.Join(dir, "paper.json"), &meta); err != nil {
 		return p, err
 	}
+	p.Authors, p.Institutions = meta.Authors, meta.Institutions
 	p.ID, p.Title, p.Venue, p.Date, p.Rules = meta.ID, meta.Title, meta.Venue, meta.Date, meta.Rules
 	if _, err := time.Parse(time.DateOnly, p.Date); err != nil || !validID.MatchString(p.ID) {
 		return p, errors.New("invalid paper id or submission date")

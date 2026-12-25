@@ -14,10 +14,11 @@ import (
 )
 
 func TestThreeAxes(t *testing.T) {
-	seed, err := v0.Seed()
+	checks, err := v0.Checks()
 	if err != nil {
 		t.Fatal(err)
 	}
+	seed := checks[0]
 	v := harness.Version{Name: "v0", Checks: []harness.Check{seed}}
 	run := func(c harness.Check) Result { return Verify(t.Context(), v, Proposal{Check: &c}, nil, "") }
 	if r := run(seed); r.Adopted || r.Identity != "unchanged" || r.Targeted != "passed" || r.Regression != "passed" {

@@ -23,6 +23,8 @@ import (
 )
 
 type State struct {
+	Ungated   bool                     `json:"ungated"`
+	AuditCost llm.Usage                `json:"audit_cost"`
 	Frozen    bool                     `json:"frozen"`
 	Active    string                   `json:"active_version"`
 	Block     int                      `json:"block_size"`
@@ -36,6 +38,7 @@ type State struct {
 }
 
 type Config struct {
+	Ungated           bool
 	Root              string
 	Block             int
 	Reviewer, Evolver *llm.Client
@@ -113,12 +116,15 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 	path := filepath.Join(c.Root, "state.json")
 	var s State
 	if err := store.Read(path, &s); errors.Is(err, os.ErrNotExist) {
-		check, err := v0.Seed()
+		checks, err := v0.Checks()
 		if err != nil {
 			return err
 		}
-		s = State{Frozen: c.Evolver == nil, Block: c.Block, Active: "v0", Versions: []string{"v0"}, Ledger: map[string]harness.Stats{check.ID: {}}}
-		seed := harness.Version{Name: "v0", Checks: []harness.Check{check}, Prompts: map[string]string{"reviewer": review.Prompt, "evolver": evolve.Prompt, "script": evolve.ScriptPrompt}}
+		s = State{Ungated: c.Ungated, Frozen: c.Evolver == nil, Block: c.Block, Active: "v0", Versions: []string{"v0"}, Ledger: map[string]harness.Stats{}}
+		for _, c := range checks {
+			s.Ledger[c.ID] = harness.Stats{}
+		}
+		seed := harness.Version{Name: "v0", Checks: checks, Prompts: map[string]string{"reviewer": review.Prompt, "evolver": evolve.Prompt, "script": evolve.ScriptPrompt}}
 		if err := seed.Publish(c.Root, s.Ledger); err != nil {
 			return err
 		}
@@ -128,7 +134,7 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 	} else if err != nil {
 		return err
 	}
-	if s.Frozen != (c.Evolver == nil) || s.Block != c.Block || len(s.Completed) > len(papers) {
+	if s.Ungated != c.Ungated || s.Frozen != (c.Evolver == nil) || s.Block != c.Block || len(s.Completed) > len(papers) {
 		return errors.New("incompatible stream checkpoint")
 	}
 	g, err := graph.Open(filepath.Join(c.Root, "graph"))
@@ -162,6 +168,7 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		s.Online.Add(a.Online)
 		for id, delta := range a.Stats {
 			stats := s.Ledger[id]
+			stats.Skipped += delta.Skipped
 			stats.Triggers += delta.Triggers
 			stats.Hits += delta.Hits
 			stats.Errors += delta.Errors
@@ -175,14 +182,14 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		if c.Evolver != nil {
 			s.Pending = append(s.Pending, evolve.Sanitize(a.Friction, p)...)
 			if a.Edge != nil {
-				if err := s.update(ctx, c, g, v, p.Date, a.Edge); err != nil {
+				if err := s.update(ctx, c, g, v, p.Date, a.Edge, nil, nil); err != nil {
 					return err
 				}
 				if err := store.JSON(path, s); err != nil {
 					return err
 				}
 			}
-			if s.ready() {
+			if len(s.Completed)%s.Block == 0 {
 				if err := s.flush(ctx, c, g, p.Date); err != nil {
 					return err
 				}
@@ -210,10 +217,26 @@ func (s *State) flush(ctx context.Context, c Config, g *graph.Graph, date string
 	if err != nil {
 		return err
 	}
-	if err := s.update(ctx, c, g, v, date, nil); err != nil {
-		return err
+	if edit := evolve.Maintenance(v, s.Ledger); edit != nil {
+		if err := s.update(ctx, c, g, v, date, nil, edit, nil); err != nil {
+			return err
+		}
+		if err := store.JSON(filepath.Join(c.Root, "state.json"), s); err != nil {
+			return err
+		}
+		if s.Active != v.Name {
+			v, err = harness.Load(c.Root, s.Active)
+			if err != nil {
+				return err
+			}
+		}
 	}
-	s.Pending = nil
+	if s.ready() {
+		if err := s.update(ctx, c, g, v, date, nil, nil, nil); err != nil {
+			return err
+		}
+		s.Pending = nil
+	}
 	return store.JSON(filepath.Join(c.Root, "state.json"), s)
 }
 
@@ -224,10 +247,13 @@ type proposal struct {
 
 // Each step is durable before the next. Replaying after a crash reuses both
 // the frozen review and any completed proposals or gate decisions.
-func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.Version, date string, edge *graph.Edge) error {
-	summary := s.Pending
+func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.Version, date string, edge *graph.Edge, edit *harness.Check, audit *AuditInput) error {
+	summary := evolve.Feedback{Events: s.Pending, Ledger: s.Ledger}
+	if audit != nil {
+		summary.Events = audit.Events
+	}
 	if edge != nil {
-		summary = []review.Friction{}
+		summary = evolve.Feedback{}
 	}
 	repair := ""
 	for attempt := 0; attempt <= 1; attempt++ {
@@ -240,13 +266,20 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 		path := filepath.Join(dir, "proposal.json")
 		if err := store.Read(path, &p); errors.Is(err, os.ErrNotExist) {
 			p.Edge = edge
-			if edge == nil {
-				check, cost, err := evolve.Propose(ctx, c.Evolver, v.Prompts, summary, repair)
+			if edit != nil {
+				p.Check = edit
+			} else if edge == nil {
+				var check harness.Check
+				var err error
+				if audit != nil {
+					check, p.Usage, err = evolve.Rule(ctx, c.Evolver, summary, audit.Tests)
+				} else {
+					check, p.Usage, err = evolve.Propose(ctx, c.Evolver, v.Prompts, summary, repair)
+				}
 				if err != nil {
 					return err
 				}
 				p.Check = &check
-				p.Usage = cost
 			}
 			if err := store.JSON(path, p); err != nil {
 				return err
@@ -257,27 +290,36 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 		var r gate.Result
 		path = filepath.Join(dir, "gate.json")
 		if err := store.Read(path, &r); errors.Is(err, os.ErrNotExist) {
-			r = gate.Verify(ctx, v, p.Proposal, g, date)
+			r, err = gate.Evaluate(ctx, v, p.Proposal, g, date, c.Reviewer, s.Round, c.Ungated && audit == nil)
+			if err != nil {
+				return err
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			r.Retry = attempt
-			r.Offline = p.Usage
-			r.Offline.Seconds += r.GateSeconds
+			r.Offline.Add(p.Usage)
 			if err := store.JSON(path, r); err != nil {
 				return err
 			}
 		} else if err != nil {
 			return err
 		}
-		s.Offline.Add(r.Offline)
+		if audit != nil {
+			s.AuditCost.Add(r.Offline)
+		} else {
+			s.Offline.Add(r.Offline)
+		}
 		if r.Adopted {
 			if p.Edge != nil {
 				return g.Append(date, *p.Edge)
 			}
-			next := v.Next(*p.Check)
+			next := p.Next(v)
 			if _, ok := s.Ledger[p.Check.ID]; !ok {
 				s.Ledger[p.Check.ID] = harness.Stats{}
+			}
+			if err := store.JSON(filepath.Join(c.Root, "check_ledger.json"), s.Ledger); err != nil {
+				return err
 			}
 			if err := next.Publish(c.Root, s.Ledger); err != nil {
 				return err
@@ -286,7 +328,7 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 			s.Versions = append(s.Versions, next.Name)
 			return nil
 		}
-		if r.Identity == "unchanged" || edge != nil {
+		if r.Identity == "unchanged" || edge != nil || edit != nil || c.Ungated {
 			break
 		}
 		repair = " Regenerate once. Previous gate: targeted=" + r.Targeted + ", regression=" + r.Regression

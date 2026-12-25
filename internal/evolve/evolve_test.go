@@ -23,3 +23,10 @@ func TestSanitize(t *testing.T) {
 		}
 	}
 }
+
+func TestTechnicalTerms(t *testing.T) {
+	got := Sanitize([]review.Friction{{Kind: "panel_disagreement", Category: "numeric", Summary: "CSV NaN p-value F1 /var/secret.csv alice_id 2020-04-03 0.41 Ada Wong ada wong university of alpine author: redacted"}}, paper.Bundle{Authors: []string{"Ada Wong"}, Institutions: []string{"University of Alpine"}})
+	if len(got) != 1 || got[0].Summary != "csv nan p-value f1" {
+		t.Fatal(got)
+	}
+}

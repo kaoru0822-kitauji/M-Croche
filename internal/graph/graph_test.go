@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -58,5 +60,33 @@ func TestQueryEnforcesBothDates(t *testing.T) {
 		if len(r.Nodes) != tc.nodes || len(r.Edges) != tc.edges {
 			t.Fatalf("%s: %+v", tc.date, r)
 		}
+	}
+}
+
+func TestSearchTemporalCache(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"message":{"items":[
+ {"DOI":"old","title":["Early"],"published":{"date-parts":[[2020,1,1]]}},
+ {"DOI":"late","title":["Late"],"published":{"date-parts":[[2021,2,1]]}},
+ {"DOI":"uncertain","title":["Undated month"],"published":{"date-parts":[[2021]]}},
+ {"DOI":"missing","title":["Undated"]}]}}`)
+	}))
+	defer srv.Close()
+	g, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := g.search(t.Context(), srv.URL, "2021-02-01", "topic")
+	if err != nil || len(rows) != 2 {
+		t.Fatal(rows, err)
+	}
+	srv.Close()
+	rows, err = g.search(t.Context(), srv.URL, "2020-01-01", "topic")
+	if err != nil || len(rows) != 1 || rows[0].ID != "old" {
+		t.Fatal(rows, err)
+	}
+	rows, err = g.search(t.Context(), srv.URL, "2020-01-01", "offline")
+	if err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
 	}
 }

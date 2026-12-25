@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	v0 "github.com/Mila/Holmes/checks/v0"
+	"github.com/Mila/Holmes/internal/evolve"
 	"github.com/Mila/Holmes/internal/graph"
 	"github.com/Mila/Holmes/internal/llm"
 	"github.com/Mila/Holmes/internal/paper"
@@ -27,7 +28,7 @@ func TestResume(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 2 {
+		if calls.Add(1) == 4 {
 			cancel()
 			return
 		}
@@ -55,6 +56,7 @@ func TestResume(t *testing.T) {
 	if err := os.WriteFile(path+".tmp", []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	interrupted := calls.Load()
 	if err := Run(t.Context(), cfg, papers); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +71,7 @@ func TestResume(t *testing.T) {
 	if err := store.Read(path, &after); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 3 || after.Online.Prompt != 22 || len(after.Completed) != 2 {
+	if calls.Load() != interrupted+3 || after.Online.Prompt != 66 || len(after.Completed) != 2 {
 		t.Fatalf("replayed work: %d calls %+v", calls.Load(), after)
 	}
 }
@@ -92,11 +94,12 @@ func TestResumeBetweenUpdates(t *testing.T) {
 			w.WriteHeader(403)
 			return
 		}
-		seed, err := v0.Seed()
+		checks, err := v0.Checks()
 		if err != nil {
 			t.Error(err)
 			return
 		}
+		seed := checks[0]
 		body, err := json.Marshal(seed.CheckManifest)
 		if err != nil {
 			t.Error(err)
@@ -135,8 +138,8 @@ func TestResumeBetweenUpdates(t *testing.T) {
 	if err := store.Read(path, &state); err != nil || state.Round != 1 || len(state.Pending) != 2 {
 		t.Fatalf("lost checkpoint %+v %v", state, err)
 	}
-	var events []review.Friction
-	if err := store.Read(filepath.Join(root, "evolve", "round-1", "sanitized_input.json"), &events); err != nil || len(events) != 0 {
+	var feedback evolve.Feedback
+	if err := store.Read(filepath.Join(root, "evolve", "round-1", "sanitized_input.json"), &feedback); err != nil || len(feedback.Events) != 0 {
 		t.Fatal("unrelated friction in edge round", err)
 	}
 	if err := Run(t.Context(), cfg, papers); err != nil {
