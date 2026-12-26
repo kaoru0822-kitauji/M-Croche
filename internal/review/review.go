@@ -22,6 +22,9 @@ type Friction struct {
 	Steps    int    `json:"steps_used,omitempty"`
 }
 type Artifact struct {
+	Rounds      [][]string   `json:"literature_rounds,omitempty"`
+	PriorIDs    []string     `json:"prior_ids,omitempty"`
+	Comparisons []Comparison `json:"comparisons,omitempty"`
 	// Stage proposed discoveries until the skeptical pass confirms them.
 	discoveries map[string]Friction
 
@@ -174,8 +177,12 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	if err != nil {
 		return a, nil, fmt.Errorf("claim map: %w", err)
 	}
+	literature, err := s.literature(ctx, client, &a)
+	if err != nil {
+		return a, nil, fmt.Errorf("literature: %w", err)
+	}
 	for _, n := range input.References {
-		a.Dossier += fmt.Sprintf("%s %s %s\n", n.PubDate, n.Title, n.ID)
+		a.Dossier += fmt.Sprintf("\n%s %s %s", n.PubDate, n.Title, n.ID)
 	}
 	brief = s.evidence(brief, a, client.ContextChars())
 	roles := a.Claims.specialists()
@@ -219,7 +226,7 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 			a.Edge = r.Edge
 		}
 	}
-	traces = append([]Trace{mapping}, traces...)
+	traces = slices.Concat([]Trace{mapping}, literature, traces)
 	if err := s.verify(ctx, client, &a, &traces, brief); err != nil {
 		return a, nil, err
 	}
@@ -249,7 +256,7 @@ func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence 
 			if turn == rounds {
 				instruction := "Finish now from the evidence already gathered. No more tools. Return only the requested JSON with a findings array. Omit speculative errors. Copy each claim verbatim from its numbered lines."
 				if s.verifier {
-					instruction = "Finish now using the requested JSON verdict, with unresolved for uncertainty."
+					instruction = "Finish now using the JSON format in the system instruction."
 				}
 				msgs = append(msgs, llm.Message{Role: "user", Content: instruction})
 			}

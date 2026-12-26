@@ -93,7 +93,7 @@ func TestAblationsAndTransfer(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"kind\":\"none\"}"}}],"usage":{"cost":0.01}}`)
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"kind\":\"none\",\"mechanisms\":[],\"assumptions\":[],\"baselines\":[]}"}}],"usage":{"cost":0.01}}`)
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
@@ -132,7 +132,7 @@ func TestAblationsAndTransfer(t *testing.T) {
 			if err := store.Write(filepath.Join(root, "graph", "nodes.jsonl"), nodes); err != nil {
 				t.Fatal(err)
 			}
-			a := review.Artifact{ID: "x", Version: "v0", Edge: &graph.Edge{ID: "edge", From: "a", To: "b", SourceDate: "2023-02-01", Quote: "source"}, Friction: []review.Friction{{Kind: "unresolved_concern", Category: "math", Summary: "ambiguous statement"}}}
+			a := review.Artifact{ID: "x", Version: "v0", Edge: &graph.Edge{ID: "edge", From: "a", To: "b", Relation: "extends", SourceDate: "2023-01-01", Quote: "source"}, Friction: []review.Friction{{Kind: "unresolved_concern", Category: "math", Summary: "ambiguous statement"}}}
 			if err := store.JSON(loop.ReviewPath(root, 0, a.ID), a); err != nil {
 				t.Fatal(err)
 			}
@@ -155,13 +155,13 @@ func TestAblationsAndTransfer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			edges := g.Query("2024-01-01", "").Edges
+			edges := g.Query("2024-01-02", "").Edges
 			if (len(edges) == 1) != (mode == "--graph-only") || len(state.Pending) != 0 {
 				t.Fatal(edges, state)
 			}
-			if mode == "--harness-only" {
+			if mode == "--harness-only" || mode == "--graph-only" {
 				if calls.Load() != before+1 || state.Round != 1 || state.Offline.USD != 0.01 {
-					t.Fatal("no-op should charge once", state)
+					t.Fatal("a single update should charge once", state)
 				}
 			} else if calls.Load() != before {
 				t.Fatal("unexpected evolution request")

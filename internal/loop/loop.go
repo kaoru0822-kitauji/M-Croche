@@ -43,6 +43,7 @@ type State struct {
 }
 
 type Config struct {
+	Offline                bool
 	GraphOnly, HarnessOnly bool
 	FromVersion            string
 	Ungated                bool
@@ -174,6 +175,7 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 	if err != nil {
 		return err
 	}
+	g.Offline = c.Offline
 	evolveHarness := !s.Frozen && !s.GraphOnly
 	evolveGraph := !s.Frozen && !s.HarnessOnly
 	for i, p := range papers {
@@ -216,6 +218,11 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		}
 		if evolveHarness {
 			s.Pending = append(s.Pending, evolve.Sanitize(a.Friction, p)...)
+		}
+		if evolveGraph && len(p.Lines) > 0 {
+			if err := evolve.Remember(ctx, c.Reviewer, g, p, a, &s.Offline); err != nil {
+				return fmt.Errorf("graph extraction %s: %w", p.ID, err)
+			}
 		}
 		if evolveGraph && a.Edge != nil {
 			if err := s.update(ctx, c, g, v, p.Date, a.Edge, nil, nil); err != nil {

@@ -39,6 +39,7 @@ func run(args []string) error {
 	case "review", "stream":
 		var input string
 		stream := args[0] == "stream"
+		offline := f.Bool("offline", false, "use only local literature and cached prior papers")
 		out := f.String("out", "", "run directory")
 		reviewer := f.String("reviewer-model", "minimax-m4", "reviewer endpoint name")
 		vision := f.String("vision", "auto", "figure inspection: auto (endpoint setting, defaults on), on or off")
@@ -70,7 +71,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		c := loop.Config{GraphOnly: graphOnly, HarnessOnly: harnessOnly, FromVersion: *fromVersion, Ungated: ungated, Root: *out, Block: block, Reviewer: client}
+		c := loop.Config{Offline: *offline, GraphOnly: graphOnly, HarnessOnly: harnessOnly, FromVersion: *fromVersion, Ungated: ungated, Root: *out, Block: block, Reviewer: client}
 		if !stream {
 			p, err := paper.Load(input)
 			if err != nil {

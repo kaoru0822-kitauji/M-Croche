@@ -22,6 +22,7 @@ import (
 )
 
 type session struct {
+	priors                                 map[string][]string
 	p                                      paper.Bundle
 	graph                                  *graph.Graph
 	results                                map[string]harness.Output
@@ -40,7 +41,9 @@ func (s session) allowed(name string) bool {
 		return s.vision && len(s.p.Figures)+len(s.p.Tables) > 0
 	case "read_section", "read_lines", "search_text":
 		return true
-	case "search_literature", "query_graph", "run_check":
+	case "fetch_prior_work":
+		return len(s.priors) > 0
+	case "query_graph", "run_check":
 		return !s.verifier
 	}
 	return false
@@ -73,7 +76,7 @@ func (s session) tools() json.RawMessage {
 	add("run_lean", "Check Lean source in isolation. Compare the statement and assumptions with the original in claim_fidelity.", "code", "code")
 	add("run_python", "Python 3 stdlib and host SymPy when installed, read-only files as listed, no network. Print reproducible checks. Timeout 1-10 seconds.", "code timeout_sec", "code")
 	add("query_graph", "Search available prior work.", "q", "q")
-	add("search_literature", "Search dated publication metadata. Absence is inconclusive.", "q", "q")
+	add("fetch_prior_work", "Read prior text by dossier source id. Optional start, end and literal q.", "id start end q", "id")
 	add("run_check", "Read the result of a listed automated check.", "id", "id")
 	b, _ := json.Marshal(tools)
 	return b
@@ -125,12 +128,14 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 	}
 	var v any
 	switch name {
-	case "search_literature":
-		hits, err := s.graph.Search(ctx, s.p.Date, arg.Q)
-		if err != nil {
-			return "", nil, err
+	case "fetch_prior_work":
+		lines, ok := s.priors[arg.ID]
+		if !ok {
+			return "", nil, errors.New("prior outside selected sources")
 		}
-		v = hits
+		s.p.Lines = lines
+		text, err := s.lines("", arg.Q, arg.Start, arg.End)
+		return text, nil, err
 	case "query_graph":
 		v = s.graph.Query(s.p.Date, arg.Q)
 	case "run_check":

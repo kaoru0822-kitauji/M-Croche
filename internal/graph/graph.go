@@ -3,13 +3,14 @@ package graph
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,9 +18,12 @@ import (
 )
 
 type Node struct {
-	Provider  string   `json:"provider,omitempty"`
-	Authors   []string `json:"authors,omitempty"`
-	Retracted bool     `json:"retracted,omitempty"`
+	Mechanisms  []Fact           `json:"mechanisms,omitempty"`
+	Assumptions []Fact           `json:"assumptions,omitempty"`
+	Baselines   []BaselineAnchor `json:"baselines,omitempty"`
+	Provider    string           `json:"provider,omitempty"`
+	Authors     []string         `json:"authors,omitempty"`
+	Retracted   bool             `json:"retracted,omitempty"`
 
 	ID        string `json:"id"`
 	Title     string `json:"title"`
@@ -29,6 +33,7 @@ type Node struct {
 	Hash      string `json:"verified_hash"`
 }
 type Edge struct {
+	Recorded   string `json:"recorded_date,omitempty"`
 	ID         string `json:"id"`
 	From       string `json:"from_paper"`
 	To         string `json:"to_paper"`
@@ -42,10 +47,11 @@ type Result struct {
 	Edges []Edge `json:"edges"`
 }
 type Graph struct {
-	dir   string
-	nodes map[string]Node
-	edges []Edge
-	index map[string][]string
+	Offline bool
+	dir     string
+	nodes   map[string]Node
+	edges   []Edge
+	index   map[string][]string
 }
 
 func load[T any](path string) ([]T, error) {
@@ -78,20 +84,20 @@ func Open(dir string) (*Graph, error) {
 		return nil, err
 	}
 	for _, n := range nodes {
-		if n.ID == "" || g.nodes[n.ID].ID != "" || !valid(n.PubDate) || n.Text == "" || n.Hash != fmt.Sprintf("%x", sha256.Sum256([]byte(n.Text))) {
-			return nil, errors.New("invalid graph source")
+		if err := n.validate(); err != nil {
+			return nil, err
 		}
-		g.nodes[n.ID] = n
-		for _, word := range strings.Fields(strings.ToLower(n.ID + " " + n.Title + " " + n.Text)) {
-			g.index[word] = append(g.index[word], n.ID)
+		if _, ok := g.nodes[n.ID]; ok {
+			return nil, errors.New("duplicate graph source")
 		}
+		g.indexNode(n)
 	}
 	g.edges, err = load[Edge](filepath.Join(dir, "edges.jsonl"))
 	if err != nil {
 		return nil, err
 	}
 	for _, e := range g.edges {
-		if !g.Verify("9999-12-31", e) {
+		if !g.Verify(e.Recorded, e) {
 			return nil, errors.New("invalid stored edge")
 		}
 	}
@@ -106,19 +112,26 @@ func (g *Graph) Query(asOfDate, q string) Result {
 	if !valid(asOfDate) {
 		return out
 	}
-	selected := map[string]bool{}
+	selected := map[string]int{}
 	for _, word := range strings.Fields(strings.ToLower(q)) {
 		for _, id := range g.index[word] {
-			selected[id] = true
+			selected[id]++
 		}
 	}
 	for _, n := range g.nodes {
-		if n.PubDate <= asOfDate && (q == "" || selected[n.ID]) {
+		if n.PubDate < asOfDate && (q == "" || selected[n.ID] > 0) {
+			n.Text = ""
 			out.Nodes = append(out.Nodes, n)
 		}
 	}
+	slices.SortFunc(out.Nodes, func(a, b Node) int {
+		if diff := cmp.Compare(selected[b.ID], selected[a.ID]); diff != 0 {
+			return diff
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
 	for _, e := range g.edges {
-		if e.SourceDate <= asOfDate && g.nodes[e.From].PubDate <= asOfDate && g.nodes[e.To].PubDate <= asOfDate && (q == "" || selected[e.From] || selected[e.To] || strings.Contains(strings.ToLower(e.Assumption), strings.ToLower(q))) {
+		if e.Recorded < asOfDate && e.SourceDate < asOfDate && g.nodes[e.From].PubDate < asOfDate && g.nodes[e.To].PubDate < asOfDate && (q == "" || selected[e.From] > 0 || selected[e.To] > 0 || strings.Contains(strings.ToLower(e.Assumption), strings.ToLower(q))) {
 			out.Edges = append(out.Edges, e)
 		}
 	}
@@ -128,7 +141,7 @@ func (g *Graph) Query(asOfDate, q string) Result {
 // The quote is drawn from the cited (to) paper.
 func (g *Graph) Verify(date string, e Edge) bool {
 	a, b := g.nodes[e.From], g.nodes[e.To]
-	return valid(date) && valid(e.SourceDate) && a.ID != "" && b.ID != "" && a.PubDate <= date && b.PubDate <= e.SourceDate && e.SourceDate <= date && e.ID != "" && strings.TrimSpace(e.Quote) != "" && strings.Contains(b.Text, e.Quote)
+	return valid(date) && valid(e.SourceDate) && a.ID != "" && b.ID != "" && Relation(e.Relation) && a.PubDate <= date && b.PubDate == e.SourceDate && e.SourceDate < date && e.ID != "" && strings.TrimSpace(e.Quote) != "" && strings.Contains(b.Text, e.Quote)
 }
 
 func (g *Graph) Changes(e Edge) bool {
@@ -139,6 +152,7 @@ func (g *Graph) Changes(e Edge) bool {
 
 func (g *Graph) edgesWith(e Edge) []Edge {
 	for _, old := range g.edges {
+		old.Recorded = e.Recorded
 		if old == e {
 			return g.edges
 		}
@@ -150,6 +164,7 @@ func (g *Graph) Append(date string, e Edge) error {
 	if !g.Verify(date, e) {
 		return errors.New("unverified graph edge")
 	}
+	e.Recorded = date
 	rows := g.edgesWith(e)
 	var b bytes.Buffer
 	for _, row := range rows {

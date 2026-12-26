@@ -44,6 +44,10 @@ func render(path, out string) error {
 	for index, group := range []string{"Core-Claim Breakers", "Methodological, Assumption & Field-Positioning Concerns", "Clarity & Presentation Questions", "Minor Technical Issues"} {
 		fmt.Fprintf(&b, "## %s\n\n", group)
 		count := 0
+		if index == 1 && len(a.PriorIDs) > 0 {
+			fmt.Fprintf(&b, "### Domain & Baseline Dossier\n\n%s\n\n", html.EscapeString(a.Dossier))
+			count++
+		}
 		for _, f := range slices.Concat(a.Findings, a.Clarity) {
 			if impact(f) != index {
 				continue
