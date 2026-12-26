@@ -122,11 +122,24 @@ func connect(p endpoint, key string) (*Client, error) {
 
 var transport = &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-func (c *Client) Vision() bool {
-	if c.pin.Vision != nil {
-		return *c.pin.Vision
+func NewReviewer(name, vision string) (*Client, error) {
+	if vision != "auto" && vision != "on" && vision != "off" {
+		return nil, errors.New("--vision must be auto, on or off")
 	}
-	return strings.Contains(strings.ToLower(c.pin.Model), "minimax-m4")
+	c, err := New(name)
+	if err != nil {
+		return nil, err
+	}
+	if vision != "auto" {
+		enabled := vision == "on"
+		c.pin.Vision = &enabled
+	}
+	return c, nil
+}
+
+// Unspecified endpoints allow figure inspection. Text-only deployments can opt out.
+func (c *Client) Vision() bool {
+	return c.pin.Vision == nil || *c.pin.Vision
 }
 
 // Keep image bytes out of durable conversation traces.

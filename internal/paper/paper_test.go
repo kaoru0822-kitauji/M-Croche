@@ -101,3 +101,15 @@ func TestFullPDF(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNestedConverterImages(t *testing.T) {
+	unchanged := `[paper](https://example.org/full) [next](section.md)
+![a](http://example.org/x.png) ![b](https://example.org/y.jpg)
+![c](data:image/png;base64,xyz) ![d](/absolute.png) ![e](//host/img)
+![f](#figure) ![g](HTTPS://example.org/plot.png)`
+	in := `![plot](figures/plot.png "title") ![alt](<images/a b.png>)` + unchanged
+	want := `![plot](out/auto/figures/plot.png "title") ![alt](<out/auto/images/a b.png>)` + unchanged
+	if got := rebaseImages(in, "out/auto"); got != want {
+		t.Fatalf("got %q", got)
+	}
+}

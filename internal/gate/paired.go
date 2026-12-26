@@ -97,17 +97,15 @@ func paired(ctx context.Context, model *llm.Client, old, next harness.Version, r
 		return errors.New("paired gate requires a reviewer and at least three anchors")
 	}
 	if tests != nil {
-		for _, a := range cases(*tests) {
-			if len(a.input.Lines) == 0 || a.input.CodeDir != "" {
-				return errors.New("invalid rule tests")
-			}
-		}
 		set = append(set, cases(*tests)...)
 	}
 	// Both reviewers receive identical evidence, including numeric checks
 	// that cannot reliably be reproduced by inspection.
 	for i := range set {
 		a := &set[i]
+		if a.input.CodeDir != "" {
+			return errors.New("invalid synthetic anchor code_dir")
+		}
 		a.checks = make(map[string]harness.Output)
 		for _, c := range old.Checks {
 			out, err := c.Run(ctx, a.input)

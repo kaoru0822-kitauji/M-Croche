@@ -23,6 +23,10 @@ import (
 )
 
 type State struct {
+	GraphOnly           bool                     `json:"graph_only"`
+	HarnessOnly         bool                     `json:"harness_only"`
+	FromVersion         string                   `json:"from_version,omitempty"`
+	SeedDigest          string                   `json:"seed_digest,omitempty"`
 	RejectedMaintenance map[string]bool          `json:"rejected_maintenance,omitempty"`
 	Ungated             bool                     `json:"ungated"`
 	AuditCost           llm.Usage                `json:"audit_cost"`
@@ -39,10 +43,12 @@ type State struct {
 }
 
 type Config struct {
-	Ungated           bool
-	Root              string
-	Block             int
-	Reviewer, Evolver *llm.Client
+	GraphOnly, HarnessOnly bool
+	FromVersion            string
+	Ungated                bool
+	Root                   string
+	Block                  int
+	Reviewer, Evolver      *llm.Client
 }
 
 func ReadPapers(dir string) ([]paper.Bundle, error) {
@@ -114,18 +120,43 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 	if c.Block < 1 {
 		return errors.New("block size must be positive")
 	}
-	path := filepath.Join(c.Root, "state.json")
-	var s State
-	if err := store.Read(path, &s); errors.Is(err, os.ErrNotExist) {
-		checks, err := v0.Checks()
+	frozen := c.Evolver == nil && !c.GraphOnly
+	if c.GraphOnly && c.HarnessOnly || frozen && (c.HarnessOnly || c.Ungated) {
+		return errors.New("incompatible stream controls")
+	}
+	var seed harness.Version
+	var digest string
+	if c.FromVersion != "" {
+		dir, err := filepath.Abs(c.FromVersion)
 		if err != nil {
 			return err
 		}
-		s = State{Ungated: c.Ungated, Frozen: c.Evolver == nil, Block: c.Block, Active: "v0", Versions: []string{"v0"}, Ledger: map[string]harness.Stats{}}
-		for _, c := range checks {
-			s.Ledger[c.ID] = harness.Stats{}
+		c.FromVersion = dir
+		seed, err = harness.LoadDir(dir)
+		if err != nil {
+			return fmt.Errorf("load --from-version: %w", err)
 		}
-		seed := harness.Version{Name: "v0", Checks: checks, Prompts: map[string]string{"reviewer": review.Prompt, "evolver": evolve.Prompt, "script": evolve.ScriptPrompt}}
+		digest = seed.Digest()
+		seed.Name, seed.Parent = "v0", ""
+	}
+	path := filepath.Join(c.Root, "state.json")
+	var s State
+	if err := store.Read(path, &s); errors.Is(err, os.ErrNotExist) {
+		if c.FromVersion == "" {
+			checks, err := v0.Checks()
+			if err != nil {
+				return err
+			}
+			seed = harness.Version{Name: "v0", Checks: checks, Prompts: map[string]string{"reviewer": review.Prompt, "evolver": evolve.Prompt, "script": evolve.ScriptPrompt}}
+		}
+		s = State{
+			GraphOnly: c.GraphOnly, HarnessOnly: c.HarnessOnly, FromVersion: c.FromVersion, SeedDigest: digest,
+			Ungated: c.Ungated, Frozen: frozen, Block: c.Block, Active: "v0",
+			Versions: []string{"v0"}, Ledger: map[string]harness.Stats{},
+		}
+		for _, check := range seed.Checks {
+			s.Ledger[check.ID] = harness.Stats{}
+		}
 		if err := seed.Publish(c.Root, s.Ledger); err != nil {
 			return err
 		}
@@ -135,13 +166,16 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 	} else if err != nil {
 		return err
 	}
-	if s.Ungated != c.Ungated || s.Frozen != (c.Evolver == nil) || s.Block != c.Block || len(s.Completed) > len(papers) {
+	if s.GraphOnly != c.GraphOnly || s.HarnessOnly != c.HarnessOnly || s.FromVersion != c.FromVersion || s.SeedDigest != digest ||
+		s.Ungated != c.Ungated || s.Frozen != frozen || s.Block != c.Block || len(s.Completed) > len(papers) {
 		return errors.New("incompatible stream checkpoint")
 	}
 	g, err := graph.Open(filepath.Join(c.Root, "graph"))
 	if err != nil {
 		return err
 	}
+	evolveHarness := !s.Frozen && !s.GraphOnly
+	evolveGraph := !s.Frozen && !s.HarnessOnly
 	for i, p := range papers {
 		if i < len(s.Completed) {
 			if s.Completed[i] != p.ID {
@@ -180,25 +214,24 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		if err := store.JSON(filepath.Join(c.Root, "check_ledger.json"), s.Ledger); err != nil {
 			return err
 		}
-		if c.Evolver != nil {
+		if evolveHarness {
 			s.Pending = append(s.Pending, evolve.Sanitize(a.Friction, p)...)
-			if a.Edge != nil {
-				if err := s.update(ctx, c, g, v, p.Date, a.Edge, nil, nil); err != nil {
-					return err
-				}
+		}
+		if evolveGraph && a.Edge != nil {
+			if err := s.update(ctx, c, g, v, p.Date, a.Edge, nil, nil); err != nil {
+				return err
+			}
+		}
+		if evolveHarness && len(s.Completed)%s.Block == 0 {
+			if evolveGraph && a.Edge != nil {
 				if err := store.JSON(path, s); err != nil {
 					return err
 				}
 			}
-			if len(s.Completed)%s.Block == 0 {
-				if err := s.flush(ctx, c, g, p.Date); err != nil {
-					return err
-				}
-				continue
+			if err := s.flush(ctx, c, g, p.Date); err != nil {
+				return err
 			}
-			if a.Edge != nil {
-				continue
-			}
+			continue
 		}
 		if err := store.JSON(path, s); err != nil {
 			return err
@@ -210,7 +243,7 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 // A review-tool invocation failure is not a scientific finding category.
 // Keep it in the checkpoint and send it with the next actionable block.
 func (s *State) ready() bool {
-	return len(s.Completed)%s.Block == 0 && slices.ContainsFunc(s.Pending, func(f review.Friction) bool { return harness.ValidCategory(f.Category) })
+	return !s.GraphOnly && !s.Frozen && len(s.Completed)%s.Block == 0 && slices.ContainsFunc(s.Pending, func(f review.Friction) bool { return harness.ValidCategory(f.Category) })
 }
 
 func (s *State) flush(ctx context.Context, c Config, g *graph.Graph, date string) error {
@@ -249,6 +282,7 @@ func (s *State) flush(ctx context.Context, c Config, g *graph.Graph, date string
 }
 
 type proposal struct {
+	NoOp bool `json:"no_op,omitempty"`
 	gate.Proposal
 	Usage llm.Usage `json:"usage"`
 }
@@ -287,13 +321,21 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 				if err != nil {
 					return err
 				}
-				p.Check = &check
+				if check.Kind == "none" {
+					p.NoOp = true
+				} else {
+					p.Check = &check
+				}
 			}
 			if err := store.JSON(path, p); err != nil {
 				return err
 			}
 		} else if err != nil {
 			return err
+		}
+		if p.NoOp {
+			s.Offline.Add(p.Usage)
+			return nil
 		}
 		var r gate.Result
 		path = filepath.Join(dir, "gate.json")

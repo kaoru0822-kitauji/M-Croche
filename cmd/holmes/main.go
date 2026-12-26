@@ -41,11 +41,15 @@ func run(args []string) error {
 		stream := args[0] == "stream"
 		out := f.String("out", "", "run directory")
 		reviewer := f.String("reviewer-model", "minimax-m4", "reviewer endpoint name")
+		vision := f.String("vision", "auto", "figure inspection: auto (endpoint setting, defaults on), on or off")
 		var evolver string
-		var frozen, ungated bool
+		var frozen, ungated, graphOnly, harnessOnly bool
+		fromVersion := f.String("from-version", "", "published harness directory to import as v0")
 		block := 1
 		if stream {
 			f.StringVar(&input, "papers", "", "chronological collection directory")
+			f.BoolVar(&graphOnly, "graph-only", false, "update only verified graph edges")
+			f.BoolVar(&harnessOnly, "harness-only", false, "update only harness checks and rules")
 			f.BoolVar(&ungated, "no-gate", false, "skip adoption tests (sandbox and input validation remain enforced)")
 			f.BoolVar(&frozen, "no-evolve", false, "keep the seed harness frozen")
 			f.StringVar(&evolver, "evolver-model", "minimax-m4", "evolver endpoint name")
@@ -59,14 +63,14 @@ func run(args []string) error {
 		if input == "" || *out == "" {
 			return errors.New("input and --out required")
 		}
-		client, err := llm.New(*reviewer)
+		if frozen && (ungated || graphOnly || harnessOnly) || graphOnly && harnessOnly {
+			return errors.New("incompatible stream controls")
+		}
+		client, err := llm.NewReviewer(*reviewer, *vision)
 		if err != nil {
 			return err
 		}
-		if frozen && ungated {
-			return errors.New("incompatible stream controls")
-		}
-		c := loop.Config{Ungated: ungated, Root: *out, Block: block, Reviewer: client}
+		c := loop.Config{GraphOnly: graphOnly, HarnessOnly: harnessOnly, FromVersion: *fromVersion, Ungated: ungated, Root: *out, Block: block, Reviewer: client}
 		if !stream {
 			p, err := paper.Load(input)
 			if err != nil {
@@ -74,7 +78,7 @@ func run(args []string) error {
 			}
 			return loop.Run(ctx, c, []paper.Bundle{p})
 		}
-		if !frozen {
+		if !frozen && !graphOnly {
 			c.Evolver, err = llm.New(evolver)
 			if err != nil {
 				return err
@@ -106,6 +110,7 @@ func run(args []string) error {
 		root := f.String("run", "", "run directory")
 		expert := f.String("expert", "", "expert audit JSON")
 		reviewer := f.String("reviewer-model", "minimax-m4", "paired reviewer model")
+		vision := f.String("vision", "auto", "figure inspection: auto (endpoint setting, defaults on), on or off")
 		evolver := f.String("evolver-model", "minimax-m4", "evolver model")
 		if err := f.Parse(args[1:]); err != nil {
 			return err
@@ -113,7 +118,7 @@ func run(args []string) error {
 		if *root == "" || *expert == "" {
 			return errors.New("--run and --expert required")
 		}
-		rc, err := llm.New(*reviewer)
+		rc, err := llm.NewReviewer(*reviewer, *vision)
 		if err != nil {
 			return err
 		}

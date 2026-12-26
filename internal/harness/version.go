@@ -69,7 +69,15 @@ func (v Version) Advance() Version {
 }
 
 func Load(root, name string) (Version, error) {
-	dir := filepath.Join(root, "versions", name)
+	v, err := LoadDir(filepath.Join(root, "versions", name))
+	if err == nil && v.Name != name {
+		return Version{}, errors.New("version name mismatch")
+	}
+	return v, err
+}
+
+// LoadDir verifies a published harness independently of its source run.
+func LoadDir(dir string) (Version, error) {
 	var v Version
 	if err := store.Read(filepath.Join(dir, "manifest.json"), &v); err != nil {
 		return v, err
@@ -93,7 +101,7 @@ func Load(root, name string) (Version, error) {
 	if err != nil {
 		return v, err
 	}
-	if v.Name != name || v.Digest()+"\n" != string(hash) {
+	if v.Digest()+"\n" != string(hash) {
 		return v, errors.New("version digest mismatch")
 	}
 	return v, nil

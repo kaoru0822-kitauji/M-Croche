@@ -83,10 +83,13 @@ func Sanitize(events []review.Friction, papers ...paper.Bundle) []review.Frictio
 	return out
 }
 
-const Prompt = `Think briefly. Design one reusable deterministic scientific review plugin from the abstract diagnostics. Prioritize verified discoveries. Generalize across varying names, terminology and formats. Never hardcode examples. Consider the supplied ledger to avoid duplicating checks. To merge related checks supply their IDs in a replaces array and satisfy their old suites.
-Return only a compact JSON manifest. Route broadly using alternative terms, or replace pattern with suffix for a file type. Do not require multiple terms on one line.
-{"id":"short-lowercase-name","kind":"deterministic_code","status":"active","trigger":{"pattern":"short Go regexp matching any single relevant term on a manuscript line, case-insensitive"},"entrypoint":["python3","run.py"],"timeout_sec":5,"tests":{"positive":INPUT,"hard_negative":INPUT,"clean_negative":INPUT}}
-Each INPUT is {"paper_lines":["line one","line two"],"attachments":[{"name":"string","text":"string"}],"code_dir":"","venue":""}. Use small concrete inputs. Positive exposes the flaw. Hard negative exercises the same domain and trigger but is correct. Clean negative is unrelated and correct. Do not use lookarounds in Go regexps. Use JSON newline escapes.`
+const Prompt = `Think briefly. Choose ONE reusable verification method from the sanitized friction. Prioritize verified discoveries and check the ledger for duplicates. Return only JSON.
+- For open-ended mathematical reasoning, proof validity or semantic methodology, choose llm_rule. Use a concise instruction specifying what evidence to compare, how to disprove the concern, and when to abstain. A regexp can route to a rule but must never decide a semantic flaw.
+- Choose deterministic_code only when a general algorithm can decide the issue from concrete data, such as tabular, numeric, code-structure or citation checks. Never simulate proof checking by matching literal phrasing.
+- If the diagnostics do not support a reusable check, return {"kind":"none"} alone.
+For either check return {"id":"short-lowercase-name","kind":"llm_rule or deterministic_code","status":"active","trigger":{"pattern":"case-insensitive Go regexp for applicable lines"},"timeout_sec":5,"tests":{"positive":INPUT,"hard_negative":INPUT,"clean_negative":INPUT}}.
+For llm_rule add "instruction" and omit entrypoint. For deterministic_code add "entrypoint":["python3","run.py"]. Only code may merge related checks using a replaces array and must satisfy their old suites.
+Each INPUT is {"paper_lines":["line one","line two"],"attachments":[],"code_dir":"","venue":""}. Attachments use name and text. Invent three short independent examples without identifying details or expected answers. Positive demonstrates the flaw. Hard negative uses the same trigger and domain but satisfies the requirement. Clean negative is unrelated and correct. Scope the trigger to relevant concepts or use suffix for a file type. Do not use Go regexp lookarounds. Use JSON newline escapes.`
 
 const ScriptPrompt = `Implement the plugin described by the supplied manifest and diagnostics. Return ONLY JSON {"lines":["import json, sys","..."]} with the code of run.py as an array of source lines preserving indentation. Use under 50 lines, Python 3.9 standard library only, no filesystem, network, process or environment access. Read one INPUT via json.load(sys.stdin) and work directly with attachment text. Generalize to other wording, names and formats. Do not hardcode test data. Print only JSON {"triggered":true,"findings":[],"error":""}. Report confirmed flaws only. Each finding must contain category (given scientific category), severity "major" or "minor", line_refs (array of 1-based manuscript line numbers), claim (verbatim line), evidence (specific observations), status "verified". Both negatives must have no findings.`
 
@@ -104,6 +107,13 @@ func Propose(ctx context.Context, c *llm.Client, prompts map[string]string, even
 	}
 	if err := llm.Decode(manifest.Content, &check.CheckManifest); err != nil {
 		return check, cost, fmt.Errorf("invalid evolver manifest (%T, %d completion, %d reasoning tokens)", err, cost.Completion, cost.Reasoning)
+	}
+	switch check.Kind {
+	case "none", "llm_rule":
+		return check, cost, nil
+	case "deterministic_code":
+	default:
+		return check, cost, fmt.Errorf("invalid evolver check kind")
 	}
 	messages = []llm.Message{{Role: "system", Content: prompts["script"]}, {Role: "user", Content: string(b) + "\n" + manifest.Content + repair}}
 	script, err := c.Chat(ctx, messages, nil, &cost)

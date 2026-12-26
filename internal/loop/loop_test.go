@@ -17,6 +17,7 @@ import (
 
 	v0 "github.com/Mila/Holmes/checks/v0"
 	"github.com/Mila/Holmes/internal/evolve"
+	"github.com/Mila/Holmes/internal/gate"
 	"github.com/Mila/Holmes/internal/graph"
 	"github.com/Mila/Holmes/internal/harness"
 	"github.com/Mila/Holmes/internal/llm"
@@ -157,6 +158,10 @@ func TestResumeBetweenUpdates(t *testing.T) {
 	if err := Run(t.Context(), cfg, papers); err != nil {
 		t.Fatal(err)
 	}
+	var generated proposal
+	if err := store.Read(filepath.Join(root, "evolve", "round-2", "proposal.json"), &generated); err != nil || generated.Check == nil || generated.Check.Kind != "deterministic_code" || !strings.Contains(generated.Check.Files["run.py"], "TypeError") {
+		t.Fatal("expected executable plugin", err)
+	}
 	if err := store.Read(path, &state); err != nil || state.Round != 3 || len(state.Pending) != 0 || state.Offline.USD != 1 || state.Online.Calls != 1 {
 		t.Fatalf("resumed %+v %v", state, err)
 	}
@@ -214,5 +219,62 @@ func TestToolFailureWaitsForScientificDiagnostic(t *testing.T) {
 	s.Pending = append(s.Pending, review.Friction{Kind: "unresolved_concern", Category: "citation"})
 	if !s.ready() {
 		t.Fatal("mixed block never becomes actionable")
+	}
+}
+
+func TestFastRuleRepair(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var answer string
+		switch n {
+		case 1, 4:
+			if n == 4 && !strings.Contains(string(raw), "rule failed targeted case positive") {
+				t.Error("missing repair detail")
+			}
+			answer = `{"id":"proof-scope","kind":"llm_rule","status":"active","instruction":"Compare proof assumptions with the statement.","trigger":{"pattern":"proof"},"timeout_sec":5,"tests":{"positive":{"paper_lines":["proof assumes an unstated bound"]},"hard_negative":{"paper_lines":["proof uses an explicit bound"]},"clean_negative":{"paper_lines":["descriptive study"]}}}`
+		case 2, 3, 5, 6:
+			if strings.Contains(string(raw), "Compare proof assumptions") != (n == 3 || n == 6) {
+				t.Error("paired prompts not isolated")
+			}
+			answer = fmt.Sprintf(`{"flags":[false,false,false,false,false,false,false,false,%t,false,false]}`, n == 6)
+		default:
+			t.Errorf("extra call %d", n)
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":0.01}}`, answer)
+	}))
+	defer server.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOLMES_API_BASE", server.URL)
+	t.Setenv("HOLMES_API_KEY", "test")
+	client, err := llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	a := review.Artifact{ID: "x", Version: "v0", Friction: []review.Friction{{Kind: "expensive_discovery", Category: "math", Summary: "proof uses unstated assumption"}}}
+	if err := store.JSON(ReviewPath(root, 0, a.ID), a); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(t.Context(), Config{Root: root, Block: 1, Reviewer: client, Evolver: client}, []paper.Bundle{{ID: a.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		var result gate.Result
+		if err := store.Read(filepath.Join(root, "evolve", fmt.Sprintf("round-%d", i), "gate.json"), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Adopted != (i == 2) || result.Retry != i-1 || result.Anchors != 8 || len(result.Pairs) != 1 || result.Offline.Calls != 3 {
+			t.Fatal(result)
+		}
+	}
+	v, err := harness.Load(root, "v1")
+	if err != nil || calls.Load() != 6 || !strings.Contains(v.Instructions(harness.Input{Lines: []string{"proof"}}), "Compare proof assumptions") {
+		t.Fatal(err, calls.Load())
 	}
 }

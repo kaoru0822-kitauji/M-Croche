@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -115,9 +116,24 @@ pathlib.Path("out.md").write_text(pymupdf4llm.to_markdown("input.pdf",write_imag
 	data, err := os.ReadFile(md)
 	prefix, _ := filepath.Rel(dir, filepath.Dir(md))
 	if prefix != "." {
-		data = []byte(strings.ReplaceAll(string(data), "](", "]("+prefix+"/"))
+		data = []byte(rebaseImages(string(data), filepath.ToSlash(prefix)))
 	}
 	return data, err
+}
+
+var imageTarget = regexp.MustCompile(`!\[[^\]\n]*\]\([ \t]*<?[^\s)>]+`)
+var absoluteTarget = regexp.MustCompile(`^(?:[a-zA-Z][a-zA-Z0-9+.\-]*:|/|#|\?)`)
+
+// Converter paths are relative to the nested Markdown file, not the cache root.
+func rebaseImages(markdown, prefix string) string {
+	return imageTarget.ReplaceAllStringFunc(markdown, func(match string) string {
+		i := strings.Index(match, "](") + 2
+		target := strings.TrimLeft(match[i:], " \t<")
+		if absoluteTarget.MatchString(target) {
+			return match
+		}
+		return match[:len(match)-len(target)] + prefix + "/" + target
+	})
 }
 
 // Render the caption page for vector plots and tables that have no embedded bitmap.

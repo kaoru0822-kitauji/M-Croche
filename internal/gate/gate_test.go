@@ -107,3 +107,17 @@ func TestEdgeGate(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestInvalidRulePackIsRepairable(t *testing.T) {
+	rule := harness.Check{CheckManifest: harness.CheckManifest{
+		ID: "proof", Kind: "llm_rule", Status: "active", Timeout: 5, Instruction: "Validate the assumptions.",
+		Trigger: harness.Trigger{Pattern: "proof"}, Tests: harness.Pack{
+			Positive: harness.Input{Lines: []string{"proof omits assumption"}},
+			Hard:     harness.Input{Lines: []string{"proof cites assumption"}},
+		},
+	}}
+	r, err := Evaluate(t.Context(), harness.Version{Name: "v0"}, Proposal{Check: &rule}, nil, "", nil, 1, false)
+	if err != nil || r.Adopted || r.Targeted != "failed" || r.Regression != "inconclusive" || len(r.Details) == 0 {
+		t.Fatal(r, err)
+	}
+}

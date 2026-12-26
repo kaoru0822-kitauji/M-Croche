@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -64,5 +66,33 @@ func TestImagePayload(t *testing.T) {
 	trace, _ := json.Marshal(msg)
 	if strings.Contains(string(trace), "cG5n") {
 		t.Fatal("image bytes persisted in trace")
+	}
+}
+
+func TestReviewerVisionPrecedence(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TEST_VISION_KEY", "test")
+	dir := filepath.Join(home, ".config", "holmes")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "endpoints.json"), []byte(`{
+ "other":{"endpoint":"https://example.invalid","key_env":"TEST_VISION_KEY"},
+ "disabled":{"endpoint":"https://example.invalid","key_env":"TEST_VISION_KEY","vision":false},
+ "enabled":{"endpoint":"https://example.invalid","key_env":"TEST_VISION_KEY","vision":true}
+ }`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, mode string
+		want       bool
+	}{
+		{"other", "auto", true}, {"disabled", "auto", false}, {"enabled", "auto", true}, {"enabled", "off", false}, {"disabled", "on", true},
+	} {
+		c, err := NewReviewer(tc.name, tc.mode)
+		if err != nil || c.Vision() != tc.want {
+			t.Fatal(tc, err)
+		}
 	}
 }

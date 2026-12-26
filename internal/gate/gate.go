@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Mila/Holmes/internal/graph"
@@ -86,7 +87,7 @@ func Evaluate(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph
 			r.Details = append(r.Details, err.Error())
 		}
 		for _, id := range c.Replaces {
-			if id == c.ID || !slices.ContainsFunc(v.Checks, func(old harness.Check) bool {
+			if c.Kind != "deterministic_code" || id == c.ID || !slices.ContainsFunc(v.Checks, func(old harness.Check) bool {
 				return old.ID == id && old.Status == "active" && old.Kind == "deterministic_code"
 			}) {
 				valid = false
@@ -106,6 +107,7 @@ func Evaluate(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph
 		} else if needsPair {
 			target = &c.Tests
 			if valid && !c.Trigger.Matches(c.Tests.Positive) {
+				valid = false
 				r.Details = append(r.Details, "rule not applicable to positive case")
 			}
 		} else if valid && !ungated {
@@ -125,6 +127,15 @@ func Evaluate(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph
 	default:
 		valid = false
 		r.Details = append(r.Details, "expected one check, prompt or edge")
+	}
+	if target != nil {
+		for _, a := range cases(*target) {
+			if strings.TrimSpace(strings.Join(a.input.Lines, " ")) == "" || a.input.CodeDir != "" {
+				valid = false
+				r.Details = append(r.Details, "rule requires three nonempty synthetic cases without code_dir")
+				break
+			}
+		}
 	}
 	if len(r.Details) > 0 {
 		r.Targeted = "failed"
@@ -161,6 +172,9 @@ func Evaluate(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph
 			r.Regression = "regressed"
 			r.Details = append(r.Details, failures...)
 		}
+	}
+	if needsPair && !valid && r.Regression == "passed" {
+		r.Regression = "inconclusive"
 	}
 	if needsPair && valid {
 		if err := paired(ctx, model, v, next, round, target, &r); err != nil {

@@ -1,18 +1,24 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	v0 "github.com/Mila/Holmes/checks/v0"
+	"github.com/Mila/Holmes/internal/graph"
 	"github.com/Mila/Holmes/internal/harness"
 	"github.com/Mila/Holmes/internal/loop"
+	"github.com/Mila/Holmes/internal/review"
 	"github.com/Mila/Holmes/internal/store"
 )
 
@@ -67,5 +73,110 @@ func TestAudit(t *testing.T) {
 	}
 	if next.Instructions(harness.Input{Lines: []string{"Rebuttal"}}) != "verify\nInspect new evidence." {
 		t.Fatal("missing rule")
+	}
+}
+
+func TestStreamControls(t *testing.T) {
+	for _, flags := range [][]string{{"--no-evolve", "--graph-only"}, {"--no-evolve", "--harness-only"}, {"--graph-only", "--harness-only"}} {
+		if err := run(append([]string{"stream", "--papers", "unused", "--out", t.TempDir()}, flags...)); err == nil || !strings.Contains(err.Error(), "incompatible") {
+			t.Fatal(flags, err)
+		}
+	}
+	for _, args := range [][]string{{"stream", "--papers", "unused", "--out", "unused"}, {"review", "--paper", "unused", "--out", "unused"}, {"audit", "--run", "unused", "--expert", "unused"}} {
+		if err := run(append(args, "--vision=maybe")); err == nil || !strings.Contains(err.Error(), "--vision must") {
+			t.Fatal(args, err)
+		}
+	}
+}
+
+func TestAblationsAndTransfer(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"kind\":\"none\"}"}}],"usage":{"cost":0.01}}`)
+	}))
+	defer server.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOLMES_API_BASE", server.URL)
+	t.Setenv("HOLMES_API_KEY", "test")
+	seed, err := v0.Checks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := t.TempDir()
+	v := harness.Version{Name: "v4", Parent: "v3", Checks: seed, Prompts: map[string]string{"reviewer": "transferred reviewer", "evolver": "choose a check"}}
+	if err := v.Publish(source, map[string]harness.Stats{seed[0].ID: {Hits: 99}}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(source, "versions", "v4")
+	papers := t.TempDir()
+	if err := store.JSON(filepath.Join(papers, "x", "paper.json"), map[string]string{"id": "x", "submission_date": "2024-01-01"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(papers, "x", "manuscript.md"), []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"--graph-only", "--harness-only", "--no-evolve"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			before := calls.Load()
+			var nodes []byte
+			for _, id := range []string{"a", "b"} {
+				node := graph.Node{ID: id, PubDate: "2023-01-01", Text: "source", Hash: fmt.Sprintf("%x", sha256.Sum256([]byte("source")))}
+				b, err := json.Marshal(node)
+				if err != nil {
+					t.Fatal(err)
+				}
+				nodes = append(append(nodes, b...), '\n')
+			}
+			if err := store.Write(filepath.Join(root, "graph", "nodes.jsonl"), nodes); err != nil {
+				t.Fatal(err)
+			}
+			a := review.Artifact{ID: "x", Version: "v0", Edge: &graph.Edge{ID: "edge", From: "a", To: "b", SourceDate: "2023-02-01", Quote: "source"}, Friction: []review.Friction{{Kind: "unresolved_concern", Category: "math", Summary: "ambiguous statement"}}}
+			if err := store.JSON(loop.ReviewPath(root, 0, a.ID), a); err != nil {
+				t.Fatal(err)
+			}
+			base := []string{"stream", "--out", root, "--papers", papers, "--vision=off", "--reviewer-model", "reviewer", "--evolver-model", "evolver"}
+			args := append(slices.Clone(base), mode, "--from-version", dir)
+			for range 2 {
+				if err := run(args); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var state loop.State
+			if err := store.Read(filepath.Join(root, "state.json"), &state); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := harness.Load(root, "v0")
+			if err != nil || loaded.Parent != "" || loaded.Digest() != v.Digest() || state.Active != "v0" || state.Ledger[seed[0].ID].Hits != 0 || state.SeedDigest != v.Digest() {
+				t.Fatal(err, state)
+			}
+			g, err := graph.Open(filepath.Join(root, "graph"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			edges := g.Query("2024-01-01", "").Edges
+			if (len(edges) == 1) != (mode == "--graph-only") || len(state.Pending) != 0 {
+				t.Fatal(edges, state)
+			}
+			if mode == "--harness-only" {
+				if calls.Load() != before+1 || state.Round != 1 || state.Offline.USD != 0.01 {
+					t.Fatal("no-op should charge once", state)
+				}
+			} else if calls.Load() != before {
+				t.Fatal("unexpected evolution request")
+			}
+			for _, mismatch := range [][]string{append(slices.Clone(base), mode), append(slices.Clone(base), "--from-version", dir)} {
+				if err := run(mismatch); err == nil || !strings.Contains(err.Error(), "incompatible stream checkpoint") {
+					t.Fatal(mismatch, err)
+				}
+			}
+		})
+	}
+	if err := os.WriteFile(filepath.Join(dir, "digest.sha256"), []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"stream", "--no-evolve", "--papers", papers, "--out", t.TempDir(), "--from-version", dir}); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
+		t.Fatal(err)
 	}
 }

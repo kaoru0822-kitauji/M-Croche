@@ -31,8 +31,8 @@ func Audit(ctx context.Context, c Config, path string) error {
 	if err := store.Read(checkpoint, &s); err != nil {
 		return err
 	}
-	if s.Frozen || s.Ungated {
-		return errors.New("audit requires gated stream")
+	if s.Frozen || s.Ungated || s.GraphOnly {
+		return errors.New("audit requires a gated stream with harness evolution")
 	}
 	v, err := harness.Load(c.Root, s.Active)
 	if err != nil {
