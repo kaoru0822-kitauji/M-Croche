@@ -126,3 +126,38 @@ func TestExecutedDiscovery(t *testing.T) {
 		t.Fatal(a)
 	}
 }
+
+func TestAnchoredPDFLineWrapAndSuperscript(t *testing.T) {
+	lines := []string{
+		"step-specific memory tokens during decoding. Given a token",
+		"budget k in K+ (e.g., {4, 8, 16}), we select the first k latent",
+		"(s)",
+		"vectors from the chosen memory set, denoted Z1:k .",
+		"Backbone architectures. Tab. A3 summarizes the key hyper-",
+		"parameters of the two backbone MLLMs",
+		"used in our main experiments.",
+	}
+	// Floating superscript on line 3 plus wrap onto line 1.
+	f1 := harness.Finding{
+		Lines: []int{2, 4},
+		Claim: "Given a token budget k in K+ (e.g., {4, 8, 16}), we select the first k latent vectors from the chosen memory set, denoted Z1:k .",
+	}
+	if !anchored(f1, lines) {
+		t.Fatal("expected floating superscript + line wrap to anchor")
+	}
+	// Hyphenated wrap + trailing line 7 outside cited [5, 6].
+	f2 := harness.Finding{
+		Lines: []int{5, 6},
+		Claim: "Backbone architectures. Tab. A3 summarizes the key hyperparameters of the two backbone MLLMs used in our main experiments.",
+	}
+	if !anchored(f2, lines) {
+		t.Fatal("expected hyphenated multi-line wrap to anchor")
+	}
+	// Fabricated or out-of-bounds claims must still be rejected.
+	if anchored(harness.Finding{Lines: []int{2}, Claim: "fabricated theorem statement"}, lines) {
+		t.Fatal("accepted fabricated claim")
+	}
+	if anchored(harness.Finding{Lines: []int{99}, Claim: "Given a token"}, lines) {
+		t.Fatal("accepted out-of-bounds line")
+	}
+}

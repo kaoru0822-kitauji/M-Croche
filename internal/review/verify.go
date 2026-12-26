@@ -24,16 +24,92 @@ type Decision struct {
 }
 
 func anchored(f harness.Finding, lines []string) bool {
-	var quoted []string
+	if len(f.Lines) == 0 {
+		return false
+	}
+	include := make([]bool, len(lines))
 	for _, n := range f.Lines {
 		if n < 1 || n > len(lines) {
 			return false
 		}
-		quoted = append(quoted, lines[n-1])
+		for i := max(0, n-3); i <= min(len(lines)-1, n+1); i++ {
+			include[i] = true
+		}
+	}
+	var quoted []string
+	for i, ok := range include {
+		if ok {
+			quoted = append(quoted, lines[i])
+		}
 	}
 	norm := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	claim := norm(f.Claim)
-	return claim != "" && strings.Contains(norm(strings.Join(quoted, " ")), claim)
+	if claim == "" {
+		return false
+	}
+	plain := norm(strings.Join(quoted, " "))
+	dehyph := norm(joinPDF(quoted))
+	if strings.Contains(plain, claim) || strings.Contains(dehyph, claim) {
+		return true
+	}
+	needle := strings.Fields(claim)
+	return orderedMatch(strings.Fields(plain), needle) || orderedMatch(strings.Fields(dehyph), needle)
+}
+
+func joinPDF(lines []string) string {
+	var b strings.Builder
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			s := b.String()
+			if strings.HasSuffix(s, "-") && line[0] >= 'a' && line[0] <= 'z' {
+				b.Reset()
+				b.WriteString(strings.TrimSuffix(s, "-"))
+			} else {
+				b.WriteByte(' ')
+			}
+		}
+		b.WriteString(line)
+	}
+	return b.String()
+}
+
+// Allow bounded intervening tokens (such as floating PDF superscripts/subscripts)
+// while requiring every quoted token to appear verbatim and in order.
+func orderedMatch(haystack, needle []string) bool {
+	if len(needle) == 0 || len(needle) > len(haystack) {
+		return false
+	}
+	maxSkip := max(2, len(needle)/3)
+	for start := 0; start <= len(haystack)-len(needle); start++ {
+		if haystack[start] != needle[0] {
+			continue
+		}
+		pos, skipped, ok := start+1, 0, true
+		for _, tok := range needle[1:] {
+			found := -1
+			limit := min(len(haystack), pos+(maxSkip-skipped)+1)
+			for j := pos; j < limit; j++ {
+				if haystack[j] == tok {
+					found = j
+					break
+				}
+			}
+			if found < 0 {
+				ok = false
+				break
+			}
+			skipped += found - pos
+			pos = found + 1
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *Artifact) indexAnchors(p paper.Bundle) {
