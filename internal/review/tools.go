@@ -22,6 +22,7 @@ import (
 )
 
 type session struct {
+	redact                                 func(string) string
 	priors                                 map[string][]string
 	p                                      paper.Bundle
 	graph                                  *graph.Graph

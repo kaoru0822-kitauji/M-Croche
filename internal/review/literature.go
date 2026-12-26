@@ -139,11 +139,16 @@ func (s *session) literature(ctx context.Context, c *llm.Client, a *Artifact) ([
 	var decodeErr error
 	panel := *s
 	panel.verifier = true
-	tr.Messages, _, _, err = panel.ask(ctx, c, historian, b.String()+"\nSummarize the timeline, baseline audit, characterization and anchored comparisons in compact JSON.", a, func(content string) bool {
+	panel.vision = c.Vision()
+	var local Artifact
+	tr.Messages, _, _, err = panel.ask(ctx, c, historian, b.String()+"\nSummarize the timeline, baseline audit, characterization and anchored comparisons in compact JSON.", &local, func(content string) bool {
 		decodeErr = llm.Decode(content, &d)
 		return true
 	})
 	tr.End = time.Now()
+	tr.Model, tr.Effort, tr.Usage = c.Model(), c.Effort, local.Online
+	a.Online.Add(local.Online)
+	a.Friction = append(a.Friction, local.Friction...)
 	if err != nil {
 		return nil, err
 	}

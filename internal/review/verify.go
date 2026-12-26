@@ -227,6 +227,7 @@ func (s session) verify(ctx context.Context, client *llm.Client, a *Artifact, tr
 				return llm.Decode(content, &d) == nil && d.Reason != "" && slices.Contains([]string{"verified", "disproved", "unresolved", "clarity"}, d.Outcome)
 			})
 			tr.Messages = msgs
+			tr.Model, tr.Effort, tr.Usage = client.Model(), client.Effort, local.Online
 			tr.End = time.Now()
 			if err != nil {
 				cancel()

@@ -166,7 +166,7 @@ func sample(root, out, expert string, k, m int) error {
 		}
 	}
 	var report strings.Builder
-	report.WriteString("# Editor comparison\n\nMatches use category and shared line. Check the evidence before resolving disagreements.\n")
+	report.WriteString("# Editor comparison\n\nUse the random sample to check for weaknesses missed by the entire panel. Matches use category and shared line. Check the evidence before resolving disagreements.\n")
 	for _, id := range slices.Concat(q.Random, q.Disputed) {
 		fmt.Fprintf(&report, "\n## %s\n\n", id)
 		rows, ok := notes[id]

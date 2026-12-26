@@ -67,8 +67,9 @@ type endpoint struct {
 	OutputRate    float64 `json:"output_usd_per_million"`
 }
 type Client struct {
-	pin endpoint
-	key string
+	Effort string
+	pin    endpoint
+	key    string
 }
 
 func New(name string) (*Client, error) {
@@ -118,7 +119,7 @@ func connect(p endpoint, key string) (*Client, error) {
 	if !strings.HasSuffix(p.Base, "/v1") {
 		p.Base += "/v1"
 	}
-	return &Client{p, key}, nil
+	return &Client{pin: p, key: key, Effort: os.Getenv("HOLMES_REASONING_EFFORT")}, nil
 }
 
 var transport = &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -171,7 +172,7 @@ func payload(messages []Message) []any {
 func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMessage, meter *Usage) (Message, error) {
 	body := map[string]any{"model": c.pin.Model, "messages": payload(messages), "max_tokens": 16384, "temperature": 0.3, "top_p": 0.95}
 	// Optional for OpenAI-compatible reasoning endpoints with costly tool turns.
-	if effort := os.Getenv("HOLMES_REASONING_EFFORT"); effort != "" {
+	if effort := c.Effort; effort != "" {
 		body["reasoning_effort"] = effort
 	}
 	if len(tools) > 0 {
@@ -266,3 +267,5 @@ func Decode(content string, dst any) error {
 	s = strings.TrimSuffix(strings.TrimPrefix(s, "```json"), "```")
 	return json.Unmarshal([]byte(s), dst)
 }
+
+func (c *Client) Model() string { return c.pin.Model }

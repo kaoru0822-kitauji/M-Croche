@@ -87,7 +87,7 @@ func TestSpecialistToolTurns(t *testing.T) {
 		{CheckManifest: harness.CheckManifest{ID: "matched-rule", Kind: "llm_rule", Status: "active", Instruction: "Check claims.", Trigger: harness.Trigger{Pattern: "(?i)claim"}, Timeout: 5}},
 		{CheckManifest: harness.CheckManifest{ID: "skipped-rule", Kind: "llm_rule", Status: "active", Instruction: "Check proofs.", Trigger: harness.Trigger{Pattern: "(?i)theorem"}, Timeout: 5}},
 	}}
-	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"Claim"}}, version, nil)
+	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"Claim"}}, version, nil, nil)
 	if err != nil || len(traces) != 6 || len(a.Claims) != 1 || traces[4].Specialist != "Methodology" || traces[4].Messages[0].Content == traces[5].Messages[0].Content || len(a.Friction) != 0 {
 		t.Fatal(err, a)
 	}

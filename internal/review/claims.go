@@ -28,6 +28,7 @@ func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (
 		return tr, err
 	}
 	tr.End = time.Now()
+	tr.Model, tr.Effort, tr.Usage = c.Model(), c.Effort, a.Online
 	tr.Messages = append(tr.Messages, m)
 	var result struct {
 		Claims ClaimMap `json:"claims"`

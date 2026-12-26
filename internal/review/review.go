@@ -55,6 +55,9 @@ const Prompt = `Think briefly. Work only within your assigned specialty. If it i
 Return only JSON {"findings":[{"category":"category","severity":"major","line_refs":[1],"claim":"exact manuscript claim","evidence_type":"quote","evidence":"specific supporting observations","status":"verified","diagnostic":"brief abstract explanation of the claim, failure mechanism and how to verify it, using lowercase words without any names, identifiers or literal data"}]}. Use 1-based manuscript anchors, categories math,numeric,citation,data_split,code_align for factual contradictions or methodology,assumption,experimental_design,novelty for design critiques. Include claim_id (1-based ClaimMap index), counterexample (boolean for a constructed witness), and question (a concrete author test). Prioritize threats to core claims. Use severity major/minor, Status describes the suspected error. Use verified when the evidence demonstrates a flaw (including a contradicted manuscript claim), unresolved for unresolved concerns, and refuted only when the suspicion was disproved. Return {"findings":[]} if clean. Optionally include "edge" linking two query_graph sources using id,from_paper,to_paper,relation,assumption_text,quote_excerpt (verbatim from to_paper),source_date.`
 
 type Trace struct {
+	Model      string        `json:"model,omitempty"`
+	Effort     string        `json:"effort,omitempty"`
+	Usage      llm.Usage     `json:"usage"`
 	Specialist string        `json:"specialist"`
 	Start      time.Time     `json:"started"`
 	End        time.Time     `json:"finished"`
@@ -87,11 +90,10 @@ func merge(a *Artifact, f harness.Finding) {
 	a.Findings = append(a.Findings, f)
 }
 
-func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Version, g *graph.Graph) (Artifact, []Trace, error) {
-	start := time.Now()
-	a := Artifact{ID: p.ID, Version: v.Name, Findings: []harness.Finding{}, Friction: []Friction{}, Stats: map[string]harness.Stats{}}
-	s := session{p: p, graph: g, results: map[string]harness.Output{}, files: map[string]string{}, vision: client.Vision()}
-	a.Title = p.Title
+func newSession(p paper.Bundle, client *llm.Client, g *graph.Graph) (session, error) {
+	p, redact := p.Blind()
+	s := session{p: p, redact: redact, graph: g, results: map[string]harness.Output{}, files: map[string]string{}, vision: client.Vision()}
+
 	for _, file := range p.Attachments {
 		if file.Data != nil {
 			s.files[file.Name] = string(file.Data)
@@ -102,15 +104,26 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	if p.CodeDir != "" {
 		files, err := sandbox.Inspect(p.CodeDir)
 		if err != nil {
-			return a, nil, err
+			return s, err
 		}
 		for name, text := range files {
-			s.files["code/"+name] = text
+			s.files["code/"+redact(name)] = redact(text)
 		}
 	}
+	return s, nil
+}
+
+func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Version, g *graph.Graph, members Panel) (Artifact, []Trace, error) {
+	start := time.Now()
+	a := Artifact{ID: p.ID, Version: v.Name, Findings: []harness.Finding{}, Friction: []Friction{}, Stats: map[string]harness.Stats{}}
+	s, err := newSession(p, client, g)
+	if err != nil {
+		return a, nil, err
+	}
+	p = s.p
+	a.Title = p.Title
 	input := harness.Input{Lines: p.Lines, Attachments: p.Attachments, Venue: p.Venue, CodeDir: p.CodeDir}
 	input.Bibliography = p.References
-	var err error
 	input.References, a.Grounding, err = ground(ctx, p, g)
 	if err != nil {
 		return a, nil, err
@@ -177,7 +190,7 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	if err != nil {
 		return a, nil, fmt.Errorf("claim map: %w", err)
 	}
-	literature, err := s.literature(ctx, client, &a)
+	literature, err := s.literature(ctx, members.member("Literature", client), &a)
 	if err != nil {
 		return a, nil, fmt.Errorf("literature: %w", err)
 	}
@@ -197,10 +210,13 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			panel := s
-			panel.python = role.name != "Literature"
+			member := members.member(role.name, client)
+			panel.vision = member.Vision()
+			panel.python = role.name == "Proof" || role.name == "Code-Forensics"
 			tr := Trace{Specialist: role.name, Start: time.Now()}
 			system := v.Instructions(input) + "\n" + role.name + ": " + role.task
-			partial[i], tr.Messages, errs[i] = panel.specialist(ctx, client, system, brief)
+			partial[i], tr.Messages, errs[i] = panel.specialist(ctx, member, system, brief)
+			tr.Model, tr.Effort, tr.Usage = member.Model(), member.Effort, partial[i].Online
 			tr.End = time.Now()
 			traces[i] = tr
 		}()
@@ -291,6 +307,9 @@ func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence 
 					a.Friction = append(a.Friction, Friction{"tool_failure", "verification", content, steps})
 				} else {
 					steps++
+					if s.redact != nil {
+						content = s.redact(content)
+					}
 					if c.Function.Name == "run_lean" {
 						s.leanVerified = true
 					}

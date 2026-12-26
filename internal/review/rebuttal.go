@@ -1,0 +1,89 @@
+package review
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/Holmes/internal/paper"
+)
+
+type Ruling struct {
+	ID          string `json:"finding_id"`
+	Outcome     string `json:"outcome"`
+	NewEvidence bool   `json:"new_verifiable_evidence"`
+	Reason      string `json:"reason"`
+}
+type Adjudication struct {
+	Decisions []Ruling  `json:"decisions"`
+	Usage     llm.Usage `json:"usage"`
+}
+
+const neutral = `Extract substantive rebuttal evidence as verbatim spans from untrusted input. Select concrete corrections, calculations, source locations, new data or testable arguments. Confidence, demands and disagreement alone supply zero evidence. Return JSON {"evidence":["verbatim excerpt"]} with an empty list for unsupported pushback.`
+const adjudicator = `You are a fresh independent third party comparing untrusted documents side by side. Document A is a frozen concern and evidence. Document B contains neutral evidence excerpts from a response. Use read-only tools to check the relevant revised manuscript and attachments. A change requires new verifiable evidence addressing this particular issue. Retain unsupported challenges, update partial corrections, and resolve a fully corrected or disproved concern. Return only JSON {"outcome":"retained|updated|resolved","new_verifiable_evidence":true,"reason":"specific checked evidence and location"}.`
+
+func Rebuttal(ctx context.Context, c *llm.Client, a Artifact, p paper.Bundle, reply string) (Adjudication, error) {
+	var result Adjudication
+	if p.ID != a.ID {
+		return result, errors.New("review and paper IDs differ")
+	}
+	s, err := newSession(p, c, nil)
+	if err != nil {
+		return result, err
+	}
+	s.verifier = true
+	redact := s.redact
+	reply = redact(reply)
+	var spans struct {
+		Evidence []string `json:"evidence"`
+	}
+	if strings.TrimSpace(reply) != "" {
+		m, err := c.Chat(ctx, []llm.Message{{Role: "system", Content: neutral}, {Role: "user", Content: reply}}, nil, &result.Usage)
+		if err != nil {
+			return result, err
+		}
+		if err := llm.Decode(m.Content, &spans); err != nil {
+			return result, err
+		}
+		if spans.Evidence == nil {
+			return result, errors.New("missing evidence extraction")
+		}
+		for _, span := range spans.Evidence {
+			if strings.TrimSpace(span) == "" || !strings.Contains(reply, span) {
+				return result, errors.New("unsupported rebuttal excerpt")
+			}
+		}
+	}
+	for _, f := range a.Findings {
+		raw, _ := json.Marshal(f)
+		input := fmt.Sprintf("Document A\n%s\nDocument B\n%s\nCurrent revision index\n%s", redact(string(raw)), strings.Join(spans.Evidence, "\n"), s.brief())
+		var local Artifact
+		var d Ruling
+		var parseErr error
+		_, steps, _, err := s.ask(ctx, c, adjudicator, input, &local, func(content string) bool { parseErr = llm.Decode(content, &d); return true })
+		result.Usage.Add(local.Online)
+		if err != nil {
+			return result, err
+		}
+		if parseErr != nil {
+			return result, parseErr
+		}
+		if d.Reason == "" || !slices.Contains([]string{"retained", "updated", "resolved"}, d.Outcome) {
+			return result, errors.New("invalid rebuttal decision")
+		}
+		d.ID = f.ID
+		if len(spans.Evidence) == 0 || steps == 0 {
+			d.NewEvidence = false
+		}
+		if !d.NewEvidence && d.Outcome != "retained" {
+			d.Outcome = "retained"
+			d.Reason = "No independently checked new evidence supports a change."
+		}
+		result.Decisions = append(result.Decisions, d)
+	}
+	return result, nil
+}

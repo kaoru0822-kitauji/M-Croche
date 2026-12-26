@@ -134,3 +134,14 @@ func TestEmbeddedFormFeedNotPageBreak(t *testing.T) {
 		t.Fatalf("expected page-2.png, got %+v", p.Figures)
 	}
 }
+
+func TestBlindPreservesAnchors(t *testing.T) {
+	p := Bundle{Authors: []string{"Name Here"}, Institutions: []string{"Lab One"}, Lines: []string{"unknown byline", "Abstract", "Study from Lab One by Name Here"}, Sections: []Section{{Title: "Byline", Start: 1}, {Title: "Abstract", Start: 2, End: 3}}, Tables: []Figure{{Caption: "Name Here"}}}
+	b, redact := p.Blind()
+	if b.Lines[0] != "" || b.Lines[2] != "Study from [redacted] by [redacted]" || b.Sections[0].Start != 2 || b.Tables[0].Caption != "[redacted]" || redact("LAB ONE") != "[redacted]" || len(b.Authors)+len(b.Institutions) > 0 {
+		t.Fatal(b)
+	}
+	if p.Lines[0] != "unknown byline" || p.Tables[0].Caption != "Name Here" {
+		t.Fatal("original mutated")
+	}
+}
