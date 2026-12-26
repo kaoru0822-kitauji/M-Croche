@@ -20,18 +20,19 @@ type Proposal struct {
 }
 
 type Result struct {
-	Pairs       []Pair    `json:"pairs,omitempty"`
-	Anchors     int       `json:"anchors,omitempty"`
-	Candidate   string    `json:"candidate_version"`
-	Parent      string    `json:"parent_version"`
-	Identity    string    `json:"identity"`
-	Targeted    string    `json:"targeted"`
-	Regression  string    `json:"regression"`
-	Adopted     bool      `json:"adopted"`
-	Retry       int       `json:"retry_count"`
-	Details     []string  `json:"details"`
-	Offline     llm.Usage `json:"offline_usage"`
-	GateSeconds float64   `json:"gate_seconds"`
+	Pairs        []Pair    `json:"pairs,omitempty"`
+	Anchors      int       `json:"anchors,omitempty"`
+	Candidate    string    `json:"candidate_version"`
+	Parent       string    `json:"parent_version"`
+	Identity     string    `json:"identity"`
+	Targeted     string    `json:"targeted"`
+	TargetedGain *bool     `json:"targeted_gain,omitempty"`
+	Regression   string    `json:"regression"`
+	Adopted      bool      `json:"adopted"`
+	Retry        int       `json:"retry_count"`
+	Details      []string  `json:"details"`
+	Offline      llm.Usage `json:"offline_usage"`
+	GateSeconds  float64   `json:"gate_seconds"`
 }
 
 func suite(ctx context.Context, c harness.Check, tests harness.Pack) []string {

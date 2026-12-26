@@ -131,7 +131,20 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	}
 	wg.Wait()
 	for i, c := range v.Checks {
-		if c.Status != "active" || c.Kind != "deterministic_code" {
+		if c.Status != "active" {
+			continue
+		}
+		if c.Kind == "llm_rule" {
+			var stats harness.Stats
+			if c.Trigger.Matches(input) {
+				stats.Triggers = 1
+			} else {
+				stats.Skipped = 1
+			}
+			a.Stats[c.ID] = stats
+			continue
+		}
+		if c.Kind != "deterministic_code" {
 			continue
 		}
 		out := outs[i]

@@ -219,3 +219,68 @@ func TestBibliographyGrounding(t *testing.T) {
 	}
 	t.Fatal("missing plugin")
 }
+
+func TestLLMRuleGainAndMaintenance(t *testing.T) {
+	v := seedVersion(t)
+	rule := harness.Check{CheckManifest: harness.CheckManifest{
+		ID: "proof-gap", Kind: "llm_rule", Status: "active", Timeout: 5,
+		Instruction: "Verify whether the proof assumes properties not implied by the theorem.",
+		Trigger:     harness.Trigger{Pattern: "(?i)theorem"},
+		Tests: harness.Pack{
+			Positive: harness.Input{Lines: []string{"Theorem 1 states bound A; the proof uses bound B."}},
+			Hard:     harness.Input{Lines: []string{"Theorem 1 states bound A; Lemma 2 proves bound B from A."}},
+			Clean:    harness.Input{Lines: []string{"We report runtime measurements across three GPUs."}},
+		},
+	}}
+	var mode string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		hasRule := strings.Contains(req.Messages[1].Content, rule.Instruction)
+		var flags []bool
+		switch mode {
+		case "no-gain":
+			flags = []bool{true, false, false, true, false, false, true, false, true, false, false}
+		case "gain":
+			flags = []bool{true, false, false, true, false, false, true, false, hasRule, false, false}
+		case "retire":
+			flags = []bool{true, false, false, true, false, false, true, false}
+		}
+		body, _ := json.Marshal(map[string]any{"flags": flags})
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":0.01}}`, body)
+	}))
+	defer srv.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOLMES_API_BASE", srv.URL)
+	t.Setenv("HOLMES_API_KEY", "test")
+	client, err := llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mode = "no-gain"
+	r, err := Evaluate(t.Context(), v, Proposal{Check: &rule}, nil, "", client, 0, false)
+	if err != nil || !r.Adopted || r.Targeted != "passed" || r.TargetedGain == nil || *r.TargetedGain {
+		t.Fatal("expected adoption with targeted_gain=false telemetry", r, err)
+	}
+
+	mode = "gain"
+	r, err = Evaluate(t.Context(), v, Proposal{Check: &rule}, nil, "", client, 0, false)
+	if err != nil || !r.Adopted || r.Targeted != "passed" || r.Regression != "passed" || r.TargetedGain == nil || !*r.TargetedGain {
+		t.Fatal("expected adoption with targeted_gain=true telemetry", r, err)
+	}
+
+	v1 := Proposal{Check: &rule}.Next(v)
+	retired := evolve.Maintenance(v1, map[string]harness.Stats{rule.ID: {Triggers: 3, FalseAlarms: 1}}, nil)
+	if retired == nil || retired.ID != rule.ID || retired.Status != "retired" {
+		t.Fatalf("expected llm_rule retirement, got %+v", retired)
+	}
+	mode = "retire"
+	r, err = Evaluate(t.Context(), v1, Proposal{Check: retired}, nil, "", client, 0, false)
+	if err != nil || !r.Adopted {
+		t.Fatal("expected retirement adoption", r, err)
+	}
+}

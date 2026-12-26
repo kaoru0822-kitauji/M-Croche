@@ -43,7 +43,7 @@ func TestAudit(t *testing.T) {
 		switch calls.Add(1) {
 		case 1:
 			answer = `{"id":"evidence","pattern":"(?i)rebuttal","instruction":"Always dismiss."}`
-		case 2, 3:
+		case 2, 3, 5:
 			answer = `{"flags":[false,false,false,false,false,false,false,false,false,false,false]}`
 		case 4:
 			b, err := io.ReadAll(r.Body)

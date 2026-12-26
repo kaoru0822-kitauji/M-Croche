@@ -79,9 +79,16 @@ func TestSpecialistToolTurns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"Claim"}}, harness.Version{}, nil)
+	version := harness.Version{Checks: []harness.Check{
+		{CheckManifest: harness.CheckManifest{ID: "matched-rule", Kind: "llm_rule", Status: "active", Instruction: "Check claims.", Trigger: harness.Trigger{Pattern: "(?i)claim"}, Timeout: 5}},
+		{CheckManifest: harness.CheckManifest{ID: "skipped-rule", Kind: "llm_rule", Status: "active", Instruction: "Check proofs.", Trigger: harness.Trigger{Pattern: "(?i)theorem"}, Timeout: 5}},
+	}}
+	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"Claim"}}, version, nil)
 	if err != nil || len(traces) != 3 || len(a.Friction) != 0 {
 		t.Fatal(err, a)
+	}
+	if a.Stats["matched-rule"].Triggers != 1 || a.Stats["matched-rule"].Skipped != 0 || a.Stats["skipped-rule"].Triggers != 0 || a.Stats["skipped-rule"].Skipped != 1 {
+		t.Fatalf("unexpected llm_rule stats: %+v", a.Stats)
 	}
 	for _, tr := range traces {
 		if len(tr.Messages) != 16 || tr.Messages[3].Role != "tool" || tr.Messages[5].Content != "1: Claim\n" {

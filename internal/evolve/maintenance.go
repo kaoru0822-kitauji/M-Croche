@@ -15,16 +15,16 @@ import (
 // declared by the plugin, never to a threshold inferred from a paper.
 func Maintenance(v harness.Version, ledger map[string]harness.Stats, rejected map[string]bool) *harness.Check {
 	for _, c := range v.Checks {
-		if c.Status != "active" || c.Kind != "deterministic_code" {
+		if c.Status != "active" {
 			continue
 		}
 		s := ledger[c.ID]
 		switch {
 		case s.FalseAlarms > 0 && s.FalseAlarms >= s.Hits:
 			c.Status = "retired"
-		case s.Errors >= 2 && s.Errors == s.Triggers:
+		case c.Kind == "deterministic_code" && s.Errors >= 2 && s.Errors == s.Triggers:
 			c.Status = "demoted"
-		case s.Triggers >= 2 && s.Hits == 0 && c.Trigger.Suffix != "" && c.RequiredLines > c.Trigger.MinLines:
+		case c.Kind == "deterministic_code" && s.Triggers >= 2 && s.Hits == 0 && c.Trigger.Suffix != "" && c.RequiredLines > c.Trigger.MinLines:
 			c.Trigger.MinLines = c.RequiredLines
 		default:
 			continue

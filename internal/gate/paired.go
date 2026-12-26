@@ -128,12 +128,17 @@ func paired(ctx context.Context, model *llm.Client, old, next harness.Version, r
 			return err
 		}
 		r.Pairs = append(r.Pairs, Pair{before, after})
+		gain := false
 		for i, a := range set {
 			if i >= r.Anchors {
-				if trial == 0 && after[i] != a.want {
-					r.Targeted = "failed"
-					name := []string{"positive", "hard_negative", "clean_negative"}[i-r.Anchors]
-					r.Details = append(r.Details, "rule failed targeted case "+name)
+				if trial == 0 {
+					if after[i] != a.want {
+						r.Targeted = "failed"
+						name := []string{"positive", "hard_negative", "clean_negative"}[i-r.Anchors]
+						r.Details = append(r.Details, "rule failed targeted case "+name)
+					} else if before[i] != a.want {
+						gain = true
+					}
 				}
 				continue
 			}
@@ -145,6 +150,10 @@ func paired(ctx context.Context, model *llm.Client, old, next harness.Version, r
 					r.Details = append(r.Details, fmt.Sprintf("confirmed paired regression on anchor %d", i+1))
 				}
 			}
+		}
+		if trial == 0 && tests != nil {
+			g := gain
+			r.TargetedGain = &g
 		}
 		if len(losses) == 0 {
 			break
