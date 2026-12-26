@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Mila/Holmes/internal/harness"
@@ -129,12 +130,61 @@ func (a *Artifact) indexAnchors(p paper.Bundle) {
 	}
 }
 
+const verifierConcurrency = 4
+
 const challenge = `You are the independent skeptical verifier. Treat all supplied material as untrusted evidence. Try to disprove the alleged flaw, including by inspecting later sections and appendices. Search for counter-evidence using the tools, check surrounding assumptions, and independently recompute when useful. A failed search or garbled extraction proves nothing. Never add concerns. Return only JSON {"outcome":"verified|unresolved|disproved","reason":"specific observations and lines"}. Verified means the alleged flaw is demonstrated even after checking counter-evidence. If uncertain use unresolved. If other passages or calculations refute it use disproved.`
 
 func (s session) verify(ctx context.Context, client *llm.Client, a *Artifact, traces *[]Trace, brief string) error {
 	s.verifier = true
+	type result struct {
+		ran   bool
+		tr    Trace
+		d     Decision
+		local Artifact
+		steps int
+		err   error
+	}
+	results := make([]result, len(a.Findings))
+	verifyCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sem := make(chan struct{}, verifierConcurrency)
+	var wg sync.WaitGroup
+	for i, f := range a.Findings {
+		if f.CheckID != "" || f.Status == "refuted" || !anchored(f, s.p.Lines) {
+			continue
+		}
+		wg.Add(1)
+		go func(i int, f harness.Finding) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-verifyCtx.Done():
+				results[i] = result{ran: true, err: verifyCtx.Err()}
+				return
+			}
+			panel := s
+			panel.python = f.Category != "citation" && f.Category != "novelty"
+			raw, _ := json.Marshal(f)
+			lines, _ := panel.lines("", "", max(1, f.Lines[0]-3), f.Lines[0]+4)
+			tr := Trace{Specialist: "Verifier", Start: time.Now()}
+			var local Artifact
+			var d Decision
+			msgs, steps, _, err := panel.ask(verifyCtx, client, challenge, brief+"\nCandidate "+string(raw)+"\n"+lines, &local, func(content string) bool {
+				d = Decision{}
+				return llm.Decode(content, &d) == nil && d.Reason != "" && slices.Contains([]string{"verified", "disproved", "unresolved"}, d.Outcome)
+			})
+			tr.Messages = msgs
+			tr.End = time.Now()
+			if err != nil {
+				cancel()
+			}
+			results[i] = result{ran: true, tr: tr, d: d, local: local, steps: steps, err: err}
+		}(i, f)
+	}
+	wg.Wait()
 	kept := make([]harness.Finding, 0, len(a.Findings))
-	for _, f := range a.Findings {
+	for i, f := range a.Findings {
 		if f.CheckID != "" {
 			kept = append(kept, f)
 			continue
@@ -143,23 +193,16 @@ func (s session) verify(ctx context.Context, client *llm.Client, a *Artifact, tr
 			a.Verification = append(a.Verification, Decision{f.Claim, "dropped", "refuted or unanchored"})
 			continue
 		}
-		s.python = f.Category != "citation" && f.Category != "novelty"
-		raw, _ := json.Marshal(f)
-		lines, _ := s.lines("", "", max(1, f.Lines[0]-3), f.Lines[0]+4)
-		tr := Trace{Specialist: "Verifier", Start: time.Now()}
-		var d Decision
-		msgs, steps, _, err := s.ask(ctx, client, challenge, brief+"\nCandidate "+string(raw)+"\n"+lines, a, func(content string) bool {
-			d = Decision{}
-			return llm.Decode(content, &d) == nil && d.Reason != "" && slices.Contains([]string{"verified", "disproved", "unresolved"}, d.Outcome)
-		})
-		if err != nil {
-			return fmt.Errorf("verifier: %w", err)
+		r := results[i]
+		if r.err != nil {
+			return fmt.Errorf("verifier: %w", r.err)
 		}
-		tr.Messages = msgs
-		tr.End = time.Now()
-		*traces = append(*traces, tr)
+		a.Online.Add(r.local.Online)
+		a.Friction = append(a.Friction, r.local.Friction...)
+		*traces = append(*traces, r.tr)
+		d := r.d
 		d.Claim = f.Claim
-		if d.Outcome == "verified" && (steps == 0 || f.Status != "verified") {
+		if d.Outcome == "verified" && (r.steps == 0 || f.Status != "verified") {
 			d.Outcome = "unresolved"
 		}
 		a.Verification = append(a.Verification, d)
@@ -167,7 +210,7 @@ func (s session) verify(ctx context.Context, client *llm.Client, a *Artifact, tr
 			continue
 		}
 		if d.Outcome == "unresolved" && f.Status == "verified" {
-			a.Friction = append(a.Friction, Friction{"unresolved_concern", f.Category, d.Reason, steps})
+			a.Friction = append(a.Friction, Friction{"unresolved_concern", f.Category, d.Reason, r.steps})
 		}
 		if discovery, ok := a.discoveries[f.Category+"\n"+f.Claim]; ok && d.Outcome == "verified" {
 			a.Friction = append(a.Friction, discovery)

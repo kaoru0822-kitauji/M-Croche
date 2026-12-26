@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Mila/Holmes/internal/harness"
 	"github.com/Mila/Holmes/internal/llm"
@@ -159,5 +161,49 @@ func TestAnchoredPDFLineWrapAndSuperscript(t *testing.T) {
 	}
 	if anchored(harness.Finding{Lines: []int{99}, Claim: "Given a token"}, lines) {
 		t.Fatal("accepted out-of-bounds line")
+	}
+}
+
+func TestVerifierBoundedConcurrency(t *testing.T) {
+	var inFlight, maxInFlight atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		time.Sleep(40 * time.Millisecond)
+		inFlight.Add(-1)
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"outcome\":\"unresolved\",\"reason\":\"checked\"}"}}]}`)
+	}))
+	defer srv.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOLMES_API_BASE", srv.URL)
+	t.Setenv("HOLMES_API_KEY", "test")
+	client, err := llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := make([]string, 6)
+	var findings []harness.Finding
+	for i := range lines {
+		lines[i] = fmt.Sprintf("Claim number %d", i+1)
+		findings = append(findings, harness.Finding{Claim: lines[i], Status: "verified", Category: "math", Lines: []int{i + 1}, Evidence: "e"})
+	}
+	s := session{p: paper.Bundle{Lines: lines}}
+	a := Artifact{Findings: findings}
+	var traces []Trace
+	if err := s.verify(t.Context(), client, &a, &traces, s.brief()); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Findings) != 6 || len(traces) != 6 || maxInFlight.Load() < 2 || maxInFlight.Load() > verifierConcurrency {
+		t.Fatalf("unexpected concurrency result: findings=%d traces=%d maxInFlight=%d", len(a.Findings), len(traces), maxInFlight.Load())
+	}
+	for i, f := range a.Findings {
+		if f.Claim != lines[i] {
+			t.Fatalf("order lost at %d: %q", i, f.Claim)
+		}
 	}
 }
