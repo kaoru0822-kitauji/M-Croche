@@ -57,13 +57,14 @@ type Message struct {
 }
 
 type endpoint struct {
-	Vision     *bool   `json:"vision"`
-	Base       string  `json:"endpoint"`
-	Model      string  `json:"model"`
-	KeyFile    string  `json:"key_file"`
-	KeyEnv     string  `json:"key_env"`
-	InputRate  float64 `json:"input_usd_per_million"`
-	OutputRate float64 `json:"output_usd_per_million"`
+	Vision        *bool   `json:"vision"`
+	ContextTokens int     `json:"context_tokens,omitempty"`
+	Base          string  `json:"endpoint"`
+	Model         string  `json:"model"`
+	KeyFile       string  `json:"key_file"`
+	KeyEnv        string  `json:"key_env"`
+	InputRate     float64 `json:"input_usd_per_million"`
+	OutputRate    float64 `json:"output_usd_per_million"`
 }
 type Client struct {
 	pin endpoint
@@ -140,6 +141,17 @@ func NewReviewer(name, vision string) (*Client, error) {
 // Unspecified endpoints allow figure inspection. Text-only deployments can opt out.
 func (c *Client) Vision() bool {
 	return c.pin.Vision == nil || *c.pin.Vision
+}
+
+// ContextChars derives a conservative character budget from the model's context
+// window, reserving headroom for the 16k completion cap and math/code token density.
+func (c *Client) ContextChars() int {
+	tokens := c.pin.ContextTokens
+	if tokens <= 0 {
+		tokens = 200000
+	}
+	usable := max(16384, tokens-24576)
+	return usable * 3
 }
 
 // Keep image bytes out of durable conversation traces.
