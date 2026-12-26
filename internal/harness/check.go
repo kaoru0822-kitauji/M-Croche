@@ -19,21 +19,33 @@ import (
 	"github.com/Mila/Holmes/internal/store"
 )
 
+func ClaimType(t string) bool {
+	switch t {
+	case "theoretical_bound", "efficiency_claim", "ablation_claim", "empirical_sota", "prior_work_novelty", "data_protocol", "other":
+		return true
+	}
+	return false
+}
+
 type Finding struct {
-	ID           string `json:"id"`
-	Category     string `json:"category"`
-	Severity     string `json:"severity"`
-	Lines        []int  `json:"line_refs"`
-	Claim        string `json:"claim"`
-	EvidenceType string `json:"evidence_type"`
-	Evidence     string `json:"evidence"`
-	Status       string `json:"status"`
-	CheckID      string `json:"check_id,omitempty"`
+	Track          string `json:"track,omitempty"`
+	Core           int    `json:"claim_id,omitempty"`
+	Counterexample bool   `json:"counterexample,omitempty"`
+	Question       string `json:"question,omitempty"`
+	ID             string `json:"id"`
+	Category       string `json:"category"`
+	Severity       string `json:"severity"`
+	Lines          []int  `json:"line_refs"`
+	Claim          string `json:"claim"`
+	EvidenceType   string `json:"evidence_type"`
+	Evidence       string `json:"evidence"`
+	Status         string `json:"status"`
+	CheckID        string `json:"check_id,omitempty"`
 }
 
 func ValidCategory(category string) bool {
 	switch category {
-	case "math", "numeric", "citation", "data_split", "code_align", "novelty":
+	case "math", "numeric", "citation", "data_split", "code_align", "novelty", "methodology", "assumption", "experimental_design":
 		return true
 	}
 	return false

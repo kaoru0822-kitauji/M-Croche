@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"maps"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -21,15 +22,18 @@ import (
 )
 
 type session struct {
-	p                        paper.Bundle
-	graph                    *graph.Graph
-	results                  map[string]harness.Output
-	files                    map[string]string
-	python, vision, verifier bool
+	p                                      paper.Bundle
+	graph                                  *graph.Graph
+	results                                map[string]harness.Output
+	files                                  map[string]string
+	python, vision, verifier, leanVerified bool
 }
 
 func (s session) allowed(name string) bool {
 	switch name {
+	case "run_lean":
+		_, err := exec.LookPath("lean")
+		return s.python && s.verifier && err == nil
 	case "run_python":
 		return s.python
 	case "inspect_figure":
@@ -66,7 +70,8 @@ func (s session) tools() json.RawMessage {
 	add("read_lines", "Read numbered lines inclusive. Omit file for manuscript or use inventory path.", "file start end")
 	add("search_text", "Find literal text. Omit file for manuscript. Optional start line.", "q file start", "q")
 	add("inspect_figure", "Inspect the PNG for a figure or table by inventory ID.", "id", "id")
-	add("run_python", "Python 3 stdlib, read-only files as listed, no network. Print reproducible checks. Timeout 1-10 seconds.", "code timeout_sec", "code")
+	add("run_lean", "Check Lean source in isolation. Compare the statement and assumptions with the original in claim_fidelity.", "code", "code")
+	add("run_python", "Python 3 stdlib and host SymPy when installed, read-only files as listed, no network. Print reproducible checks. Timeout 1-10 seconds.", "code timeout_sec", "code")
 	add("query_graph", "Search available prior work.", "q", "q")
 	add("search_literature", "Search dated publication metadata. Absence is inconclusive.", "q", "q")
 	add("run_check", "Read the result of a listed automated check.", "id", "id")
@@ -145,6 +150,9 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 	case "read_lines", "search_text":
 		text, err := s.lines(arg.File, arg.Q, arg.Start, arg.End)
 		return text, nil, err
+	case "run_lean":
+		b, err := sandbox.RunLean(ctx, arg.Code)
+		return clip(string(b), 8000), nil, err
 	case "run_python":
 		b, err := sandbox.RunPython(ctx, s.files, arg.Code, arg.Timeout)
 		return clip(string(b), 8000), nil, err

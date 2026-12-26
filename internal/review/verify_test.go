@@ -35,6 +35,9 @@ func TestSkepticalVerification(t *testing.T) {
 		if strings.Contains(req.Messages[1].Content, "uncertain effect") {
 			outcome = "unresolved"
 		}
+		if strings.Contains(req.Messages[1].Content, "obscure convention") {
+			outcome = "clarity"
+		}
 		answer := fmt.Sprintf(`{"outcome":%q,"reason":"Appendix L3"}`, outcome)
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	}))
@@ -50,6 +53,8 @@ func TestSkepticalVerification(t *testing.T) {
 	a := Artifact{Findings: []harness.Finding{f}}
 	f.Evidence = "uncertain effect"
 	a.Findings = append(a.Findings, f)
+	f.Evidence = "obscure convention"
+	a.Findings = append(a.Findings, f)
 	f.Claim = "fabricated"
 	a.Findings = append(a.Findings, f)
 	f.Lines = []int{4}
@@ -61,7 +66,7 @@ func TestSkepticalVerification(t *testing.T) {
 	if err := s.verify(t.Context(), client, &a, &traces, s.brief()); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.Findings) != 2 || a.Findings[0].Status != "unresolved" || a.Findings[1].CheckID != "builtin" || len(traces) != 2 || a.Online.Calls != 4 || len(a.Verification) != 4 || a.Verification[0].Outcome != "disproved" {
+	if len(a.Findings) != 2 || a.Findings[0].Status != "unresolved" || a.Findings[1].CheckID != "builtin" || len(a.Clarity) != 1 || a.Clarity[0].Evidence != "Appendix L3" || len(traces) != 3 || a.Online.Calls != 6 || len(a.Verification) != 5 || a.Verification[0].Outcome != "disproved" {
 		t.Fatal(a, traces)
 	}
 }
@@ -204,6 +209,38 @@ func TestVerifierBoundedConcurrency(t *testing.T) {
 	for i, f := range a.Findings {
 		if f.Claim != lines[i] {
 			t.Fatalf("order lost at %d: %q", i, f.Claim)
+		}
+	}
+}
+
+func TestVerificationTracks(t *testing.T) {
+	claims := ClaimMap{{Statement: "signal generalizes"}}
+	f := harness.Finding{Category: "math", Status: "verified", Counterexample: true}
+	d := Decision{Outcome: "verified"}
+	d.adjudicate(f, claims, 1, false, false)
+	if d.Outcome != "unresolved" || d.Track != L1 {
+		t.Fatal(d)
+	}
+	d.Outcome = "verified"
+	d.adjudicate(f, claims, 1, true, true)
+	if d.Outcome != "unresolved" {
+		t.Fatal("accepted unchecked theorem")
+	}
+	d.Outcome, d.Fidelity = "verified", "equivalent"
+	d.adjudicate(f, claims, 1, true, true)
+	if d.Outcome != "verified" {
+		t.Fatal(d)
+	}
+	f.Category, f.Counterexample = "experimental_design", false
+	for _, test := range []struct {
+		core        int
+		unaddressed bool
+		want        string
+	}{{0, true, "disproved"}, {2, true, "disproved"}, {1, false, "disproved"}, {1, true, "verified"}} {
+		d = Decision{Outcome: "verified", Core: test.core, Unaddressed: test.unaddressed}
+		d.adjudicate(f, claims, 1, false, false)
+		if d.Track != L2 || d.Outcome != test.want {
+			t.Fatal(test, d)
 		}
 	}
 }

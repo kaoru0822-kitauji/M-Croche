@@ -58,6 +58,10 @@ func TestSpecialistToolTurns(t *testing.T) {
 			t.Error(err)
 			return
 		}
+		if req.Messages[0].Content == mapPrompt {
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, `{"claims":[{"statement":"Claim","claim_type":"other","priority_targets":["evidence"],"load_bearing_premises":["one","two"]}]}`)
+			return
+		}
 		n := len(req.Messages)
 		if n <= 2*SpecialistRounds {
 			if !strings.Contains(string(req.Tools), "query_graph") || !strings.Contains(string(req.Tools), "search_text") {
@@ -84,13 +88,13 @@ func TestSpecialistToolTurns(t *testing.T) {
 		{CheckManifest: harness.CheckManifest{ID: "skipped-rule", Kind: "llm_rule", Status: "active", Instruction: "Check proofs.", Trigger: harness.Trigger{Pattern: "(?i)theorem"}, Timeout: 5}},
 	}}
 	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"Claim"}}, version, nil)
-	if err != nil || len(traces) != 3 || len(a.Friction) != 0 {
+	if err != nil || len(traces) != 6 || len(a.Claims) != 1 || traces[4].Specialist != "Methodology" || traces[4].Messages[0].Content == traces[5].Messages[0].Content || len(a.Friction) != 0 {
 		t.Fatal(err, a)
 	}
 	if a.Stats["matched-rule"].Triggers != 1 || a.Stats["matched-rule"].Skipped != 0 || a.Stats["skipped-rule"].Triggers != 0 || a.Stats["skipped-rule"].Skipped != 1 {
 		t.Fatalf("unexpected llm_rule stats: %+v", a.Stats)
 	}
-	for _, tr := range traces {
+	for _, tr := range traces[1:] {
 		if len(tr.Messages) != 2*SpecialistRounds+4 || tr.Messages[3].Role != "tool" || tr.Messages[5].Content != "1: Claim\n" {
 			t.Error(tr)
 		}

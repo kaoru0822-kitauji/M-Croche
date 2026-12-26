@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -95,4 +96,27 @@ while True: pass`, path, listener.Addr().(*net.TCPAddr).Port)
 	if runtime.GOOS == "darwin" && syscall.Kill(pid, 0) != syscall.ESRCH {
 		t.Fatal("sandbox process survived")
 	}
+}
+
+func TestOptionalRuntimes(t *testing.T) {
+	t.Run("Lean", func(t *testing.T) {
+		if _, err := exec.LookPath("lean"); err != nil {
+			t.Skip("Lean unavailable")
+		}
+		if _, err := RunLean(t.Context(), "example : 2 + 2 = 4 := rfl"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := RunLean(t.Context(), "example : False := by sorry"); err == nil {
+			t.Fatal("accepted incomplete proof")
+		}
+	})
+	t.Run("SymPy", func(t *testing.T) {
+		if err := exec.Command("python3", "-c", "import sympy").Run(); err != nil {
+			t.Skip("SymPy unavailable")
+		}
+		out, err := RunPython(t.Context(), nil, "import sympy; print(sympy.sqrt(49))", 10)
+		if err != nil || string(out) != "7\n" {
+			t.Fatal(err, string(out))
+		}
+	})
 }

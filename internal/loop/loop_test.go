@@ -31,11 +31,11 @@ func TestResume(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 4 {
+		if calls.Add(1) == 6 {
 			cancel()
 			return
 		}
-		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"{\"findings\":[]}"}}],"usage":{"prompt_tokens":11}}`)
+		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"{\"findings\":[],\"claims\":[{\"statement\":\"Claim\",\"claim_type\":\"other\",\"priority_targets\":[\"test\"],\"load_bearing_premises\":[\"premise\"]}]}"}}],"usage":{"prompt_tokens":11}}`)
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
@@ -74,7 +74,7 @@ func TestResume(t *testing.T) {
 	if err := store.Read(path, &after); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != interrupted+3 || after.Online.Prompt != 66 || len(after.Completed) != 2 {
+	if calls.Load() != interrupted+5 || after.Online.Prompt != 110 || len(after.Completed) != 2 {
 		t.Fatalf("replayed work: %d calls %+v", calls.Load(), after)
 	}
 }

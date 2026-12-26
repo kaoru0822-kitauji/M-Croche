@@ -39,6 +39,11 @@ func TestRenderSampleAndCompare(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := read("report.md")
+	for _, heading := range []string{"Core-Claim Breakers", "Methodological, Assumption & Field-Positioning Concerns", "Clarity & Presentation Questions", "Minor Technical Issues"} {
+		if !strings.Contains(report, "## "+heading) {
+			t.Fatal(report)
+		}
+	}
 	if !strings.Contains(report, "> The mean was five.") || !strings.Contains(report, "Results L3") || !strings.Contains(report, "code_rerun") || strings.Index(report, "F2") > strings.Index(report, "F1") {
 		t.Fatal(report)
 	}
