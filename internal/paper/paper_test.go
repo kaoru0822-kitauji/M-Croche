@@ -113,3 +113,24 @@ func TestNestedConverterImages(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestEmbeddedFormFeedNotPageBreak(t *testing.T) {
+	dir := t.TempDir()
+	// Pre-populate cached page-2 PNG so index() must resolve the caption to page 2, not page 4.
+	figDir := filepath.Join(dir, "figures")
+	if err := os.MkdirAll(figDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(figDir, "page-2.png")
+	if err := os.WriteFile(want, []byte("png"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	text := "Page 1 text\n\x00a\x00\f\x00b\n\x00c\x00\f\n\fPage 2 header\nFigure 1: Embedded glyph test.\n"
+	p := Bundle{Parser: "pdftotext"}
+	if err := p.index(text, dir); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Figures) != 1 || p.Figures[0].Path != want {
+		t.Fatalf("expected page-2.png, got %+v", p.Figures)
+	}
+}

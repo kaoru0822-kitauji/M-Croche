@@ -93,7 +93,9 @@ func (p *Bundle) index(text, dir string) error {
 	table := false
 	seen := map[string]bool{}
 	for _, raw := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
-		page += strings.Count(raw, "\f")
+		// pdftotext emits page breaks at column 0; embedded 0x0c bytes inside
+		// PDF figure font streams are glyph codes, not page boundaries.
+		page += len(raw) - len(strings.TrimLeft(raw, "\f"))
 		line := strings.TrimSpace(raw)
 		n := len(p.Lines) + 1
 		title := heading(line)
