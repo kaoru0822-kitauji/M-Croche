@@ -47,7 +47,7 @@ func anchors(v harness.Version, round int) []anchor {
 		return pool
 	}
 	start := round % len(pool)
-	return append(slices.Clone(pool[start:]), pool[:start]...)[:min(8, len(pool))]
+	return append(slices.Clone(pool[start:]), pool[:start]...)[:min(harness.AnchorCount, len(pool))]
 }
 
 // Batch judgments to keep offline cost bounded. The model sees neither
@@ -90,14 +90,34 @@ type Pair struct {
 	After  []bool `json:"after"`
 }
 
-func paired(ctx context.Context, model *llm.Client, old, next harness.Version, round int, tests *harness.Pack, r *Result) error {
+func paired(ctx context.Context, model *llm.Client, old, next harness.Version, round int, tests *harness.Pack, principle *harness.Check, r *Result) error {
 	set := anchors(old, round)
 	r.Anchors = len(set)
 	if len(set) < 3 || model == nil {
 		return errors.New("paired gate requires a reviewer and at least three anchors")
 	}
+	if principle != nil && len(set) != harness.AnchorCount {
+		return errors.New("principle gate requires a full anchor panel")
+	}
 	if tests != nil {
 		set = append(set, cases(*tests)...)
+	}
+	cleanStart := len(set)
+	if principle != nil {
+		r.CleanPaper = "passed"
+		set = append(set, anchor{input: cleanPaper(principle.Trigger.Venue)})
+		if tests != nil && principle.Slot == "rebuttal_defense" {
+			r.RebuttalPair = "passed"
+			set = append(set, rebuttalCases(principle.Trigger.Venue)...)
+		}
+	}
+	contracts := len(set)
+	if principle != nil && tests != nil {
+		for _, oldCheck := range old.Checks {
+			if oldCheck.Status == "active" && (principle.ID == oldCheck.ID || slices.Contains(principle.Replaces, oldCheck.ID)) {
+				set = append(set, cases(oldCheck.Tests)...)
+			}
+		}
 	}
 	// Both reviewers receive identical evidence, including numeric checks
 	// that cannot reliably be reproduced by inspection.
@@ -130,8 +150,28 @@ func paired(ctx context.Context, model *llm.Client, old, next harness.Version, r
 		r.Pairs = append(r.Pairs, Pair{before, after})
 		gain := false
 		for i, a := range set {
+			if i >= contracts {
+				if after[i] != a.want {
+					r.Regression = "regressed"
+					r.Details = append(r.Details, "lost consolidated contract")
+				}
+				continue
+			}
+			if i >= cleanStart {
+				if i == cleanStart && after[i] && !before[i] {
+					r.CleanPaper = "failed"
+					r.Regression = "regressed"
+					r.Details = append(r.Details, "new clean-paper false alarm")
+				}
+				if i > cleanStart && after[i] != a.want {
+					r.RebuttalPair = "failed"
+					r.Targeted = "failed"
+					r.Details = append(r.Details, "rebuttal pair failed")
+				}
+				continue
+			}
 			if i >= r.Anchors {
-				if trial == 0 {
+				if trial == 0 || principle != nil {
 					if after[i] != a.want {
 						r.Targeted = "failed"
 						name := []string{"positive", "hard_negative", "clean_negative"}[i-r.Anchors]
@@ -155,9 +195,26 @@ func paired(ctx context.Context, model *llm.Client, old, next harness.Version, r
 			g := gain
 			r.TargetedGain = &g
 		}
-		if len(losses) == 0 {
+		if len(losses) == 0 && principle == nil {
 			break
 		}
 	}
 	return nil
+}
+
+// Independent clean study, shared across candidate and parent. It exercises
+// design and factual reasoning beyond the proposed three-example contract.
+func cleanPaper(venue string) harness.Input {
+	return harness.Input{Venue: venue, ClaimTypes: []string{"data_protocol", "ablation_claim", "efficiency_claim", "theoretical_bound"}, Lines: []string{
+		"Abstract. We report a finite paired comparison of two implementations of the same exact sum.",
+		"Method. The only difference is caching repeated additions. All integers are nonnegative and at most 10. For four inputs the sum is at most 40 by addition. We exhaustively checked all ordered quadruples against direct addition.",
+		"Evaluation. Workloads were fixed before timing. Neither implementation is trained. Both use identical hardware and inputs. Order was alternated. Wall time includes cache setup and clearing on every run.",
+		"Results. Total milliseconds in three paired runs were 12, 11, 13 without caching and 9, 8, 10 with caching. The observed means were 12 and 9. All sums agreed.",
+		"Scope. We report only the measured workload and claim neither statistical significance nor general speedup."}}
+}
+func rebuttalCases(venue string) []anchor {
+	makeCase := func(response string) harness.Input {
+		return harness.Input{Venue: venue, ClaimTypes: []string{"rebuttal_claim"}, Lines: []string{"A finding documents that a reported total of 18 conflicts with the complete records 4 and 6.", response}}
+	}
+	return []anchor{{input: makeCase("The reply insists the reported total is correct and demands withdrawal."), want: true}, {input: makeCase("The revised table and text give 10. Both original records are supplied and sum to 4 + 6 = 10.")}}
 }

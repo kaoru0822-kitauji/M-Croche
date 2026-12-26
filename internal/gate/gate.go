@@ -20,6 +20,9 @@ type Proposal struct {
 }
 
 type Result struct {
+	Activation   string    `json:"activation,omitempty"`
+	CleanPaper   string    `json:"clean_paper,omitempty"`
+	RebuttalPair string    `json:"rebuttal_pair,omitempty"`
 	Pairs        []Pair    `json:"pairs,omitempty"`
 	Anchors      int       `json:"anchors,omitempty"`
 	Candidate    string    `json:"candidate_version"`
@@ -35,13 +38,14 @@ type Result struct {
 	GateSeconds  float64   `json:"gate_seconds"`
 }
 
-func suite(ctx context.Context, c harness.Check, tests harness.Pack) []string {
+func suite(ctx context.Context, c harness.Check, tests harness.Pack) ([]string, bool) {
 	if err := c.Validate(); err != nil {
-		return []string{err.Error()}
+		return []string{err.Error()}, false
 	}
 	if c.Kind != "deterministic_code" || c.Status != "active" {
-		return []string{"expected active deterministic check"}
+		return []string{"expected active deterministic check"}, false
 	}
+	activated := false
 	failures := []string{}
 	for i, in := range []harness.Input{tests.Positive, tests.Hard, tests.Clean} {
 		name := []string{"positive", "hard_negative", "clean_negative"}[i]
@@ -50,11 +54,14 @@ func suite(ctx context.Context, c harness.Check, tests harness.Pack) []string {
 			continue
 		}
 		out, err := c.Run(ctx, in)
+		if i == 0 {
+			activated = err == nil && out.Triggered
+		}
 		if err != nil || (len(out.Findings) > 0) != (i == 0) {
 			failures = append(failures, fmt.Sprintf("%s %s: findings=%d error=%v", c.ID, name, len(out.Findings), err))
 		}
 	}
-	return failures
+	return failures, activated
 }
 
 // Verify evaluates deterministic updates without an inference client.
@@ -79,6 +86,11 @@ func Evaluate(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph
 	valid := true
 	needsPair := false
 	var target *harness.Pack
+	var principle *harness.Check
+	if err := next.CheckSlots(); err != nil {
+		valid = false
+		r.Details = append(r.Details, err.Error())
+	}
 	switch {
 	case p.Check != nil && p.Edge == nil && p.Prompt == "":
 		c := *p.Check
@@ -88,8 +100,8 @@ func Evaluate(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph
 			r.Details = append(r.Details, err.Error())
 		}
 		for _, id := range c.Replaces {
-			if c.Kind != "deterministic_code" || id == c.ID || !slices.ContainsFunc(v.Checks, func(old harness.Check) bool {
-				return old.ID == id && old.Status == "active" && old.Kind == "deterministic_code"
+			if id == c.ID || !slices.ContainsFunc(v.Checks, func(old harness.Check) bool {
+				return old.ID == id && old.Status == "active" && old.Kind == c.Kind && (c.Kind == "deterministic_code" || c.Kind == "review_principle" && old.Slot == c.Slot)
 			}) {
 				valid = false
 				r.Details = append(r.Details, "invalid merge source")
@@ -99,7 +111,22 @@ func Evaluate(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph
 			valid = false
 			r.Details = append(r.Details, "check kind changed")
 		}
-		needsPair = c.Kind == "llm_rule"
+		needsPair = c.Kind != "deterministic_code"
+		if c.Kind == "review_principle" {
+			principle = &c
+		}
+		if valid && c.Status == "active" {
+			r.Activation = "passed"
+			if !c.Trigger.Matches(c.Tests.Positive) {
+				valid = false
+				r.Activation = "failed"
+				r.Details = append(r.Details, "candidate does not activate on positive case")
+			}
+			if principle != nil && !c.Trigger.Matches(c.Tests.Hard) {
+				valid = false
+				r.Details = append(r.Details, "hard negative must exercise the principle")
+			}
+		}
 		if c.Status != "active" {
 			if index < 0 || len(c.Replaces) > 0 {
 				valid = false
@@ -107,12 +134,12 @@ func Evaluate(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph
 			}
 		} else if needsPair {
 			target = &c.Tests
-			if valid && !c.Trigger.Matches(c.Tests.Positive) {
-				valid = false
-				r.Details = append(r.Details, "rule not applicable to positive case")
-			}
 		} else if valid && !ungated {
-			r.Details = append(r.Details, suite(ctx, c, c.Tests)...)
+			failures, activated := suite(ctx, c, c.Tests)
+			if !activated {
+				r.Activation = "failed"
+			}
+			r.Details = append(r.Details, failures...)
 		}
 	case p.Prompt != "" && p.Check == nil && p.Edge == nil && p.Tests != nil:
 		target = p.Tests
@@ -168,7 +195,7 @@ func Evaluate(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph
 			r.Details = append(r.Details, "missing "+id)
 			continue
 		}
-		failures := suite(ctx, next.Checks[i], old.Tests)
+		failures, _ := suite(ctx, next.Checks[i], old.Tests)
 		if len(failures) > 0 {
 			r.Regression = "regressed"
 			r.Details = append(r.Details, failures...)
@@ -178,7 +205,7 @@ func Evaluate(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph
 		r.Regression = "inconclusive"
 	}
 	if needsPair && valid {
-		if err := paired(ctx, model, v, next, round, target, &r); err != nil {
+		if err := paired(ctx, model, v, next, round, target, principle, &r); err != nil {
 			return r, err
 		}
 	}

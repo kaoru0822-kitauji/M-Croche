@@ -189,7 +189,7 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 func (s session) brief() string {
 	var b strings.Builder
 	p := s.p
-	fmt.Fprintf(&b, "%s (%s, %s). Rules %v. %d lines, %d references.\n", p.Title, p.Date, p.Venue, p.Rules, len(p.Lines), len(p.References))
+	fmt.Fprintf(&b, "%s (%s). %d lines, %d references.\n", p.Title, p.Date, len(p.Lines), len(p.References))
 	start, end := 1, 12
 	for _, sec := range p.Sections {
 		if strings.EqualFold(sec.Title, "abstract") {

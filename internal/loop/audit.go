@@ -23,7 +23,7 @@ func Audit(ctx context.Context, c Config, path string) error {
 		return err
 	}
 	a.Events = evolve.Sanitize(a.Events)
-	if len(a.Events) == 0 {
+	if len(a.Events) == 0 && len(a.Overturned) == 0 {
 		return errors.New("missing expert correction")
 	}
 	var s State
@@ -45,9 +45,25 @@ func Audit(ctx context.Context, c Config, path string) error {
 		}
 		stats.FalseAlarms++
 		s.Ledger[id] = stats
+		edit := evolve.Maintenance(v, map[string]harness.Stats{id: stats}, nil)
+		if edit == nil {
+			return errors.New("overturned check not eligible for maintenance")
+		}
+		if err := s.update(ctx, c, nil, v, "", nil, edit, &a); err != nil {
+			return err
+		}
+		if s.Active == v.Name {
+			return errors.New("retirement failed regression gate")
+		}
+		v, err = harness.Load(c.Root, s.Active)
+		if err != nil {
+			return err
+		}
 	}
-	if err := s.update(ctx, c, nil, v, "", nil, nil, &a); err != nil {
-		return err
+	if len(a.Events) > 0 {
+		if err := s.update(ctx, c, nil, v, "", nil, nil, &a); err != nil {
+			return err
+		}
 	}
 	if err := store.JSON(filepath.Join(c.Root, "check_ledger.json"), s.Ledger); err != nil {
 		return err

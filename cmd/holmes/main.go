@@ -31,7 +31,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: holmes review|stream|gate|eval|audit|render|sample|rank|rebuttal [flags]")
+		return errors.New("usage: holmes review|stream|gate|eval|audit|render|sample|rank|rebuttal|export-checks [flags]")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -96,7 +96,23 @@ func run(args []string) error {
 			return err
 		}
 		return loop.Run(ctx, c, papers)
+	case "export-checks":
+		from := f.String("from", "", "source version directory")
+		out := f.String("out", "", "destination run directory")
+		selected := f.String("ids", "", "comma-separated active IDs (default all active)")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *from == "" || *out == "" {
+			return errors.New("--from and --out required")
+		}
+		var ids []string
+		if *selected != "" {
+			ids = strings.Split(*selected, ",")
+		}
+		return harness.Export(*from, *out, ids)
 	case "rank", "rebuttal":
+		version := f.String("from-version", "", "rebuttal harness version directory")
 		name := f.String("reviewer-model", "minimax-m4", "judge model")
 		out := f.String("out", "", "output directory (rebuttal) or JSON file (rank)")
 		paths := f.String("reviews", "", "comma-separated frozen review directories")
@@ -143,7 +159,14 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		result, err := review.Rebuttal(ctx, c, a, p, string(text))
+		var v harness.Version
+		if *version != "" {
+			v, err = harness.LoadDir(*version)
+			if err != nil {
+				return err
+			}
+		}
+		result, err := review.Rebuttal(ctx, c, a, p, string(text), v)
 		if err != nil {
 			return err
 		}
@@ -187,11 +210,15 @@ func run(args []string) error {
 		}
 		return loop.Audit(ctx, loop.Config{Root: *root, Reviewer: rc, Evolver: ec}, *expert)
 	case "eval":
+		venues := f.String("venue-invariance", "", "two comma-separated run directories")
 		compare := f.String("compare", "", "comma-separated runs")
 		root := f.String("run", "", "run directory")
 		labels := f.String("labels", "", "isolated labels JSON")
 		if err := f.Parse(args[1:]); err != nil {
 			return err
+		}
+		if *venues != "" {
+			return eval.VenueInvariance(os.Stdout, strings.Split(*venues, ","), *labels)
 		}
 		if *compare != "" {
 			if *labels == "" || *root != "" {
@@ -232,7 +259,7 @@ func run(args []string) error {
 			return err
 		}
 		var model *llm.Client
-		if p.Prompt != "" || p.Check != nil && p.Check.Kind == "llm_rule" {
+		if p.Prompt != "" || p.Check != nil && p.Check.Kind != "deterministic_code" {
 			model, err = llm.New(*reviewer)
 			if err != nil {
 				return err

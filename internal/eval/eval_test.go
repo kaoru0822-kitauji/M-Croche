@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"io"
 	"path/filepath"
 	"testing"
 
@@ -37,5 +38,35 @@ func TestRangesAndCostSplit(t *testing.T) {
 		if scores[k] != want {
 			t.Errorf("%s got %v want %v", k, scores[k], want)
 		}
+	}
+}
+
+func TestVenueInvariance(t *testing.T) {
+	roots := []string{t.TempDir(), t.TempDir()}
+	labels := filepath.Join(roots[0], "labels.json")
+	if err := store.JSON(labels, map[string][]label{"study": {{Category: "numeric", Line: 3}}}); err != nil {
+		t.Fatal(err)
+	}
+	a := review.Artifact{ID: "study", ManuscriptHash: "same", HarnessHash: "same", Findings: []harness.Finding{{Track: review.L1, Category: "numeric", Status: "verified", Lines: []int{3}}}}
+	for i, root := range roots {
+		a.Venue = []string{"first", "second"}[i]
+		a.VenueRules = []string{a.Venue + " criterion"}
+		path := loop.ReviewPath(root, 0, a.ID)
+		tr := review.Trace{Specialist: "Methodology", Messages: []llm.Message{{Content: review.VenueCriteria(a.Venue, a.VenueRules)}}}
+		for name, v := range map[string]any{path: a, filepath.Join(root, "state.json"): loop.State{Completed: []string{a.ID}}, filepath.Join(filepath.Dir(path), "trace.jsonl"): tr} {
+			if err := store.JSON(name, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := VenueInvariance(io.Discard, roots, labels); err != nil {
+		t.Fatal(err)
+	}
+	a.Findings = nil
+	if err := store.JSON(loop.ReviewPath(roots[1], 0, a.ID), a); err != nil {
+		t.Fatal(err)
+	}
+	if err := VenueInvariance(io.Discard, roots, labels); err == nil {
+		t.Fatal("lost fact")
 	}
 }

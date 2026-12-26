@@ -57,7 +57,7 @@ func TestJudgmentIsolation(t *testing.T) {
 	c := members["Proof"]
 	a := Artifact{ID: "private", Title: "Title", Findings: []harness.Finding{{Claim: "Title", Status: "verified"}}}
 	p := paper.Bundle{ID: a.ID, Authors: []string{"Author Name"}, Lines: []string{"Author Name"}}
-	decision, err := Rebuttal(t.Context(), c, a, p, "I insist")
+	decision, err := Rebuttal(t.Context(), c, a, p, "I insist", harness.Version{})
 	if err != nil || decision.Decisions[0].Outcome != "retained" || decision.Decisions[0].NewEvidence {
 		t.Fatal(decision, err)
 	}

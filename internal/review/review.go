@@ -2,6 +2,8 @@ package review
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -22,9 +24,13 @@ type Friction struct {
 	Steps    int    `json:"steps_used,omitempty"`
 }
 type Artifact struct {
-	Rounds      [][]string   `json:"literature_rounds,omitempty"`
-	PriorIDs    []string     `json:"prior_ids,omitempty"`
-	Comparisons []Comparison `json:"comparisons,omitempty"`
+	Venue          string       `json:"venue,omitempty"`
+	VenueRules     []string     `json:"venue_rules,omitempty"`
+	ManuscriptHash string       `json:"manuscript_hash,omitempty"`
+	HarnessHash    string       `json:"harness_hash,omitempty"`
+	Rounds         [][]string   `json:"literature_rounds,omitempty"`
+	PriorIDs       []string     `json:"prior_ids,omitempty"`
+	Comparisons    []Comparison `json:"comparisons,omitempty"`
 	// Stage proposed discoveries until the skeptical pass confirms them.
 	discoveries map[string]Friction
 
@@ -122,6 +128,9 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	}
 	p = s.p
 	a.Title = p.Title
+	a.Venue, a.VenueRules = p.Venue, p.Rules
+	a.ManuscriptHash = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(p.Lines, "\n"))))
+	a.HarnessHash = v.Digest()
 	input := harness.Input{Lines: p.Lines, Attachments: p.Attachments, Venue: p.Venue, CodeDir: p.CodeDir}
 	input.Bibliography = p.References
 	input.References, a.Grounding, err = ground(ctx, p, g)
@@ -190,6 +199,19 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	if err != nil {
 		return a, nil, fmt.Errorf("claim map: %w", err)
 	}
+	for _, claim := range a.Claims {
+		input.ClaimTypes = append(input.ClaimTypes, claim.Type)
+	}
+	for _, c := range v.Checks {
+		if c.Status != "active" || c.Kind != "review_principle" || c.Slot == "rebuttal_defense" {
+			continue
+		}
+		if c.Trigger.Matches(input) {
+			a.Stats[c.ID] = harness.Stats{Triggers: 1}
+		} else {
+			a.Stats[c.ID] = harness.Stats{Skipped: 1}
+		}
+	}
 	literature, err := s.literature(ctx, members.member("Literature", client), &a)
 	if err != nil {
 		return a, nil, fmt.Errorf("literature: %w", err)
@@ -214,7 +236,10 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 			panel.vision = member.Vision()
 			panel.python = role.name == "Proof" || role.name == "Code-Forensics"
 			tr := Trace{Specialist: role.name, Start: time.Now()}
-			system := v.Instructions(input) + "\n" + role.name + ": " + role.task
+			system := v.Instructions(input, roleKey(role.name)) + "\n" + role.name + ": " + role.task
+			if role.name == "Methodology" {
+				system += VenueCriteria(p.Venue, p.Rules)
+			}
 			partial[i], tr.Messages, errs[i] = panel.specialist(ctx, member, system, brief)
 			tr.Model, tr.Effort, tr.Usage = member.Model(), member.Effort, partial[i].Online
 			tr.End = time.Now()
@@ -377,4 +402,12 @@ func (s session) specialist(ctx context.Context, client *llm.Client, system, evi
 		}
 	}
 	return a, msgs, nil
+}
+
+func VenueCriteria(venue string, rules []string) string {
+	raw, _ := json.Marshal(struct {
+		Venue string   `json:"venue"`
+		Rules []string `json:"venue_rules"`
+	}{venue, rules})
+	return "\nAssess design under the supplied venue criteria: " + string(raw)
 }

@@ -16,7 +16,7 @@ func NewPanel(spec, vision string) (Panel, error) {
 	}
 	for _, assignment := range strings.Split(spec, ",") {
 		key, value, _ := strings.Cut(assignment, "=")
-		role := map[string]string{"proof": "Proof", "methodology": "Methodology", "code": "Code-Forensics", "literature": "Literature"}[key]
+		role := roleNames[key]
 		name, effort, hasEffort := strings.Cut(value, "@")
 		if role == "" || name == "" || p[role] != nil || hasEffort && effort == "" {
 			return nil, fmt.Errorf("invalid panel member %q", assignment)
@@ -38,4 +38,15 @@ func (p Panel) member(role string, base *llm.Client) *llm.Client {
 		return c
 	}
 	return base
+}
+
+var roleNames = map[string]string{"proof": "Proof", "methodology": "Methodology", "code": "Code-Forensics", "literature": "Literature"}
+
+func roleKey(role string) string {
+	for k, v := range roleNames {
+		if v == role {
+			return k
+		}
+	}
+	panic("unknown specialist")
 }

@@ -217,7 +217,7 @@ func (s session) verify(ctx context.Context, client *llm.Client, a *Artifact, tr
 			tr := Trace{Specialist: "Verifier", Start: time.Now()}
 			task := challenge
 			if track(f.Category) == L2 {
-				task = critic
+				task = critic + VenueCriteria(s.p.Venue, s.p.Rules)
 				tr.Specialist = "Anti-Nitpick Critic"
 			}
 			var local Artifact
