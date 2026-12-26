@@ -1,0 +1,43 @@
+{
+  "id": "paperconan",
+  "kind": "deterministic_code",
+  "status": "active",
+  "trigger": {
+    "suffix": ".csv"
+  },
+  "entrypoint": [
+    "python3",
+    "run.py"
+  ],
+  "timeout_sec": 5,
+  "tests": {
+    "positive": {
+      "paper_lines": [
+        "Values are in observations.csv."
+      ],
+      "attachments": [
+        {
+          "name": "observations.csv",
+          "text": "a,b\n1,6\n7,12\n4,9\n2,7\n3,8\n5,10"
+        }
+      ]
+    },
+    "hard_negative": {
+      "paper_lines": [
+        "Values are in observations.csv."
+      ],
+      "attachments": [
+        {
+          "name": "observations.csv",
+          "text": "time,signal\n1,3.4813\n2,4.2653\n3,1.0191\n4,2.6234\n5,7.7876\n6,5.8421\n7,6.1023\n8,9.6100"
+        }
+      ]
+    },
+    "clean_negative": {
+      "paper_lines": [
+        "The figure depicts a circle."
+      ]
+    }
+  },
+  "required_attachment_lines": 7
+}

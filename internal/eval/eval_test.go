@@ -1,0 +1,41 @@
+package eval
+
+import (
+	"path/filepath"
+	"testing"
+
+	"github.com/Mila/Holmes/internal/harness"
+	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/Holmes/internal/loop"
+	"github.com/Mila/Holmes/internal/review"
+	"github.com/Mila/Holmes/internal/store"
+)
+
+func TestRangesAndCostSplit(t *testing.T) {
+	root := t.TempDir()
+	s := loop.State{Completed: []string{"demo"}, Online: llm.Usage{Prompt: 10, Completion: 6, USD: 2}, Offline: llm.Usage{Prompt: 4, USD: 1}}
+	a := review.Artifact{ID: "demo", Findings: []harness.Finding{
+		{Category: "math", Status: "verified", Lines: []int{2}},
+		{Category: "citation", Status: "verified", Lines: []int{5, 6}},
+		{Category: "citation", Status: "verified", Lines: []int{6}},
+	}}
+	truth := map[string][]label{"demo": {{Category: "math", Line: 2}, {Category: "citation", Start: 3, End: 5}}}
+	labels := filepath.Join(root, "truth.json")
+	for path, v := range map[string]any{labels: truth, filepath.Join(root, "state.json"): s, loop.ReviewPath(root, 0, a.ID): a} {
+		if err := store.JSON(path, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Score(root, labels); err != nil {
+		t.Fatal(err)
+	}
+	var scores map[string]any
+	if err := store.Read(filepath.Join(root, "eval", "scores.json"), &scores); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]float64{"precision": 1, "recall": 1, "tokens_per_finding": 10, "online_tokens_per_finding": 8, "cost_per_finding_usd": 1.5, "online_cost_per_finding_usd": 1} {
+		if scores[k] != want {
+			t.Errorf("%s got %v want %v", k, scores[k], want)
+		}
+	}
+}

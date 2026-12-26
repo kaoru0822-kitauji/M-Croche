@@ -1,0 +1,61 @@
+package evolve
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/Mila/Holmes/internal/harness"
+	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/Holmes/internal/review"
+)
+
+// Maintenance limits each block to one edit. Narrow only to a prerequisite
+// declared by the plugin, never to a threshold inferred from a paper.
+func Maintenance(v harness.Version, ledger map[string]harness.Stats, rejected map[string]bool) *harness.Check {
+	for _, c := range v.Checks {
+		if c.Status != "active" {
+			continue
+		}
+		s := ledger[c.ID]
+		switch {
+		case s.FalseAlarms > 0 && s.FalseAlarms >= s.Hits:
+			c.Status = "retired"
+		case c.Kind == "deterministic_code" && s.Errors >= 2 && s.Errors == s.Triggers:
+			c.Status = "demoted"
+		case c.Kind == "deterministic_code" && s.Triggers >= 2 && s.Hits == 0 && c.Trigger.Suffix != "" && c.RequiredLines > c.Trigger.MinLines:
+			c.Trigger.MinLines = c.RequiredLines
+		default:
+			continue
+		}
+		if !rejected[v.Next(c).Digest()] {
+			return &c
+		}
+	}
+	return nil
+}
+
+type Feedback struct {
+	Events []review.Friction        `json:"friction"`
+	Ledger map[string]harness.Stats `json:"check_ledger"`
+}
+
+// Expert fixtures provide the examples independently of the model writing
+// the instruction. They never enter the rule generation prompt.
+func Rule(ctx context.Context, c *llm.Client, feedback Feedback, tests harness.Pack, repair string) (harness.Check, llm.Usage, error) {
+	var cost llm.Usage
+	data, err := json.Marshal(feedback)
+	if err != nil {
+		return harness.Check{}, cost, err
+	}
+	msg, err := c.Chat(ctx, []llm.Message{{Role: "system", Content: `Turn the expert's technical correction into a concise, transferable evidence-checking instruction. Do not name papers or make editorial decisions. Scope trigger.pattern tightly to the context where the correction applies. Avoid generic terms or stems such as result, correct or verif that also match unrelated claims. Return JSON {"id":"lowercase-hyphenated-name","pattern":"case-insensitive Go regular expression specific to the correction","instruction":"one actionable verification rule"}.`}, {Role: "user", Content: string(data) + repair}}, nil, &cost)
+	if err != nil {
+		return harness.Check{}, cost, err
+	}
+	var rule struct{ ID, Pattern, Instruction string }
+	if err := llm.Decode(msg.Content, &rule); err != nil || strings.TrimSpace(rule.Instruction) == "" {
+		return harness.Check{}, cost, errors.New("invalid audit rule")
+	}
+	return harness.Check{CheckManifest: harness.CheckManifest{ID: rule.ID, Kind: "llm_rule", Status: "active", Instruction: rule.Instruction, Trigger: harness.Trigger{Pattern: rule.Pattern}, Timeout: 10, Tests: tests}}, cost, nil
+}

@@ -1,0 +1,66 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Mila/Holmes/internal/harness"
+	"github.com/Mila/Holmes/internal/loop"
+	"github.com/Mila/Holmes/internal/review"
+	"github.com/Mila/Holmes/internal/store"
+)
+
+func TestRenderSampleAndCompare(t *testing.T) {
+	root := t.TempDir()
+	state := loop.State{Completed: []string{"one", "two", "three"}}
+	if err := store.JSON(filepath.Join(root, "state.json"), state); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range state.Completed {
+		a := review.Artifact{ID: id, Title: "Study", Anchors: map[int]review.Anchor{3: {Text: "The mean was five.", Section: "Results"}}, Findings: []harness.Finding{
+			{ID: "F1", Severity: "minor", Category: "numeric", Lines: []int{3}, Status: "unresolved"},
+			{ID: "F2", Severity: "major", Category: "math", Lines: []int{3}, EvidenceType: "code_rerun", Status: "verified"},
+		}}
+		if err := store.JSON(loop.ReviewPath(root, i, id), a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	if err := run([]string{"render", "--review", loop.ReviewPath(root, 0, "one"), "--out", filepath.Join(root, "report.md")}); err != nil {
+		t.Fatal(err)
+	}
+	report := read("report.md")
+	if !strings.Contains(report, "> The mean was five.") || !strings.Contains(report, "Results L3") || !strings.Contains(report, "code_rerun") || strings.Index(report, "F2") > strings.Index(report, "F1") {
+		t.Fatal(report)
+	}
+	path := filepath.Join(root, "queue.json")
+	args := []string{"sample", "--run", root, "--random", "1", "--disputed", "1", "--out", path}
+	if err := run(args); err != nil {
+		t.Fatal(err)
+	}
+	first := read("queue.json")
+	var q queue
+	if err := store.Read(path, &q); err != nil || len(q.Random) != 1 || len(q.Disputed) != 1 || slices.Contains(q.Random, q.Disputed[0]) || strings.Contains(first, "mean") {
+		t.Fatal(err, q)
+	}
+	notes := filepath.Join(root, "expert.json")
+	if err := store.JSON(notes, map[string][]annotation{q.Random[0]: {{Category: "math", Line: 3, Comment: "counterexample"}, {Category: "citation", Line: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(append(args, "--expert", notes)); err != nil {
+		t.Fatal(err)
+	}
+	comparison := read("editor_report.md")
+	if first != read("queue.json") || !strings.Contains(comparison, "Shared with F2") || !strings.Contains(comparison, "Expert only") || !strings.Contains(comparison, "Holmes only") {
+		t.Fatal(comparison)
+	}
+}

@@ -1,0 +1,190 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/Mila/Holmes/internal/eval"
+	"github.com/Mila/Holmes/internal/gate"
+	"github.com/Mila/Holmes/internal/graph"
+	"github.com/Mila/Holmes/internal/harness"
+	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/Holmes/internal/loop"
+	"github.com/Mila/Holmes/internal/paper"
+	"github.com/Mila/Holmes/internal/store"
+)
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: holmes review|stream|gate|eval|audit|render|sample [flags]")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	switch args[0] {
+	case "review", "stream":
+		var input string
+		stream := args[0] == "stream"
+		out := f.String("out", "", "run directory")
+		reviewer := f.String("reviewer-model", "minimax-m4", "reviewer endpoint name")
+		vision := f.String("vision", "auto", "figure inspection: auto (endpoint setting, defaults on), on or off")
+		var evolver string
+		var frozen, ungated, graphOnly, harnessOnly bool
+		fromVersion := f.String("from-version", "", "published harness directory to import as v0")
+		block := 1
+		if stream {
+			f.StringVar(&input, "papers", "", "chronological collection directory")
+			f.BoolVar(&graphOnly, "graph-only", false, "update only verified graph edges")
+			f.BoolVar(&harnessOnly, "harness-only", false, "update only harness checks and rules")
+			f.BoolVar(&ungated, "no-gate", false, "skip adoption tests (sandbox and input validation remain enforced)")
+			f.BoolVar(&frozen, "no-evolve", false, "keep the seed harness frozen")
+			f.StringVar(&evolver, "evolver-model", "minimax-m4", "evolver endpoint name")
+			f.IntVar(&block, "block-size", 1, "papers per update")
+		} else {
+			f.StringVar(&input, "paper", "", "paper directory")
+		}
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if input == "" || *out == "" {
+			return errors.New("input and --out required")
+		}
+		if frozen && (ungated || graphOnly || harnessOnly) || graphOnly && harnessOnly {
+			return errors.New("incompatible stream controls")
+		}
+		client, err := llm.NewReviewer(*reviewer, *vision)
+		if err != nil {
+			return err
+		}
+		c := loop.Config{GraphOnly: graphOnly, HarnessOnly: harnessOnly, FromVersion: *fromVersion, Ungated: ungated, Root: *out, Block: block, Reviewer: client}
+		if !stream {
+			p, err := paper.Load(input)
+			if err != nil {
+				return err
+			}
+			return loop.Run(ctx, c, []paper.Bundle{p})
+		}
+		if !frozen && !graphOnly {
+			c.Evolver, err = llm.New(evolver)
+			if err != nil {
+				return err
+			}
+		}
+		papers, err := loop.ReadPapers(input)
+		if err != nil {
+			return err
+		}
+		return loop.Run(ctx, c, papers)
+	case "render":
+		path := f.String("review", "", "frozen review.json")
+		out := f.String("out", "", "Markdown path")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		return render(*path, *out)
+	case "sample":
+		root := f.String("run", "", "stream directory")
+		out := f.String("out", "", "queue path")
+		k := f.Int("random", 1, "number sampled uniformly")
+		m := f.Int("disputed", 1, "additional disputed reviews")
+		expert := f.String("expert", "", "annotations by paper ID, each an array of category, line, comment objects")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		return sample(*root, *out, *expert, *k, *m)
+	case "audit":
+		root := f.String("run", "", "run directory")
+		expert := f.String("expert", "", "expert audit JSON")
+		reviewer := f.String("reviewer-model", "minimax-m4", "paired reviewer model")
+		vision := f.String("vision", "auto", "figure inspection: auto (endpoint setting, defaults on), on or off")
+		evolver := f.String("evolver-model", "minimax-m4", "evolver model")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *root == "" || *expert == "" {
+			return errors.New("--run and --expert required")
+		}
+		rc, err := llm.NewReviewer(*reviewer, *vision)
+		if err != nil {
+			return err
+		}
+		ec, err := llm.New(*evolver)
+		if err != nil {
+			return err
+		}
+		return loop.Audit(ctx, loop.Config{Root: *root, Reviewer: rc, Evolver: ec}, *expert)
+	case "eval":
+		compare := f.String("compare", "", "comma-separated runs")
+		root := f.String("run", "", "run directory")
+		labels := f.String("labels", "", "isolated labels JSON")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *compare != "" {
+			if *labels == "" || *root != "" {
+				return errors.New("--compare requires --labels and excludes --run")
+			}
+			return eval.Compare(os.Stdout, strings.Split(*compare, ","), *labels)
+		}
+		if *root == "" || *labels == "" {
+			return errors.New("--run and --labels required")
+		}
+		return eval.Score(*root, *labels)
+	case "gate":
+		root := f.String("run", "", "run directory")
+		file := f.String("proposal", "", "proposal JSON")
+		out := f.String("out", "", "standalone gate result directory")
+		reviewer := f.String("reviewer-model", "minimax-m4", "paired reviewer model")
+		date := f.String("as-of", "", "submission date for graph verification")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *root == "" || *file == "" || *out == "" {
+			return errors.New("--run, --proposal and --out required")
+		}
+		var s loop.State
+		if err := store.Read(filepath.Join(*root, "state.json"), &s); err != nil {
+			return err
+		}
+		v, err := harness.Load(*root, s.Active)
+		if err != nil {
+			return err
+		}
+		var p gate.Proposal
+		if err := store.Read(*file, &p); err != nil {
+			return err
+		}
+		g, err := graph.Open(filepath.Join(*root, "graph"))
+		if err != nil {
+			return err
+		}
+		var model *llm.Client
+		if p.Prompt != "" || p.Check != nil && p.Check.Kind == "llm_rule" {
+			model, err = llm.New(*reviewer)
+			if err != nil {
+				return err
+			}
+		}
+		result, err := gate.Evaluate(ctx, v, p, g, *date, model, s.Round, false)
+		if err != nil {
+			return err
+		}
+		return store.JSON(filepath.Join(*out, "gate.json"), result)
+	default:
+		return errors.New("unknown command")
+	}
+}

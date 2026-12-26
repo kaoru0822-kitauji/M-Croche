@@ -1,0 +1,87 @@
+package paper
+
+import (
+	"regexp"
+	"strings"
+)
+
+var (
+	entry    = regexp.MustCompile(`^(?:\[\w+\]|\d+\.\s|\\bibitem|@\w+\{)`)
+	surname  = regexp.MustCompile(`^\p{Lu}[\pL'’\-]+,\s+\p{Lu}`)
+	year     = regexp.MustCompile(`\b(?:19|20)\d\d[a-z]?\b`)
+	doi      = regexp.MustCompile(`(?i)10\.\d{4,9}/[^\s}]+`)
+	arxiv    = regexp.MustCompile(`(?i)arxiv[:/]\s*(\d{4}\.\d{4,5})`)
+	bibField = regexp.MustCompile(`(?i)\b(title|year|author)\s*=\s*(?:\{([^}]*)\}|"([^"]*)"|(\d+))`)
+	bibStart = regexp.MustCompile(`^(?:\[\w+\]|\d+\.|\\bibitem(?:\[[^]]*\])?\{[^}]+\})\s*`)
+	sentence = regexp.MustCompile(`\.\s+(\p{Lu}[\pL\d\-]*[\s,:]|[“"])`)
+)
+
+func parseRef(line int, text string) Reference {
+	r := Reference{Line: line, Text: text, DOI: strings.TrimRight(doi.FindString(text), ".,;")}
+	if y := year.FindString(arxiv.ReplaceAllString(text, "")); len(y) >= 4 {
+		r.Year = y[:4]
+	}
+	if m := arxiv.FindStringSubmatch(text); m != nil {
+		r.Arxiv = m[1]
+	}
+	if strings.HasPrefix(text, "@") {
+		for _, m := range bibField.FindAllStringSubmatch(text, -1) {
+			value := m[2] + m[3] + m[4]
+			switch strings.ToLower(m[1]) {
+			case "title":
+				r.Title = value
+			case "author":
+				r.Authors = value
+			case "year":
+				r.Year = value
+			}
+		}
+		return r
+	}
+	body := bibStart.ReplaceAllString(text, "")
+	if blocks := strings.Split(body, `\newblock`); len(blocks) > 1 {
+		r.Authors = strings.TrimSpace(blocks[0])
+		r.Title = strings.TrimSuffix(strings.TrimSpace(blocks[1]), ".")
+		return r
+	}
+	if i := sentence.FindStringIndex(body); i != nil {
+		r.Authors = strings.TrimSpace(body[:i[0]])
+		rest := strings.TrimSpace(body[i[0]+1:])
+		r.Title, _, _ = strings.Cut(rest, ". ")
+		if i := strings.LastIndex(r.Title, ", "); i >= 0 && year.MatchString(r.Title[i+2:]) {
+			r.Title = r.Title[:i]
+		}
+		r.Title = strings.Trim(r.Title, " “”.\"")
+	} else {
+		r.Title = body
+	}
+	return r
+}
+
+func (p *Bundle) references(sec Section) {
+	var start int
+	var text string
+	flush := func() {
+		if text != "" {
+			p.References = append(p.References, parseRef(start, text))
+			text = ""
+		}
+	}
+	for i := sec.Start; i < sec.End; i++ {
+		l := p.Lines[i]
+		if l == "" || strings.HasPrefix(l, `\end{thebibliography}`) {
+			flush()
+			continue
+		}
+		if entry.MatchString(l) || surname.MatchString(l) && year.MatchString(text) {
+			flush()
+		}
+		if text == "" {
+			start = i + 1
+		} else {
+			text += " "
+		}
+		text += l
+	}
+	flush()
+}

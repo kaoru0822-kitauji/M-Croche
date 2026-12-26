@@ -1,0 +1,43 @@
+"""Screen complete numeric columns for exact reuse and concentrated decimal tails."""
+import csv
+import io
+import itertools
+import json
+import sys
+from collections import Counter
+from decimal import Decimal, InvalidOperation
+
+doc = json.load(sys.stdin)
+findings = []
+for file in doc["attachments"] or []:
+    if not file["name"].lower().endswith(".csv"):
+        continue
+    rows = list(csv.reader(io.StringIO(file["text"])))
+    if len(rows) < 7:
+        continue
+    columns, evidence = [], []
+    for name, *values in zip(*rows):
+        try:
+            nums = [Decimal(x) for x in values]
+        except InvalidOperation:
+            continue
+        if not all(x.is_finite() for x in nums) or len(set(nums)) < 3:
+            continue
+        columns.append((name, nums))
+        tails = [x[-2:] for x in values if "." in x and len(x.split(".")[-1]) >= 4 and x[-2:].isdigit()]
+        for tail, count in Counter(tails).most_common(1):
+            if tail != "00" and count >= max(6, 0.65 * len(values)):
+                evidence.append(f"{name}: {count}/{len(values)} values end in {tail}")
+    for (a,x), (b,y) in itertools.combinations(columns, 2):
+        pairs = list(zip(x,y))
+        if x == y:
+            evidence.append(f"{a} and {b} are identical")
+        elif len({j-i for i,j in pairs}) == 1:
+            evidence.append(f"{b} equals {a} plus {y[0]-x[0]}")
+        elif all(i*y[0] == j*x[0] for i,j in pairs) and x[0] != 0:
+            evidence.append(f"{b} equals {a} times {y[0]/x[0]}")
+    if evidence:
+        n = next((i for i,s in enumerate(doc["paper_lines"]) if file["name"] in s), 0)
+        findings.append(dict(category="numeric", severity="major", line_refs=[n+1],
+            claim=doc["paper_lines"][n], evidence=file["name"] + ": " + "; ".join(evidence), status="verified"))
+json.dump(dict(triggered=True, findings=findings, error=""), sys.stdout)

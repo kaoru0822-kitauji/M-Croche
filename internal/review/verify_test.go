@@ -1,0 +1,128 @@
+package review
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Mila/Holmes/internal/harness"
+	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/Holmes/internal/paper"
+)
+
+func TestSkepticalVerification(t *testing.T) {
+	p := paper.Bundle{Lines: []string{"The treatment improved accuracy.", "Appendix", "Ablation results are reported here."}, Sections: []paper.Section{{Title: "Appendix", Start: 2, End: 3}}}
+	s := session{p: p}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(req.Messages) == 2 {
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"search_text","arguments":"{\"q\":\"ablation\"}"}}]}}]}`)
+			return
+		}
+		if !strings.Contains(req.Messages[3].Content, "3: Ablation") {
+			t.Error("missing appendix")
+		}
+		outcome := "disproved"
+		if strings.Contains(req.Messages[1].Content, "uncertain effect") {
+			outcome = "unresolved"
+		}
+		answer := fmt.Sprintf(`{"outcome":%q,"reason":"Appendix L3"}`, outcome)
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	}))
+	defer srv.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOLMES_API_BASE", srv.URL)
+	t.Setenv("HOLMES_API_KEY", "test")
+	client, err := llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := harness.Finding{Claim: "improved  accuracy", Status: "verified", Category: "math", Lines: []int{1}, Evidence: "no ablation"}
+	a := Artifact{Findings: []harness.Finding{f}}
+	f.Evidence = "uncertain effect"
+	a.Findings = append(a.Findings, f)
+	f.Claim = "fabricated"
+	a.Findings = append(a.Findings, f)
+	f.Lines = []int{4}
+	a.Findings = append(a.Findings, f)
+	f.CheckID = "builtin"
+	f.Lines = []int{1}
+	a.Findings = append(a.Findings, f)
+	var traces []Trace
+	if err := s.verify(t.Context(), client, &a, &traces, s.brief()); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Findings) != 2 || a.Findings[0].Status != "unresolved" || a.Findings[1].CheckID != "builtin" || len(traces) != 2 || a.Online.Calls != 4 || len(a.Verification) != 4 || a.Verification[0].Outcome != "disproved" {
+		t.Fatal(a, traces)
+	}
+}
+
+func TestPythonAndNavigation(t *testing.T) {
+	s := session{files: map[string]string{"code/calc.py": "result=4", "table.tsv": "x\n3"}, p: paper.Bundle{Lines: []string{"Title", strings.Repeat("A", 9000), "End note"}, Sections: []paper.Section{{Title: "Appendix", Start: 3, End: 3}}}}
+	var call llm.Call
+	call.Function.Name = "read_section"
+	call.Function.Arguments = `{"title":"Appendix"}`
+	text, _, err := s.tool(t.Context(), call)
+	if err != nil || text != "3: End note\n" || strings.Contains(s.brief(), strings.Repeat("A", 4000)) {
+		t.Fatal(err, text)
+	}
+	call.Function.Name = "run_python"
+	call.Function.Arguments = `{"code":"import sys;sys.path.insert(0,'code');import calc;print(calc.result+int(open('table.tsv').readlines()[1]))"}`
+	if _, _, err := s.tool(t.Context(), call); err == nil {
+		t.Fatal("literature executed Python")
+	}
+	s.python = true
+	text, _, err = s.tool(t.Context(), call)
+	if err != nil || text != "7\n" {
+		t.Fatal(text, err)
+	}
+}
+
+func TestExecutedDiscovery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(req.Messages) == 2 {
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"calc","type":"function","function":{"name":"run_python","arguments":"{\"code\":\"print(3+4)\"}"}}]}}]}`)
+			return
+		}
+		if req.Messages[3].Content != "7\n" {
+			t.Error("missing computation")
+		}
+		answer := `{"findings":[{"category":"math","line_refs":[1],"claim":"3+4=6","severity":"major","evidence":"sum is seven","evidence_type":"code_rerun","status":"verified"}]}`
+		if strings.Contains(req.Messages[0].Content, "skeptical verifier") {
+			answer = `{"outcome":"verified","reason":"The recomputation contradicts line 1."}`
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	}))
+	defer srv.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOLMES_API_BASE", srv.URL)
+	t.Setenv("HOLMES_API_KEY", "test")
+	client, err := llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := session{p: paper.Bundle{Lines: []string{"3+4=6"}}, python: true}
+	a, _, err := s.specialist(t.Context(), client, "Proof", s.brief())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var traces []Trace
+	if err := s.verify(t.Context(), client, &a, &traces, s.brief()); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Findings) != 1 || a.Findings[0].EvidenceType != "code_rerun" || a.Findings[0].Status != "verified" || len(a.Friction) != 1 || a.Friction[0].Kind != "expensive_discovery" {
+		t.Fatal(a)
+	}
+}

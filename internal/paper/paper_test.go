@@ -1,0 +1,115 @@
+package paper
+
+import (
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestPaperBoundaries(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "code"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("paper.json", `{"id":"abc","submission_date":"2025-01-01"}`)
+	write("manuscript.md", "Summary")
+	write("code/labels.py", "")
+	write("code/private.csv", "")
+	if err := os.Symlink("../manuscript.md", filepath.Join(root, "code/link")); err != nil {
+		t.Fatal(err)
+	}
+	write("class_labels.csv", "class\na")
+	p, err := Load(root)
+	if err != nil || p.CodeDir == "" || len(p.Attachments) != 1 || p.Attachments[0].Name != "class_labels.csv" {
+		t.Fatalf("%+v %v", p, err)
+	}
+	for _, name := range []string{"labels.json", "ground_truth.json"} {
+		write(name, "{}")
+		if _, err := Load(root); err == nil {
+			t.Fatalf("accepted %s", name)
+		}
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestStructuredSources(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("paper.json", `{"id":"abc","submission_date":"2024-04-02"}`)
+	write("manuscript.pdf", "not a pdf")
+	write("chart.png", "placeholder")
+	write("manuscript.html", `<h2>Results</h2><p>A &amp; B</p><figure><img src="chart.png"><figcaption>Figure 1. Plot.</figcaption></figure><h2>References</h2><p>[1] Smith, J. Example of a test. Journal, 2020. arXiv:2001.01234</p><h2>Appendix</h2><p>More</p>`)
+	p, err := Load(root)
+	if err != nil || p.Parser != "html" || len(p.Sections) != 3 || p.Sections[0].End != p.Sections[1].Start-1 || len(p.Figures) != 1 || p.Figures[0].Path != filepath.Join(root, "chart.png") || len(p.References) != 1 || p.References[0].Title != "Example of a test" || p.References[0].Arxiv != "2001.01234" {
+		t.Fatal(p, err)
+	}
+	write("manuscript.tex", `\section{Methods}
+$k=1$
+\includegraphics{chart}
+\caption{Results}`)
+	write("refs.bib", `@article{key,
+ author={Foo and Bar}, title="Test case", year=2023, doi={10.4321/x}}`)
+	p, err = Load(root)
+	if err != nil || p.Parser != "tex" || len(p.Figures) != 1 || p.Figures[0].Line != 4 || len(p.References) != 1 || p.References[0].DOI != "10.4321/x" || p.References[0].Year != "2023" || p.References[0].Title != "Test case" {
+		t.Fatal(p, err)
+	}
+	write("refs.bbl", `\begin{thebibliography}{9}
+\bibitem{key} Foo, A.
+\newblock A sample study.
+\newblock Journal, 2022.
+\end{thebibliography}`)
+	p, err = Load(root)
+	if err != nil || len(p.References) != 1 || p.References[0].Title != "A sample study" || p.References[0].Year != "2022" {
+		t.Fatal(p.References, err)
+	}
+}
+
+func TestFullPDF(t *testing.T) {
+	for _, cmd := range []string{"pdftotext", "pdftoppm"} {
+		if _, err := exec.LookPath(cmd); err != nil {
+			t.Skip("requires Poppler")
+		}
+	}
+	t.Setenv("HOLMES_PDF_PARSER", "pdftotext")
+	p, err := Load("../../testdata/real_smoke/c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Lines) < 500 || len(p.Sections) < 5 || len(p.Tables) < 2 || len(p.Figures) < 4 || len(p.References) < 10 || p.Sections[len(p.Sections)-1].End != len(p.Lines) {
+		t.Fatal("incomplete extraction")
+	}
+	file, err := os.Open(p.Figures[0].Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := png.DecodeConfig(file); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNestedConverterImages(t *testing.T) {
+	unchanged := `[paper](https://example.org/full) [next](section.md)
+![a](http://example.org/x.png) ![b](https://example.org/y.jpg)
+![c](data:image/png;base64,xyz) ![d](/absolute.png) ![e](//host/img)
+![f](#figure) ![g](HTTPS://example.org/plot.png)`
+	in := `![plot](figures/plot.png "title") ![alt](<images/a b.png>)` + unchanged
+	want := `![plot](out/auto/figures/plot.png "title") ![alt](<out/auto/images/a b.png>)` + unchanged
+	if got := rebaseImages(in, "out/auto"); got != want {
+		t.Fatalf("got %q", got)
+	}
+}

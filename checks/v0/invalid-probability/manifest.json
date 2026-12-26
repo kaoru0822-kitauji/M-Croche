@@ -1,0 +1,13 @@
+{
+  "id": "invalid-probability",
+  "kind": "deterministic_code",
+  "status": "active",
+  "trigger": {"pattern": "(?i)\\bp\\s*="},
+  "entrypoint": ["python3", "run.py"],
+  "timeout_sec": 3,
+  "tests": {
+    "positive": {"paper_lines": ["We report p = 1.25."]},
+    "hard_negative": {"paper_lines": ["We report p = 1.00."]},
+    "clean_negative": {"paper_lines": ["The sample was shuffled."]}
+  }
+}

@@ -1,0 +1,5 @@
+patient_id,split,scan
+R17,train,a
+R26,train,b
+R17,test,c
+R45,test,d

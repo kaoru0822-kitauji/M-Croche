@@ -1,0 +1,61 @@
+{
+  "d01": [
+    {
+      "category": "code_align",
+      "start_line": 1,
+      "end_line": 1,
+      "family": "implementation"
+    }
+  ],
+  "d02": [
+    {
+      "category": "code_align",
+      "start_line": 1,
+      "end_line": 2,
+      "family": "implementation"
+    }
+  ],
+  "d03": [],
+  "d04": [
+    {
+      "category": "citation",
+      "start_line": 1,
+      "end_line": 2,
+      "family": "reference"
+    }
+  ],
+  "d05": [
+    {
+      "category": "numeric",
+      "start_line": 1,
+      "end_line": 1,
+      "family": "table"
+    }
+  ],
+  "d06": [],
+  "d07": [
+    {
+      "category": "numeric",
+      "start_line": 1,
+      "end_line": 1,
+      "family": "table"
+    }
+  ],
+  "d08": [
+    {
+      "category": "numeric",
+      "start_line": 1,
+      "end_line": 2,
+      "family": "internal_consistency"
+    }
+  ],
+  "d09": [
+    {
+      "category": "math",
+      "start_line": 1,
+      "end_line": 2,
+      "family": "internal_consistency"
+    }
+  ],
+  "d10": []
+}

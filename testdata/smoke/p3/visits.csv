@@ -1,0 +1,5 @@
+record,subject_id,partition
+alpha,S52,train
+beta,S34,test
+gamma,S52,test
+delta,S79,train
