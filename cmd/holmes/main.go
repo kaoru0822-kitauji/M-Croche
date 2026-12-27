@@ -36,11 +36,30 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	var effort string
+	parseModelFlags := func() error {
+		f.StringVar(&effort, "reasoning-effort", os.Getenv("HOLMES_REASONING_EFFORT"), "reasoning depth: low, medium or high")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if effort != "" && !llm.ValidEffort(effort) {
+			return errors.New("--reasoning-effort must be low, medium or high")
+		}
+		return nil
+	}
+	clientFor := func(name, vision string) (*llm.Client, error) {
+		c, err := llm.NewReviewer(name, vision)
+		if err != nil {
+			return nil, err
+		}
+		c.Effort = effort
+		return c, nil
+	}
 	switch args[0] {
 	case "review", "stream":
 		var input string
 		stream := args[0] == "stream"
-		spec := f.String("panel-models", "", "comma-separated role=model[@effort] assignments for proof,methodology,code,literature")
+		spec := f.String("panel-models", "", "comma-separated role=model[@effort] assignments for proof,methodology,code,literature,verifier")
 		offline := f.Bool("offline", false, "use only local literature and cached prior papers")
 		out := f.String("out", "", "run directory")
 		reviewer := f.String("reviewer-model", "minimax-m4", "reviewer endpoint name")
@@ -60,7 +79,7 @@ func run(args []string) error {
 		} else {
 			f.StringVar(&input, "paper", "", "paper directory")
 		}
-		if err := f.Parse(args[1:]); err != nil {
+		if err := parseModelFlags(); err != nil {
 			return err
 		}
 		if input == "" || *out == "" {
@@ -69,11 +88,11 @@ func run(args []string) error {
 		if frozen && (ungated || graphOnly || harnessOnly) || graphOnly && harnessOnly {
 			return errors.New("incompatible stream controls")
 		}
-		client, err := llm.NewReviewer(*reviewer, *vision)
+		client, err := clientFor(*reviewer, *vision)
 		if err != nil {
 			return err
 		}
-		members, err := review.NewPanel(*spec, *vision)
+		members, err := review.NewPanel(*spec, *vision, effort)
 		if err != nil {
 			return err
 		}
@@ -86,7 +105,7 @@ func run(args []string) error {
 			return loop.Run(ctx, c, []paper.Bundle{p})
 		}
 		if !frozen && !graphOnly {
-			c.Evolver, err = llm.New(evolver)
+			c.Evolver, err = clientFor(evolver, "auto")
 			if err != nil {
 				return err
 			}
@@ -119,13 +138,13 @@ func run(args []string) error {
 		path := f.String("review", "", "frozen review JSON")
 		dir := f.String("paper", "", "current paper directory")
 		reply := f.String("rebuttal", "", "response text file")
-		if err := f.Parse(args[1:]); err != nil {
+		if err := parseModelFlags(); err != nil {
 			return err
 		}
 		if *out == "" {
 			return errors.New("--out required")
 		}
-		c, err := llm.New(*name)
+		c, err := clientFor(*name, "auto")
 		if err != nil {
 			return err
 		}
@@ -194,17 +213,17 @@ func run(args []string) error {
 		reviewer := f.String("reviewer-model", "minimax-m4", "paired reviewer model")
 		vision := f.String("vision", "auto", "figure inspection: auto (endpoint setting, defaults on), on or off")
 		evolver := f.String("evolver-model", "minimax-m4", "evolver model")
-		if err := f.Parse(args[1:]); err != nil {
+		if err := parseModelFlags(); err != nil {
 			return err
 		}
 		if *root == "" || *expert == "" {
 			return errors.New("--run and --expert required")
 		}
-		rc, err := llm.NewReviewer(*reviewer, *vision)
+		rc, err := clientFor(*reviewer, *vision)
 		if err != nil {
 			return err
 		}
-		ec, err := llm.New(*evolver)
+		ec, err := clientFor(*evolver, "auto")
 		if err != nil {
 			return err
 		}
@@ -236,7 +255,7 @@ func run(args []string) error {
 		out := f.String("out", "", "standalone gate result directory")
 		reviewer := f.String("reviewer-model", "minimax-m4", "paired reviewer model")
 		date := f.String("as-of", "", "submission date for graph verification")
-		if err := f.Parse(args[1:]); err != nil {
+		if err := parseModelFlags(); err != nil {
 			return err
 		}
 		if *root == "" || *file == "" || *out == "" {
@@ -260,7 +279,7 @@ func run(args []string) error {
 		}
 		var model *llm.Client
 		if p.Prompt != "" || p.Check != nil && p.Check.Kind != "deterministic_code" {
-			model, err = llm.New(*reviewer)
+			model, err = clientFor(*reviewer, "auto")
 			if err != nil {
 				return err
 			}

@@ -119,6 +119,38 @@ func anchored(f harness.Finding, lines []string) bool {
 	return false
 }
 
+// Impact orders findings before assigning durable IDs and groups them for display.
+type Impact int
+
+const (
+	Breaker Impact = iota
+	Concern
+	Unresolved
+	Clarity
+	Minor
+)
+
+func (a *Artifact) Impact(f harness.Finding) Impact {
+	switch {
+	case f.Status == "clarity":
+		return Clarity
+	case f.Status == "unresolved":
+		return Unresolved
+	case f.Status == "verified" && f.Severity == "major" && (f.Track != L2 || f.Core > 0 && f.Core <= len(a.Claims)):
+		return Breaker
+	case f.Track == L2:
+		return Concern
+	default:
+		return Minor
+	}
+}
+
+func (a *Artifact) orderFindings() {
+	slices.SortStableFunc(a.Findings, func(x, y harness.Finding) int {
+		return int(a.Impact(x) - a.Impact(y))
+	})
+}
+
 func (a *Artifact) indexAnchors(p paper.Bundle) {
 	a.Anchors = map[int]Anchor{}
 	for i, f := range slices.Concat(a.Findings, a.Clarity) {

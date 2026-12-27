@@ -13,6 +13,7 @@ import (
 )
 
 func TestChat(t *testing.T) {
+	t.Setenv("HOLMES_REASONING_EFFORT", "low")
 	for _, status := range []int{401, 403, 404, 429, 503, 400, 0} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			var calls atomic.Int32
@@ -93,6 +94,20 @@ func TestReviewerVisionPrecedence(t *testing.T) {
 		c, err := NewReviewer(tc.name, tc.mode)
 		if err != nil || c.Vision() != tc.want {
 			t.Fatal(tc, err)
+		}
+	}
+}
+
+func TestDecodeSingleObject(t *testing.T) {
+	for _, s := range []string{"```\n{\"n\":3}\n```", "```json\n{\"n\":3}\n```", "Result: {\"n\":3,\"text\":\"}\"} done."} {
+		var v struct{ N int }
+		if err := Decode(s, &v); err != nil || v.N != 3 {
+			t.Fatal(s, err)
+		}
+	}
+	for _, s := range []string{"broken", "result: {bad}", "{\"a\":{}", "{} {}", "[{}]", "{\"a\":1,}"} {
+		if err := Decode(s, &struct{}{}); err == nil {
+			t.Errorf("accepted %q", s)
 		}
 	}
 }

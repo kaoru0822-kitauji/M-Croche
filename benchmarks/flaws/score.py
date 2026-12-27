@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -145,30 +149,56 @@ def llm_judge_hit(
         data=body,
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                payload = json.load(resp)
+            break
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead) as exc:
+            cause = getattr(exc, "reason", exc)
+            if isinstance(exc, urllib.error.HTTPError):
+                transient = exc.code in (408, 429) or 500 <= exc.code < 600
+            else:
+                transient = isinstance(cause, (TimeoutError, ConnectionError, http.client.IncompleteRead))
+            if not transient or attempt == 2:
+                raise
+            print(f"{cache_path.name}: transient judge failure, retry {attempt + 1}/2", file=sys.stderr)
+            time.sleep(2**attempt)
     text = payload["choices"][0]["message"]["content"]
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     cache_path.write_text(text, encoding="utf-8")
     return parse_judge_hits(text, top_k)
 
 
-def extract_claims(review: dict, include_unresolved: bool) -> list[str]:
+def extract_claims(review: dict, include_unresolved: bool, with_anchors: bool = False) -> list[str]:
     allowed = {"verified", "unresolved"} if include_unresolved else {"verified"}
-    findings = [f for f in review.get("findings", []) if f.get("status") in allowed]
-    findings.sort(
-        key=lambda f: (
-            0 if f.get("status") == "verified" else 1,
-            0 if f.get("severity") == "major" else 1,
-        )
-    )
-    claims: list[str] = []
-    seen: set[str] = set()
-    for f in findings:
-        claim = (f.get("claim") or "").strip()
-        if claim and claim.lower() not in seen:
-            seen.add(claim.lower())
-            claims.append(claim)
+    findings = [f for f in review["findings"] if f["status"] in allowed]
+    anchors = review.get("anchors") or {}
+    claim_count = len(review.get("claim_map") or [])
+
+    # Mirror review.Artifact.Impact for frozen reviews predating impact-ordered IDs.
+    def impact(f: dict) -> int:
+        if f["status"] == "unresolved":
+            return 2
+        critique = f.get("track") == "l2_critique"
+        if f.get("severity") == "major" and (not critique or 0 < f.get("claim_id", 0) <= claim_count):
+            return 0
+        return 1 if critique else 3
+
+    claims = []
+    seen = set()
+    for f in sorted(findings, key=impact):
+        claim = f["claim"].strip()
+        if not claim or claim.casefold() in seen:
+            continue
+        seen.add(claim.casefold())
+        parts = [claim]
+        if with_anchors:
+            for line in f.get("line_refs", []):
+                text = anchors.get(str(line), {}).get("text", "").strip()
+                if text and text not in claim and text not in parts:
+                    parts.append(text)
+        claims.append("\n".join(parts))
     return claims
 
 
@@ -177,6 +207,7 @@ def score_run(
     manifest: dict,
     threshold: float,
     judge_endpoint: tuple[str, str, str] | None,
+    workers: int = 8,
 ) -> dict:
     state_path = run_dir / "state.json"
     if not state_path.exists():
@@ -186,64 +217,70 @@ def score_run(
     entries = {e["id"]: e for e in manifest["papers"]}
 
     per_paper = []
-    infra_errors = 0
-    for idx, pid in enumerate(completed):
-        if pid not in entries:
-            continue
-        review_path = run_dir / "reviews" / f"{idx + 1:03d}-{pid}" / "review.json"
-        if not review_path.exists():
-            continue
-        review = json.loads(review_path.read_text(encoding="utf-8"))
-        for st in (review.get("checks") or {}).values():
-            infra_errors += int(st.get("errors", 0))
-        truth = entries[pid]["true_error_list"]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        infra_errors = 0
+        for idx, pid in enumerate(completed):
+            if pid not in entries:
+                continue
+            review_path = run_dir / "reviews" / f"{idx + 1:03d}-{pid}" / "review.json"
+            if not review_path.exists():
+                continue
+            review = json.loads(review_path.read_text(encoding="utf-8"))
+            for st in (review.get("checks") or {}).values():
+                infra_errors += int(st.get("errors", 0))
+            truth = entries[pid]["true_error_list"]
 
-        row = {
-            "index": idx + 1,
-            "id": pid,
-            "source": entries[pid]["insertion_model"],
-            "version": review.get("version", "v0"),
-        }
-        for mode, inc_unres in (("verified", False), ("all", True)):
-            claims = extract_claims(review, inc_unres)
-            row[f"{mode}_count"] = len(claims)
-            for k in (3, 10):
-                lev_ok, lev_score = levenshtein_hit(truth, claims, threshold, k)
-                ok = lev_ok
-                if not ok and judge_endpoint is not None and claims:
-                    cache = run_dir / "eval" / "flaws_judge" / f"{pid}_{mode}_k{k}.txt"
-                    ok = llm_judge_hit(cache, judge_endpoint, truth, claims, k)
-                row[f"{mode}_hit_at_{k}"] = ok
-                row[f"{mode}_lev_at_{k}"] = round(lev_score, 4)
-        per_paper.append(row)
+            row = {
+                "index": idx + 1,
+                "id": pid,
+                "source": entries[pid]["insertion_model"],
+                "version": review.get("version", "v0"),
+            }
+            for mode, inc_unres in (("verified", False), ("all", True)):
+                plain = extract_claims(review, inc_unres)
+                anchored = extract_claims(review, inc_unres, with_anchors=True)
+                row[f"{mode}_count"] = len(plain)
+                for prefix, claims in (("", plain), ("anchored_", anchored)):
+                    for k in (3, 10):
+                        key = f"{prefix}{mode}_hit_at_{k}"
+                        lev = f"{prefix}{mode}_lev_at_{k}"
+                        if prefix and claims[:k] == plain[:k]:
+                            # Identical predictions share both the score and the judge request.
+                            row[lev] = row[f"{mode}_lev_at_{k}"]
+                            row[key] = row[f"{mode}_hit_at_{k}"]
+                            continue
+                        ok, similarity = levenshtein_hit(truth, claims, threshold, k)
+                        row[lev] = round(similarity, 4)
+                        row[key] = ok
+                        if not ok and judge_endpoint is not None and claims:
+                            cache = run_dir / "eval" / "flaws_judge" / f"{pid}_{prefix}{mode}_k{k}.txt"
+                            row[key] = pool.submit(llm_judge_hit, cache, judge_endpoint, truth, claims, k)
+            per_paper.append(row)
 
-    def summarize(rows: list[dict], key: str) -> float:
-        return sum(1 for r in rows if r[key]) / len(rows) if rows else 0.0
+        for row in per_paper:
+            for key, value in row.items():
+                if isinstance(value, Future):
+                    row[key] = value.result()
+
+    def metrics(rows: list[dict]) -> dict:
+        scores = {}
+        for prefix in ("", "anchored_"):
+            for mode in ("verified", "all"):
+                for k in (3, 10):
+                    hits = sum(row[f"{prefix}{mode}_hit_at_{k}"] for row in rows)
+                    scores[f"{prefix}{mode}_at_{k}"] = round(hits / len(rows), 4) if rows else 0.0
+        return scores
 
     n = len(per_paper)
     by_source = {}
     for src in sorted({r["source"] for r in per_paper}):
         sub = [r for r in per_paper if r["source"] == src]
-        by_source[src] = {
-            "n": len(sub),
-            "verified_at_3": round(summarize(sub, "verified_hit_at_3"), 4),
-            "verified_at_10": round(summarize(sub, "verified_hit_at_10"), 4),
-            "all_at_3": round(summarize(sub, "all_hit_at_3"), 4),
-            "all_at_10": round(summarize(sub, "all_hit_at_10"), 4),
-        }
+        by_source[src] = {"n": len(sub), **metrics(sub)}
 
     blocks = []
     for start in range(0, n, 20):
         sub = per_paper[start : start + 20]
-        blocks.append(
-            {
-                "range": f"{start + 1}-{start + len(sub)}",
-                "n": len(sub),
-                "verified_at_3": round(summarize(sub, "verified_hit_at_3"), 4),
-                "all_at_3": round(summarize(sub, "all_hit_at_3"), 4),
-                "all_at_10": round(summarize(sub, "all_hit_at_10"), 4),
-            }
-        )
+        blocks.append({"range": f"{start + 1}-{start + len(sub)}", "n": len(sub), **metrics(sub)})
 
     online = state.get("total_online_cost") or {}
     offline = state.get("total_offline_cost") or {}
@@ -252,10 +289,7 @@ def score_run(
         "completed": n,
         "active_version": state.get("active_version", "v0"),
         "versions": state.get("versions", ["v0"]),
-        "verified_at_3": round(summarize(per_paper, "verified_hit_at_3"), 4),
-        "verified_at_10": round(summarize(per_paper, "verified_hit_at_10"), 4),
-        "all_at_3": round(summarize(per_paper, "all_hit_at_3"), 4),
-        "all_at_10": round(summarize(per_paper, "all_hit_at_10"), 4),
+        **metrics(per_paper),
         "avg_verified_findings": round(sum(r["verified_count"] for r in per_paper) / n, 2) if n else 0.0,
         "avg_all_findings": round(sum(r["all_count"] for r in per_paper) / n, 2) if n else 0.0,
         "online_tokens": int(online.get("prompt_tokens", 0)) + int(online.get("completion_tokens", 0)),
@@ -279,26 +313,30 @@ def main() -> int:
     ap.add_argument("--runs", required=True, help="Comma-separated run directories")
     ap.add_argument("--threshold", type=float, default=0.5, help="Levenshtein similarity threshold")
     ap.add_argument("--judge-model", default="", help="Optional frozen endpoint name for FLAWS LLM judge")
+    ap.add_argument("--workers", type=int, default=8, help="Concurrent judge requests")
     args = ap.parse_args()
+    if args.workers < 1:
+        ap.error("--workers must be positive")
 
     manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
     judge = load_endpoint(args.judge_model) if args.judge_model else None
 
-    header = (
-        f"{'Run':<18} {'Done':>4} {'Ver':>4} {'V@3':>7} {'V@10':>7} "
-        f"{'All@3':>7} {'All@10':>7} {'AvgV':>5} {'AvgA':>5} {'On$':>8} {'Off$':>7} {'Inf':>3}"
-    )
+    def rates(r, prefix):
+        return " ".join(f"{r[f'{prefix}{mode}_at_{k}']*100:6.1f}%" for mode in ("verified", "all") for k in (3, 10))
+
+    labels = "    V@3    V@10   All@3  All@10"
+    print(f"{'':28} {'claim':^31} | {'claim+anchors':^31}")
+    header = f"{'Run':<18} Done  Ver {labels} | {labels}  AvgV  AvgA      On$    Off$ Inf"
     print(header)
     print("-" * len(header))
     for raw in args.runs.split(","):
-        r = score_run(Path(raw.strip()), manifest, args.threshold, judge)
+        r = score_run(Path(raw.strip()).expanduser(), manifest, args.threshold, judge, args.workers)
         if "error" in r:
             print(f"{r['run']:<18} ERROR: {r['error']}")
             continue
         print(
             f"{r['run']:<18} {r['completed']:>4} {r['active_version']:>4} "
-            f"{r['verified_at_3']*100:>6.1f}% {r['verified_at_10']*100:>6.1f}% "
-            f"{r['all_at_3']*100:>6.1f}% {r['all_at_10']*100:>6.1f}% "
+            f"{rates(r, '')} | {rates(r, 'anchored_')} "
             f"{r['avg_verified_findings']:>5.2f} {r['avg_all_findings']:>5.2f} "
             f"{r['online_usd']:>8.3f} {r['offline_usd']:>7.3f} {r['infra_errors']:>3}"
         )

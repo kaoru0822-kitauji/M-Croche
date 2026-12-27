@@ -145,3 +145,13 @@ func TestBlindPreservesAnchors(t *testing.T) {
 		t.Fatal("original mutated")
 	}
 }
+
+func TestUppercaseTableRows(t *testing.T) {
+	p := Bundle{Parser: "pdftotext"}
+	if err := p.index("RESULTS\nWe measured throughput.\nA BCD XYZ\nABCD XY\n\n0.42\nQRS-TEST\nBase\n# Samples\nLee,\nJ. Title of work\n\nERROR ANALYSIS\nThe variance is large.", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Sections) != 2 || p.Sections[0].End != 12 || p.Sections[1].Title != "ERROR ANALYSIS" {
+		t.Fatal(p.Sections)
+	}
+}

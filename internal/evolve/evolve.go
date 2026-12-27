@@ -22,6 +22,12 @@ var (
 	word          = regexp.MustCompile(`^[a-z]{2,}$`)
 )
 
+func stripLiterals(text string) string {
+	text = privateFields.ReplaceAllString(text, " ")
+	text = quoted.ReplaceAllString(text, " ")
+	return strings.TrimSpace(literals.ReplaceAllString(text, " "))
+}
+
 // Sanitize strips literal spans and identifiers before buffering any feedback.
 // Also exclude actual attachment fields, including seemingly innocuous words.
 func Sanitize(events []review.Friction, papers ...paper.Bundle) []review.Friction {
@@ -65,9 +71,7 @@ func Sanitize(events []review.Friction, papers ...paper.Bundle) []review.Frictio
 			}
 			f.Category = "verification"
 		}
-		text := privateFields.ReplaceAllString(f.Summary, " ")
-		text = quoted.ReplaceAllString(text, " ")
-		text = literals.ReplaceAllString(text, " ")
+		text := stripLiterals(f.Summary)
 		var words []string
 		for _, token := range strings.Fields(text) {
 			token = strings.Trim(token, ".,;:()[]!?")
@@ -83,12 +87,12 @@ func Sanitize(events []review.Friction, papers ...paper.Bundle) []review.Frictio
 	return out
 }
 
-const Prompt = `Think briefly. Choose ONE reusable verification method from the sanitized friction. Prioritize verified discoveries and check the ledger for duplicates. Return only JSON.
+const Prompt = `Choose ONE reusable verification method from the sanitized friction. Prioritize verified discoveries and compare against active_checks and check_ledger for duplicates. Respect slot_capacity. Return only JSON.
 - For a conceptual issue about design, assumptions, comparison, or claim scope choose review_principle. Route by the underlying scientific claim type. For a narrow textual check use llm_rule. Use a concise instruction specifying what evidence to compare, how to disprove the concern, and when to abstain. Express the evidence and applicability criteria affirmatively. Use patterns only for routing textual checks.
 - Choose deterministic_code only when a general algorithm can decide the issue from concrete data, such as tabular, numeric, code-structure or citation checks.
 - If the diagnostics do not support a reusable check, return {"kind":"none"} alone.
 For llm_rule and deterministic_code return {"id":"short-lowercase-name","kind":"llm_rule or deterministic_code","slot":"semantic slot","status":"active","trigger":{"pattern":"case-insensitive Go regexp for applicable lines"},"timeout_sec":5,"tests":{"positive":INPUT,"hard_negative":INPUT,"clean_negative":INPUT}}.
-For llm_rule add "instruction" and omit entrypoint. For deterministic_code add "entrypoint":["python3","run.py"]. Consolidate same-kind checks in an occupied slot using a replaces array of prior IDs while preserving their contracts.
+For llm_rule add "instruction" and omit entrypoint. For deterministic_code add "entrypoint":["python3","run.py"]. When a slot is full, consolidate compatible same-slot principles or deterministic checks using a replaces array of active IDs of the same kind, preserving their contracts.
 For a review_principle return {"id":"short-lowercase-name","kind":"review_principle","slot":"semantic slot","target_roles":["role"],"status":"active","trigger":{"claim_types":["type"]},"instruction":"transferable evidence test with a materiality and abstention criterion","timeout_sec":5,"tests":{"positive":INPUT,"hard_negative":INPUT,"clean_negative":INPUT}}. Choose slot proof_assumption, methodology_design, code_align or prior_work_baseline and relevant roles from proof, methodology, code, literature. Annotate each INPUT with claim_types from theoretical_bound, efficiency_claim, ablation_claim, empirical_sota, prior_work_novelty, data_protocol, other. Positive and hard negative share the triggering claim type.
 Each INPUT is {"paper_lines":["line one","line two"],"attachments":[],"code_dir":"","venue":""}. Attachments use name and text. Invent three short independent examples without identifying details or expected answers. Positive demonstrates the flaw. Hard negative uses the same trigger and domain but satisfies the requirement. Clean negative is unrelated and correct. Scope the trigger to relevant concepts or use suffix for a file type. Use Go regexp syntax for textual patterns. Use JSON newline escapes.`
 

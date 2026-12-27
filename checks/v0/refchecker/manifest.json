@@ -18,7 +18,8 @@
     },
     "hard_negative": {
       "paper_lines": [
-        "A study. doi:10.5555/abc123"
+        "A study. doi:10.5555/",
+        "abc123"
       ]
     },
     "clean_negative": {
