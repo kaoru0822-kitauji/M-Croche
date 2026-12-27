@@ -18,6 +18,7 @@ import (
 	"github.com/Mila/Holmes/internal/llm"
 	"github.com/Mila/Holmes/internal/loop"
 	"github.com/Mila/Holmes/internal/paper"
+	"github.com/Mila/Holmes/internal/review"
 	"github.com/Mila/Holmes/internal/store"
 )
 
@@ -30,7 +31,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: holmes review|stream|gate|eval|audit|render|sample [flags]")
+		return errors.New("usage: holmes review|stream|gate|eval|audit|render|sample|rank|rebuttal|export-checks [flags]")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -39,6 +40,8 @@ func run(args []string) error {
 	case "review", "stream":
 		var input string
 		stream := args[0] == "stream"
+		spec := f.String("panel-models", "", "comma-separated role=model[@effort] assignments for proof,methodology,code,literature")
+		offline := f.Bool("offline", false, "use only local literature and cached prior papers")
 		out := f.String("out", "", "run directory")
 		reviewer := f.String("reviewer-model", "minimax-m4", "reviewer endpoint name")
 		vision := f.String("vision", "auto", "figure inspection: auto (endpoint setting, defaults on), on or off")
@@ -70,7 +73,11 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		c := loop.Config{GraphOnly: graphOnly, HarnessOnly: harnessOnly, FromVersion: *fromVersion, Ungated: ungated, Root: *out, Block: block, Reviewer: client}
+		members, err := review.NewPanel(*spec, *vision)
+		if err != nil {
+			return err
+		}
+		c := loop.Config{Panel: members, Offline: *offline, GraphOnly: graphOnly, HarnessOnly: harnessOnly, FromVersion: *fromVersion, Ungated: ungated, Root: *out, Block: block, Reviewer: client}
 		if !stream {
 			p, err := paper.Load(input)
 			if err != nil {
@@ -89,6 +96,81 @@ func run(args []string) error {
 			return err
 		}
 		return loop.Run(ctx, c, papers)
+	case "export-checks":
+		from := f.String("from", "", "source version directory")
+		out := f.String("out", "", "destination run directory")
+		selected := f.String("ids", "", "comma-separated active IDs (default all active)")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *from == "" || *out == "" {
+			return errors.New("--from and --out required")
+		}
+		var ids []string
+		if *selected != "" {
+			ids = strings.Split(*selected, ",")
+		}
+		return harness.Export(*from, *out, ids)
+	case "rank", "rebuttal":
+		version := f.String("from-version", "", "rebuttal harness version directory")
+		name := f.String("reviewer-model", "minimax-m4", "judge model")
+		out := f.String("out", "", "output directory (rebuttal) or JSON file (rank)")
+		paths := f.String("reviews", "", "comma-separated frozen review directories")
+		path := f.String("review", "", "frozen review JSON")
+		dir := f.String("paper", "", "current paper directory")
+		reply := f.String("rebuttal", "", "response text file")
+		if err := f.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *out == "" {
+			return errors.New("--out required")
+		}
+		c, err := llm.New(*name)
+		if err != nil {
+			return err
+		}
+		if args[0] == "rank" {
+			var reviews []review.Artifact
+			for _, d := range strings.Split(*paths, ",") {
+				var a review.Artifact
+				if err := store.Read(filepath.Join(d, "review.json"), &a); err != nil {
+					return err
+				}
+				reviews = append(reviews, a)
+			}
+			ranks, err := review.Rank(ctx, c, reviews)
+			if err != nil {
+				return err
+			}
+			return store.JSON(*out, ranks)
+		}
+		if *dir == "" || *path == "" || *reply == "" {
+			return errors.New("--paper, --review and --rebuttal required")
+		}
+		var a review.Artifact
+		if err := store.Read(*path, &a); err != nil {
+			return err
+		}
+		p, err := paper.Load(*dir)
+		if err != nil {
+			return err
+		}
+		text, err := os.ReadFile(*reply)
+		if err != nil {
+			return err
+		}
+		var v harness.Version
+		if *version != "" {
+			v, err = harness.LoadDir(*version)
+			if err != nil {
+				return err
+			}
+		}
+		result, err := review.Rebuttal(ctx, c, a, p, string(text), v)
+		if err != nil {
+			return err
+		}
+		return store.JSON(filepath.Join(*out, "rebuttal.json"), result)
 	case "render":
 		path := f.String("review", "", "frozen review.json")
 		out := f.String("out", "", "Markdown path")
@@ -128,11 +210,15 @@ func run(args []string) error {
 		}
 		return loop.Audit(ctx, loop.Config{Root: *root, Reviewer: rc, Evolver: ec}, *expert)
 	case "eval":
+		venues := f.String("venue-invariance", "", "two comma-separated run directories")
 		compare := f.String("compare", "", "comma-separated runs")
 		root := f.String("run", "", "run directory")
 		labels := f.String("labels", "", "isolated labels JSON")
 		if err := f.Parse(args[1:]); err != nil {
 			return err
+		}
+		if *venues != "" {
+			return eval.VenueInvariance(os.Stdout, strings.Split(*venues, ","), *labels)
 		}
 		if *compare != "" {
 			if *labels == "" || *root != "" {
@@ -173,7 +259,7 @@ func run(args []string) error {
 			return err
 		}
 		var model *llm.Client
-		if p.Prompt != "" || p.Check != nil && p.Check.Kind == "llm_rule" {
+		if p.Prompt != "" || p.Check != nil && p.Check.Kind != "deterministic_code" {
 			model, err = llm.New(*reviewer)
 			if err != nil {
 				return err

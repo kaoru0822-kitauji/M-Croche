@@ -20,8 +20,12 @@ func TestRenderSampleAndCompare(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, id := range state.Completed {
-		a := review.Artifact{ID: id, Title: "Study", Anchors: map[int]review.Anchor{3: {Text: "The mean was five.", Section: "Results"}}, Findings: []harness.Finding{
+		a := review.Artifact{Dossier: "Sources", Claims: review.ClaimMap{{Statement: "test"}}, Clarity: []harness.Finding{{ID: "Q1", Status: "clarity"}}, ID: id, Title: "Study", Anchors: map[int]review.Anchor{3: {Text: "The mean was five.", Section: "Results"}}, Findings: []harness.Finding{
 			{ID: "F1", Severity: "minor", Category: "numeric", Lines: []int{3}, Status: "unresolved"},
+			{ID: "F3", Track: review.L2, Severity: "major", Core: 1, Status: "verified"},
+			{ID: "F4", Track: review.L2, Severity: "major", Status: "verified"},
+			{ID: "F5", Track: review.L2, Severity: "major", Status: "unresolved"},
+			{ID: "F6", Track: review.L1, Severity: "minor", Status: "verified"},
 			{ID: "F2", Severity: "major", Category: "math", Lines: []int{3}, EvidenceType: "code_rerun", Status: "verified"},
 		}}
 		if err := store.JSON(loop.ReviewPath(root, i, id), a); err != nil {
@@ -39,8 +43,21 @@ func TestRenderSampleAndCompare(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := read("report.md")
+	for _, heading := range []string{"Core-Claim Breakers", "Methodological, Assumption & Field-Positioning Concerns", "Clarity & Presentation Questions", "Minor Technical Issues"} {
+		if !strings.Contains(report, "## "+heading) {
+			t.Fatal(report)
+		}
+	}
 	if !strings.Contains(report, "> The mean was five.") || !strings.Contains(report, "Results L3") || !strings.Contains(report, "code_rerun") || strings.Index(report, "F2") > strings.Index(report, "F1") {
 		t.Fatal(report)
+	}
+	groups := strings.Split(report, "\n## ")
+	for i, items := range [][]string{{"### F2", "### F3"}, {"### Domain & Baseline Dossier", "### F1 · numeric · unresolved", "### F4", "### F5"}, {"### Q1"}, {"### F6"}} {
+		for _, item := range items {
+			if !strings.Contains(groups[i+1], item) {
+				t.Fatal(report)
+			}
+		}
 	}
 	path := filepath.Join(root, "queue.json")
 	args := []string{"sample", "--run", root, "--random", "1", "--disputed", "1", "--out", path}

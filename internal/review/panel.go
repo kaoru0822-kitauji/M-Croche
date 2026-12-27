@@ -1,0 +1,52 @@
+package review
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/Mila/Holmes/internal/llm"
+)
+
+type Panel map[string]*llm.Client
+
+func NewPanel(spec, vision string) (Panel, error) {
+	p := Panel{}
+	if spec == "" {
+		return p, nil
+	}
+	for _, assignment := range strings.Split(spec, ",") {
+		key, value, _ := strings.Cut(assignment, "=")
+		role := roleNames[key]
+		name, effort, hasEffort := strings.Cut(value, "@")
+		if role == "" || name == "" || p[role] != nil || hasEffort && effort == "" {
+			return nil, fmt.Errorf("invalid panel member %q", assignment)
+		}
+		c, err := llm.NewReviewer(name, vision)
+		if err != nil {
+			return nil, err
+		}
+		if hasEffort {
+			c.Effort = effort
+		}
+		p[role] = c
+	}
+	return p, nil
+}
+
+func (p Panel) member(role string, base *llm.Client) *llm.Client {
+	if c := p[role]; c != nil {
+		return c
+	}
+	return base
+}
+
+var roleNames = map[string]string{"proof": "Proof", "methodology": "Methodology", "code": "Code-Forensics", "literature": "Literature"}
+
+func roleKey(role string) string {
+	for k, v := range roleNames {
+		if v == role {
+			return k
+		}
+	}
+	panic("unknown specialist")
+}

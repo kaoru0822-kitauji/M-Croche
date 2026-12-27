@@ -80,7 +80,26 @@ func RunPython(ctx context.Context, files map[string]string, code string, second
 		staged[name] = text
 	}
 	staged["verify.py"] = code
-	return Run(ctx, []string{"python3", "verify.py"}, staged, nil, time.Duration(seconds)*time.Second)
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		return nil, err
+	}
+	return Run(ctx, []string{python, "verify.py"}, staged, nil, time.Duration(seconds)*time.Second)
+}
+
+func RunLean(ctx context.Context, code string) ([]byte, error) {
+	lean, err := exec.LookPath("lean")
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(code) == "" || len(code) > 16384 {
+		return nil, errors.New("invalid Lean source")
+	}
+	out, err := Run(ctx, []string{lean, "-DwarningAsError=true", "verify.lean"}, map[string]string{"verify.lean": code}, nil, 10*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte("Lean completed. Verify the statement against the manuscript.\n"), out...), nil
 }
 
 func Run(ctx context.Context, entry []string, files map[string]string, input []byte, timeout time.Duration) ([]byte, error) {

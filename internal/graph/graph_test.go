@@ -31,7 +31,7 @@ func TestQueryEnforcesBothDates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := Edge{ID: "link", From: "a", To: "b", Quote: "prior", SourceDate: "2025-01-03"}
+	e := Edge{ID: "link", From: "a", To: "b", Quote: "prior", Relation: "extends", SourceDate: "2025-01-02"}
 	if g.Verify("2025-01-02", e) {
 		t.Fatal("future source verified")
 	}
@@ -55,7 +55,7 @@ func TestQueryEnforcesBothDates(t *testing.T) {
 	for _, tc := range []struct {
 		date         string
 		nodes, edges int
-	}{{"invalid", 0, 0}, {"2025-01-02", 2, 0}, {"2025-01-03", 2, 1}, {"2025-01-04", 3, 2}} {
+	}{{"invalid", 0, 0}, {"2025-01-02", 1, 0}, {"2025-01-03", 2, 0}, {"2025-01-04", 2, 1}, {"2025-01-05", 3, 2}} {
 		r := g.Query(tc.date, "prior")
 		if len(r.Nodes) != tc.nodes || len(r.Edges) != tc.edges {
 			t.Fatalf("%s: %+v", tc.date, r)
@@ -77,16 +77,23 @@ func TestSearchTemporalCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, err := g.provider(t.Context(), "crossref", srv.URL, "2021-02-01", "topic")
-	if err != nil || len(rows) != 2 {
+	if err != nil || len(rows) != 1 {
 		t.Fatal(rows, err)
 	}
 	srv.Close()
-	rows, err = g.provider(t.Context(), "crossref", srv.URL, "2020-01-01", "topic")
+	g.Offline = true
+	rows, err = g.provider(t.Context(), "crossref", srv.URL, "2020-01-02", "topic")
 	if err != nil || len(rows) != 1 || rows[0].ID != "old" {
 		t.Fatal(rows, err)
 	}
+	for _, q := range []string{"topic", "missing"} {
+		if rows, err := g.provider(t.Context(), "crossref", srv.URL, "2020-01-01", q); err != nil || len(rows) != 0 {
+			t.Fatal(rows, err)
+		}
+	}
+	g.Offline = false
 	rows, err = g.provider(t.Context(), "crossref", srv.URL, "2020-01-01", "offline")
-	if err != nil || len(rows) != 0 {
+	if err == nil || len(rows) != 0 {
 		t.Fatal(rows, err)
 	}
 }
@@ -107,11 +114,56 @@ func TestOpenAlexCutoff(t *testing.T) {
 	for _, tc := range []struct {
 		date  string
 		count int
-	}{{"2024-12-31", 3}, {"2024-02-29", 2}, {"2024-02-28", 1}} {
+	}{{"2025-01-01", 3}, {"2024-03-01", 2}, {"2024-02-29", 1}, {"2024-02-28", 1}} {
 		rows, err := g.provider(t.Context(), "openalex", srv.URL, tc.date, "topic")
 		if err != nil || len(rows) != tc.count || rows[0].Retracted != (tc.count == 3) {
 			t.Fatal(rows, err)
 		}
 		srv.Close()
+	}
+}
+
+func TestGroundedMemoryAndReadBudget(t *testing.T) {
+	dir := t.TempDir()
+	g, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := Node{ID: "source", Text: "A yielded 15 units.", PubDate: "2025-01-02"}
+	f := Fact{Summary: "A", Quote: n.Text, Date: n.PubDate}
+	n.Mechanisms = []Fact{f}
+	n.Baselines = []BaselineAnchor{{Fact: f, Model: "A", Benchmark: "trial", Metric: "units", Score: "17", Protocol: "test"}}
+	if err := g.Remember(n); err == nil {
+		t.Fatal("accepted unsupported score")
+	}
+	n.Baselines[0].Score = "15"
+	n.Mechanisms[0].Date = "2025-01-01"
+	if err := g.Remember(n); err == nil {
+		t.Fatal("backdated fact")
+	}
+	n.Mechanisms[0].Date = n.PubDate
+	if err := g.Remember(n); err != nil {
+		t.Fatal(err)
+	}
+	g, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Offline = true
+	for _, date := range []string{"2025-01-01", n.PubDate} {
+		if _, err := g.FetchPrior(date, []string{n.ID}); err == nil {
+			t.Fatal("leaked full text")
+		}
+		if rows, err := g.Search(t.Context(), date, n.ID); err != nil || len(rows) != 0 {
+			t.Fatal(rows, err)
+		}
+	}
+	const cutoff = "2025-01-03"
+	if _, err := g.FetchPrior(cutoff, []string{n.ID, n.ID, n.ID, n.ID}); err == nil {
+		t.Fatal("uncapped")
+	}
+	rows, err := g.FetchPrior(cutoff, []string{n.ID})
+	if err != nil || rows[0].Text != n.Text || g.Query(cutoff, "A").Nodes[0].Text != "" {
+		t.Fatal(rows, err)
 	}
 }

@@ -1,0 +1,57 @@
+package evolve
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/Mila/Holmes/internal/graph"
+	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/Holmes/internal/paper"
+	"github.com/Mila/Holmes/internal/review"
+)
+
+func TestPostReviewMemory(t *testing.T) {
+	dir := t.TempDir()
+	g, err := graph.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Remember(graph.Node{ID: "previous", Text: "uses paired measurements\nA 14", PubDate: "2024-01-01"}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, `{"mechanisms":[{"line":1,"summary":"paired"}],"assumptions":[{"line":1,"summary":"pairs"}],"baselines":[{"line":2,"model":"A","metric":"units","benchmark":"bench","score":"14","protocol":"matched"},{"line":2,"model":"B","metric":"units","benchmark":"bench","score":"23","protocol":"matched"}]}`)
+	}))
+	defer srv.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOLMES_API_BASE", srv.URL)
+	t.Setenv("HOLMES_API_KEY", "test")
+	c, err := llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := paper.Bundle{ID: "new", Date: "2024-02-01", Lines: []string{"paired observations", "A 14"}}
+	a := review.Artifact{PriorIDs: []string{"previous"}, Comparisons: []review.Comparison{{Source: "previous", Relation: "extends", Quote: "uses paired measurements"}}}
+	var u llm.Usage
+	if err := Remember(t.Context(), c, g, p, a, &u); err != nil {
+		t.Fatal(err)
+	}
+	g, err = graph.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Calls != 2 || len(g.Query(p.Date, "").Edges) != 0 {
+		t.Fatal("incorrect extraction or leaked edge")
+	}
+	hits := g.Query("2024-02-02", "")
+	if len(hits.Edges) != 1 || len(hits.Nodes) != 2 {
+		t.Fatal(hits)
+	}
+	for _, n := range hits.Nodes {
+		if len(n.Mechanisms) != 1 || len(n.Assumptions) != 1 || len(n.Baselines) != 1 || n.Baselines[0].Quote != "A 14" {
+			t.Fatal(n)
+		}
+	}
+}

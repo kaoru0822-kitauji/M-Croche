@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"maps"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -21,22 +22,29 @@ import (
 )
 
 type session struct {
-	p                        paper.Bundle
-	graph                    *graph.Graph
-	results                  map[string]harness.Output
-	files                    map[string]string
-	python, vision, verifier bool
+	redact                                 func(string) string
+	priors                                 map[string][]string
+	p                                      paper.Bundle
+	graph                                  *graph.Graph
+	results                                map[string]harness.Output
+	files                                  map[string]string
+	python, vision, verifier, leanVerified bool
 }
 
 func (s session) allowed(name string) bool {
 	switch name {
+	case "run_lean":
+		_, err := exec.LookPath("lean")
+		return s.python && s.verifier && err == nil
 	case "run_python":
 		return s.python
 	case "inspect_figure":
 		return s.vision && len(s.p.Figures)+len(s.p.Tables) > 0
 	case "read_section", "read_lines", "search_text":
 		return true
-	case "search_literature", "query_graph", "run_check":
+	case "fetch_prior_work":
+		return len(s.priors) > 0
+	case "query_graph", "run_check":
 		return !s.verifier
 	}
 	return false
@@ -66,9 +74,10 @@ func (s session) tools() json.RawMessage {
 	add("read_lines", "Read numbered lines inclusive. Omit file for manuscript or use inventory path.", "file start end")
 	add("search_text", "Find literal text. Omit file for manuscript. Optional start line.", "q file start", "q")
 	add("inspect_figure", "Inspect the PNG for a figure or table by inventory ID.", "id", "id")
-	add("run_python", "Python 3 stdlib, read-only files as listed, no network. Print reproducible checks. Timeout 1-10 seconds.", "code timeout_sec", "code")
+	add("run_lean", "Check Lean source in isolation. Compare the statement and assumptions with the original in claim_fidelity.", "code", "code")
+	add("run_python", "Python 3 stdlib and host SymPy when installed, read-only files as listed, no network. Print reproducible checks. Timeout 1-10 seconds.", "code timeout_sec", "code")
 	add("query_graph", "Search available prior work.", "q", "q")
-	add("search_literature", "Search dated publication metadata. Absence is inconclusive.", "q", "q")
+	add("fetch_prior_work", "Read prior text by dossier source id. Optional start, end and literal q.", "id start end q", "id")
 	add("run_check", "Read the result of a listed automated check.", "id", "id")
 	b, _ := json.Marshal(tools)
 	return b
@@ -120,12 +129,14 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 	}
 	var v any
 	switch name {
-	case "search_literature":
-		hits, err := s.graph.Search(ctx, s.p.Date, arg.Q)
-		if err != nil {
-			return "", nil, err
+	case "fetch_prior_work":
+		lines, ok := s.priors[arg.ID]
+		if !ok {
+			return "", nil, errors.New("prior outside selected sources")
 		}
-		v = hits
+		s.p.Lines = lines
+		text, err := s.lines("", arg.Q, arg.Start, arg.End)
+		return text, nil, err
 	case "query_graph":
 		v = s.graph.Query(s.p.Date, arg.Q)
 	case "run_check":
@@ -145,6 +156,9 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 	case "read_lines", "search_text":
 		text, err := s.lines(arg.File, arg.Q, arg.Start, arg.End)
 		return text, nil, err
+	case "run_lean":
+		b, err := sandbox.RunLean(ctx, arg.Code)
+		return clip(string(b), 8000), nil, err
 	case "run_python":
 		b, err := sandbox.RunPython(ctx, s.files, arg.Code, arg.Timeout)
 		return clip(string(b), 8000), nil, err
@@ -175,7 +189,7 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 func (s session) brief() string {
 	var b strings.Builder
 	p := s.p
-	fmt.Fprintf(&b, "%s (%s, %s). Rules %v. %d lines, %d references.\n", p.Title, p.Date, p.Venue, p.Rules, len(p.Lines), len(p.References))
+	fmt.Fprintf(&b, "%s (%s). %d lines, %d references.\n", p.Title, p.Date, len(p.Lines), len(p.References))
 	start, end := 1, 12
 	for _, sec := range p.Sections {
 		if strings.EqualFold(sec.Title, "abstract") {

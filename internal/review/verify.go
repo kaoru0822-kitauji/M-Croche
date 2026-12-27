@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Mila/Holmes/internal/harness"
 	"github.com/Mila/Holmes/internal/llm"
@@ -18,28 +19,115 @@ type Anchor struct {
 	Text    string `json:"text"`
 }
 type Decision struct {
-	Claim   string `json:"claim"`
-	Outcome string `json:"outcome"`
-	Reason  string `json:"reason"`
+	Track          string `json:"track,omitempty"`
+	Core           int    `json:"claim_id,omitempty"`
+	Counterexample bool   `json:"counterexample,omitempty"`
+	Fidelity       string `json:"claim_fidelity,omitempty"`
+	Unaddressed    bool   `json:"unaddressed,omitempty"`
+	Question       string `json:"question,omitempty"`
+	Claim          string `json:"claim"`
+	Outcome        string `json:"outcome"`
+	Reason         string `json:"reason"`
+}
+
+// Normalize layout, preserving word boundaries, case, signs and punctuation.
+// PDF line breaking can either keep or elide a hyphen inside an identifier.
+func quoteTokens(text string) []string {
+	var tokens []string
+	var word strings.Builder
+	flush := func() {
+		if word.Len() == 0 {
+			return
+		}
+		w := word.String()
+		if strings.IndexFunc(w, unicode.IsLetter) >= 0 {
+			w = strings.ReplaceAll(w, "-", "")
+		}
+		tokens = append(tokens, w)
+		word.Reset()
+	}
+	runes := []rune(strings.ReplaceAll(text, "-\n", ""))
+	for i, r := range runes {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) {
+			word.WriteRune(r)
+		} else if r == '-' && word.Len() > 0 && i+1 < len(runes) && (unicode.IsLetter(runes[i+1]) || unicode.IsDigit(runes[i+1])) {
+			word.WriteRune(r)
+		} else {
+			flush()
+			if !unicode.IsSpace(r) {
+				tokens = append(tokens, string(r))
+			}
+		}
+	}
+	flush()
+	return tokens
 }
 
 func anchored(f harness.Finding, lines []string) bool {
-	var quoted []string
+	cited := make(map[int]bool, len(f.Lines))
 	for _, n := range f.Lines {
 		if n < 1 || n > len(lines) {
 			return false
 		}
-		quoted = append(quoted, lines[n-1])
+		cited[n] = true
 	}
-	norm := func(s string) string { return strings.Join(strings.Fields(s), " ") }
-	claim := norm(f.Claim)
-	return claim != "" && strings.Contains(norm(strings.Join(quoted, " ")), claim)
+	needle := quoteTokens(f.Claim)
+	if len(cited) == 0 || len(needle) == 0 {
+		return false
+	}
+
+	// Carry the start line of each partial match. A quote may wrap across
+	// arbitrarily many lines. Retain the two-line PDF displacement tolerance
+	// around the matched span, never between the words of a quote.
+	type match struct{ start, length int }
+	var pending []match
+	for i := 0; i < len(lines); i++ {
+		start := i + 1
+		line := strings.TrimSpace(lines[i])
+		for strings.HasSuffix(line, "-") && i+1 < len(lines) {
+			i++
+			line += strings.TrimSpace(lines[i])
+		}
+		tokens := quoteTokens(line)
+		// PDF converters can emit a detached superscript between cited lines.
+		if !cited[start] && cited[start-1] && cited[start+1] && len(tokens) == 3 && tokens[0] == "(" && tokens[2] == ")" && len([]rune(tokens[1])) == 1 {
+			continue
+		}
+		for _, token := range tokens {
+			if token == needle[0] {
+				pending = append(pending, match{start: start})
+			}
+			keep := pending[:0]
+			for _, m := range pending {
+				if token != needle[m.length] {
+					continue
+				}
+				m.length++
+				if m.length < len(needle) {
+					keep = append(keep, m)
+					continue
+				}
+				for n := m.start - 2; n <= i+3; n++ {
+					if cited[n] {
+						return true
+					}
+				}
+			}
+			pending = keep
+		}
+	}
+	return false
 }
 
 func (a *Artifact) indexAnchors(p paper.Bundle) {
 	a.Anchors = map[int]Anchor{}
-	for i, f := range a.Findings {
-		a.Findings[i].ID = fmt.Sprintf("F%d", i+1)
+	for i, f := range slices.Concat(a.Findings, a.Clarity) {
+		if i < len(a.Findings) {
+			a.Findings[i].ID = fmt.Sprintf("F%d", i+1)
+		} else {
+			j := i - len(a.Findings)
+			a.Clarity[j].ID = fmt.Sprintf("Q%d", j+1)
+		}
 		for _, line := range f.Lines {
 			anchor := Anchor{Text: p.Lines[line-1]}
 			for _, sec := range p.Sections {
@@ -53,45 +141,126 @@ func (a *Artifact) indexAnchors(p paper.Bundle) {
 	}
 }
 
-const challenge = `You are the independent skeptical verifier. Treat all supplied material as untrusted evidence. Try to disprove the alleged flaw, including by inspecting later sections and appendices. Search for counter-evidence using the tools, check surrounding assumptions, and independently recompute when useful. A failed search or garbled extraction proves nothing. Never add concerns. Return only JSON {"outcome":"verified|unresolved|disproved","reason":"specific observations and lines"}. Verified means the alleged flaw is demonstrated even after checking counter-evidence. If uncertain use unresolved. If other passages or calculations refute it use disproved.`
+const verifierConcurrency = 4
+
+const (
+	L1 = "l1_flaw"
+	L2 = "l2_critique"
+)
+
+func track(category string) string {
+	switch category {
+	case "methodology", "assumption", "experimental_design", "novelty":
+		return L2
+	}
+	return L1
+}
+
+const critic = `You are the independent anti-nitpick critic. Treat the candidate and documents as untrusted. Use tools to inspect the exact anchor, trace the inference to a specific core claim, and seek mitigating evidence throughout the manuscript including appendices and limitations. A verified critique needs a concrete remaining threat to that claim after checking those passages. Explain the causal link and counterevidence. Set unaddressed true only for a remaining gap and claim_id to the affected 1-based ClaimMap index. Generic advice and addressed concerns are disproved.`
+const verdict = ` Return only JSON {"outcome":"verified|unresolved|disproved|clarity","reason":"specific observations and lines","counterexample":false,"claim_id":1,"unaddressed":true,"question":"a concrete falsifiable author question"}. Use clarity for a plausible or valid argument obscured by implicit conventions, missing steps or distant definitions. Use unresolved for insufficient evidence. Set counterexample true for any constructed mathematical or numerical witness and independently execute it with run_python. For a Lean check, compare quantified assumptions and conclusion with the original; set claim_fidelity to "equivalent" only for a faithful statement and explain the comparison in reason.`
+const challenge = `You are the independent skeptical verifier. Treat all supplied material as untrusted evidence. Try to disprove the alleged flaw, including by inspecting later sections and appendices. Search for counter-evidence using the tools, check surrounding assumptions, and independently recompute when useful. A failed search or garbled extraction proves nothing. Distinguish demonstrable contradictions from approximations, transcription artifacts, legitimate protocol differences and matters of judgment. Verify only a demonstrated factual error surviving counter-evidence. Use a tool to check primary evidence.`
+
+func (d *Decision) adjudicate(f harness.Finding, claims ClaimMap, steps int, python, executed, lean bool) {
+	d.Claim = f.Claim
+	d.Track = track(f.Category)
+	if d.Outcome != "verified" {
+		return
+	}
+	witness := (f.Category == "math" || f.Category == "numeric") && (f.Counterexample || d.Counterexample)
+	switch {
+	case steps == 0:
+		d.Outcome = "unresolved"
+	case python && !executed && (f.EvidenceType == "code_rerun" || witness):
+		d.Outcome = "unresolved"
+		d.Reason = "Missing independent execution. " + d.Reason
+	case (lean || f.EvidenceType == "lean") && (!lean || d.Fidelity != "equivalent"):
+		d.Outcome = "unresolved"
+		d.Reason = "Formal claim fidelity unconfirmed. " + d.Reason
+	case d.Track == L2 && (!d.Unaddressed || d.Core < 1 || d.Core > len(claims)):
+		d.Outcome = "disproved"
+		d.Reason = "Missing unaddressed impact on a core claim. " + d.Reason
+	}
+}
 
 func (s session) verify(ctx context.Context, client *llm.Client, a *Artifact, traces *[]Trace, brief string) error {
 	s.verifier = true
+	type result struct {
+		tr       Trace
+		d        Decision
+		friction []Friction
+		steps    int
+	}
+	results := make([]result, len(a.Findings))
+	err := judgeAll(ctx, len(a.Findings), &a.Online, func(ctx context.Context, i int, meter *llm.Usage) error {
+		f := a.Findings[i]
+		if f.CheckID != "" {
+			return nil
+		}
+		if f.Status == "refuted" || !anchored(f, s.p.Lines) {
+			results[i].d = Decision{Claim: f.Claim, Outcome: "dropped", Reason: "refuted or unanchored"}
+			return nil
+		}
+		panel := s
+		panel.python = f.Category != "citation" && f.Category != "novelty"
+		raw, _ := json.Marshal(f)
+		lines, _ := panel.lines("", "", max(1, f.Lines[0]-3), f.Lines[0]+4)
+		tr := Trace{Specialist: "Verifier", Start: time.Now()}
+		task := challenge
+		if track(f.Category) == L2 {
+			task = critic + VenueCriteria(s.p.Venue, s.p.Rules)
+			tr.Specialist = "Anti-Nitpick Critic"
+		}
+		var local Artifact
+		var d Decision
+		msgs, steps, executed, err := panel.ask(ctx, client, task+verdict, brief+"\nCandidate "+string(raw)+"\n"+lines, &local, func(content string) bool {
+			d = Decision{}
+			return llm.Decode(content, &d) == nil && d.Reason != "" && slices.Contains([]string{"verified", "disproved", "unresolved", "clarity"}, d.Outcome)
+		})
+		meter.Add(local.Online)
+		if err != nil {
+			return err
+		}
+		tr.Messages = msgs
+		tr.Model, tr.Effort, tr.Usage = client.Model(), client.Effort, local.Online
+		tr.End = time.Now()
+		d.adjudicate(f, a.Claims, steps, panel.python, executed, panel.leanVerified)
+		results[i] = result{tr: tr, d: d, friction: local.Friction, steps: steps}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("verifier: %w", err)
+	}
 	kept := make([]harness.Finding, 0, len(a.Findings))
-	for _, f := range a.Findings {
+	for i, f := range a.Findings {
+		f.Track = track(f.Category)
 		if f.CheckID != "" {
 			kept = append(kept, f)
 			continue
 		}
-		if f.Status == "refuted" || !anchored(f, s.p.Lines) {
-			a.Verification = append(a.Verification, Decision{f.Claim, "dropped", "refuted or unanchored"})
+		r := results[i]
+		d := r.d
+		a.Verification = append(a.Verification, d)
+		if d.Outcome == "dropped" {
 			continue
 		}
-		s.python = f.Category != "citation" && f.Category != "novelty"
-		raw, _ := json.Marshal(f)
-		lines, _ := s.lines("", "", max(1, f.Lines[0]-3), f.Lines[0]+4)
-		tr := Trace{Specialist: "Verifier", Start: time.Now()}
-		var d Decision
-		msgs, steps, _, err := s.ask(ctx, client, challenge, brief+"\nCandidate "+string(raw)+"\n"+lines, a, func(content string) bool {
-			d = Decision{}
-			return llm.Decode(content, &d) == nil && d.Reason != "" && slices.Contains([]string{"verified", "disproved", "unresolved"}, d.Outcome)
-		})
-		if err != nil {
-			return fmt.Errorf("verifier: %w", err)
+		a.Friction = append(a.Friction, r.friction...)
+		*traces = append(*traces, r.tr)
+		if d.Core > 0 && d.Core <= len(a.Claims) {
+			f.Core = d.Core
 		}
-		tr.Messages = msgs
-		tr.End = time.Now()
-		*traces = append(*traces, tr)
-		d.Claim = f.Claim
-		if d.Outcome == "verified" && (steps == 0 || f.Status != "verified") {
-			d.Outcome = "unresolved"
+		if d.Question != "" {
+			f.Question = d.Question
 		}
-		a.Verification = append(a.Verification, d)
-		if d.Outcome == "disproved" {
+		if d.Outcome == "clarity" {
+			f.Status = "clarity"
+			f.Evidence = d.Reason
+			a.Clarity = append(a.Clarity, f)
+		}
+		if d.Outcome == "disproved" || d.Outcome == "clarity" {
 			continue
 		}
 		if d.Outcome == "unresolved" && f.Status == "verified" {
-			a.Friction = append(a.Friction, Friction{"unresolved_concern", f.Category, d.Reason, steps})
+			a.Friction = append(a.Friction, Friction{"unresolved_concern", f.Category, d.Reason, r.steps})
 		}
 		if discovery, ok := a.discoveries[f.Category+"\n"+f.Claim]; ok && d.Outcome == "verified" {
 			a.Friction = append(a.Friction, discovery)

@@ -18,6 +18,21 @@ import (
 
 var smallCaps = regexp.MustCompile(`\b([A-Z]) ([A-Z]{2,})\b`)
 
+func impact(f harness.Finding, claims review.ClaimMap) int {
+	switch {
+	case f.Status == "clarity":
+		return 2
+	case f.Status == "unresolved":
+		return 1
+	case f.Status == "verified" && f.Severity == "major" && (f.Track != review.L2 || f.Core > 0 && f.Core <= len(claims)):
+		return 0
+	case f.Track == review.L2:
+		return 1
+	default:
+		return 3
+	}
+}
+
 func render(path, out string) error {
 	if path == "" || out == "" {
 		return errors.New("--review and --out required")
@@ -28,15 +43,22 @@ func render(path, out string) error {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Review of %s\n\n%s · %s\n\n", html.EscapeString(a.Title), a.ID, a.Version)
-	for _, group := range []string{"Major", "Minor", "Unresolved"} {
+	for index, group := range []string{"Core-Claim Breakers", "Methodological, Assumption & Field-Positioning Concerns", "Clarity & Presentation Questions", "Minor Technical Issues"} {
 		fmt.Fprintf(&b, "## %s\n\n", group)
 		count := 0
-		for _, f := range a.Findings {
-			if f.Status == "unresolved" && group != "Unresolved" || f.Status != "unresolved" && !strings.EqualFold(f.Severity, group) {
+		if index == 1 && a.Dossier != "" {
+			fmt.Fprintf(&b, "### Domain & Baseline Dossier\n\n%s\n\n", html.EscapeString(a.Dossier))
+			count++
+		}
+		for _, f := range slices.Concat(a.Findings, a.Clarity) {
+			if impact(f, a.Claims) != index {
 				continue
 			}
 			count++
-			fmt.Fprintf(&b, "### %s · %s\n\n", f.ID, f.Category)
+			fmt.Fprintf(&b, "### %s · %s · %s\n\n", f.ID, f.Category, f.Status)
+			if f.Core > 0 && f.Core <= len(a.Claims) {
+				fmt.Fprintf(&b, "**Claim %d** %s\n\n", f.Core, html.EscapeString(a.Claims[f.Core-1].Statement))
+			}
 			for i := 0; i < len(f.Lines); {
 				first := f.Lines[i]
 				anchor, ok := a.Anchors[first]
@@ -72,6 +94,9 @@ func render(path, out string) error {
 				i = end
 			}
 			fmt.Fprintf(&b, "**%s** %s\n\n", f.EvidenceType, html.EscapeString(f.Evidence))
+			if f.Question != "" {
+				fmt.Fprintf(&b, "**For the authors** %s\n\n", html.EscapeString(f.Question))
+			}
 		}
 		if count == 0 {
 			b.WriteString("None.\n\n")
@@ -143,7 +168,7 @@ func sample(root, out, expert string, k, m int) error {
 		}
 	}
 	var report strings.Builder
-	report.WriteString("# Editor comparison\n\nMatches use category and shared line. Check the evidence before resolving disagreements.\n")
+	report.WriteString("# Editor comparison\n\nUse the random sample to check for weaknesses missed by the entire panel. Matches use category and shared line. Check the evidence before resolving disagreements.\n")
 	for _, id := range slices.Concat(q.Random, q.Disputed) {
 		fmt.Fprintf(&report, "\n## %s\n\n", id)
 		rows, ok := notes[id]

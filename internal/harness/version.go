@@ -14,6 +14,8 @@ import (
 	"github.com/Mila/Holmes/internal/store"
 )
 
+const AnchorCount = 8
+
 type Stats struct {
 	Skipped     int     `json:"skipped"`
 	Triggers    int     `json:"triggers"`
@@ -97,6 +99,9 @@ func LoadDir(dir string) (Version, error) {
 		}
 		v.Checks = append(v.Checks, c)
 	}
+	if err := v.CheckSlots(); err != nil {
+		return v, err
+	}
 	hash, err := os.ReadFile(filepath.Join(dir, "digest.sha256"))
 	if err != nil {
 		return v, err
@@ -109,6 +114,9 @@ func LoadDir(dir string) (Version, error) {
 
 // A crash after publication but before checkpointing can replay the same version.
 func (v Version) Publish(root string, ledger map[string]Stats) error {
+	if err := v.CheckSlots(); err != nil {
+		return err
+	}
 	parent := filepath.Join(root, "versions")
 	dir := filepath.Join(parent, v.Name)
 	if _, err := os.Stat(dir); err == nil {
@@ -149,12 +157,59 @@ func (v Version) Publish(root string, ledger map[string]Stats) error {
 }
 
 // Instructions is shared by online specialists and the paired gate.
-func (v Version) Instructions(input Input) string {
+func (v Version) Instructions(input Input, role ...string) string {
 	prompt := v.Prompts["reviewer"]
 	for _, c := range v.Checks {
-		if c.Status == "active" && c.Kind == "llm_rule" && c.Trigger.Matches(input) {
+		routed := c.Kind == "review_principle" && (len(role) == 0 || slices.Contains(c.TargetRoles, role[0]))
+		if c.Status == "active" && (routed || c.Kind == "llm_rule") && c.Trigger.Matches(input) {
 			prompt += "\n" + c.Instruction
 		}
 	}
 	return prompt
+}
+
+const slotCapacity = 3
+
+// Consolidations free capacity by retiring their predecessors.
+func (v Version) CheckSlots() error {
+	occupied := map[string]int{}
+	for _, c := range v.Checks {
+		if c.Status != "active" || c.Slot == "" {
+			continue
+		}
+		occupied[c.Slot]++
+		if occupied[c.Slot] > slotCapacity {
+			return fmt.Errorf("slot %s exceeds %d active contracts; consolidate before adoption", c.Slot, slotCapacity)
+		}
+	}
+	return nil
+}
+
+func Export(dir, out string, ids []string) error {
+	v, err := LoadDir(dir)
+	if err != nil {
+		return err
+	}
+	var ledger map[string]Stats
+	if err := store.Read(filepath.Join(dir, "check_ledger.json"), &ledger); err != nil {
+		return err
+	}
+	selected := map[string]Stats{}
+	v.Checks = slices.DeleteFunc(v.Checks, func(c Check) bool {
+		if c.Status != "active" || len(ids) > 0 && !slices.Contains(ids, c.ID) {
+			return true
+		}
+		selected[c.ID] = ledger[c.ID]
+		return false
+	})
+	for _, id := range ids {
+		if _, ok := selected[id]; !ok {
+			return fmt.Errorf("unknown or inactive check %s", id)
+		}
+	}
+	if len(v.Checks) == 0 {
+		return errors.New("no active checks selected")
+	}
+	v.Name, v.Parent = "v0", ""
+	return v.Publish(out, selected)
 }

@@ -30,7 +30,7 @@ func TestForensicSuites(t *testing.T) {
 	v := seedVersion(t)
 	for _, c := range v.Checks {
 		t.Run(c.ID, func(t *testing.T) {
-			if failures := suite(t.Context(), c, c.Tests); len(failures) > 0 {
+			if failures, _ := suite(t.Context(), c, c.Tests); len(failures) > 0 {
 				t.Fatal(failures)
 			}
 			if c.ID == "paperconan" {

@@ -80,7 +80,7 @@ func TestEdgeGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	date := "2025-02-01"
-	edge := graph.Edge{ID: "edge", From: "a", To: "b", SourceDate: date, Quote: "proof"}
+	edge := graph.Edge{ID: "edge", From: "a", To: "b", Relation: "extends", SourceDate: "2025-01-01", Quote: "proof"}
 	run := func(g *graph.Graph, e graph.Edge) Result {
 		return Verify(t.Context(), harness.Version{Name: "v0"}, Proposal{Edge: &e}, g, date)
 	}

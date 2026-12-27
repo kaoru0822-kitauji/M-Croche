@@ -91,7 +91,7 @@ func decodeWorks(raw []byte, provider, asOf string) ([]Node, error) {
 	}
 	var hits []Node
 	add := func(n Node) {
-		if n.ID == "" || n.Title == "" || !valid(n.PubDate) || n.PubDate > asOf {
+		if n.ID == "" || n.Title == "" || !valid(n.PubDate) || n.PubDate >= asOf {
 			return
 		}
 		n.Text = n.Title
@@ -109,7 +109,7 @@ func decodeWorks(raw []byte, provider, asOf string) ([]Node, error) {
 				n.Authors = append(n.Authors, a.Family)
 			}
 			for _, u := range w.Updates {
-				if d := u.Updated.date(); u.Type == "retraction" && d != "" && d <= asOf {
+				if d := u.Updated.date(); u.Type == "retraction" && d != "" && d < asOf {
 					n.Retracted = true
 				}
 			}
@@ -130,7 +130,7 @@ func decodeWorks(raw []byte, provider, asOf string) ([]Node, error) {
 				n.Authors = append(n.Authors, a.Author.Name)
 			}
 			// An undated current retraction status cannot be projected into the past.
-			if updated := isoDate(strings.Split(w.Updated, "T")[0]); updated != "" && updated <= asOf {
+			if updated := isoDate(strings.Split(w.Updated, "T")[0]); updated != "" && updated < asOf {
 				n.Retracted = w.Retracted
 			}
 			add(n)
@@ -151,8 +151,8 @@ func (g *Graph) Search(ctx context.Context, date, q string) ([]Node, error) {
 		}
 		hits = append(hits, rows...)
 	}
-	if len(hits) == 0 {
-		return g.Query(date, q).Nodes, nil
+	if g.Offline || len(hits) == 0 {
+		return append(hits, g.Query(date, q).Nodes...), nil
 	}
 	return hits, nil
 }
@@ -171,6 +171,10 @@ func (g *Graph) provider(ctx context.Context, name, base, date, q string) ([]Nod
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	// Offline runs can replay the original dated metadata without contacting a provider.
+	if g.Offline {
+		return nil, nil
+	}
 	deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(deadline, http.MethodGet, target, nil)
@@ -179,19 +183,19 @@ func (g *Graph) provider(ctx context.Context, name, base, date, q string) ([]Nod
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, ctx.Err()
+		return nil, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return nil, nil
+		return nil, fmt.Errorf("%s literature request: HTTP %d", name, res.StatusCode)
 	}
 	raw, err = io.ReadAll(io.LimitReader(res.Body, 2<<20))
 	if err != nil {
-		return nil, ctx.Err()
+		return nil, err
 	}
 	hits, err := decodeWorks(raw, name, date)
 	if err != nil {
-		return nil, nil
+		return nil, err
 	}
 	return hits, store.Write(file, raw)
 }

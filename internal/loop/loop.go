@@ -43,6 +43,8 @@ type State struct {
 }
 
 type Config struct {
+	Panel                  review.Panel
+	Offline                bool
 	GraphOnly, HarnessOnly bool
 	FromVersion            string
 	Ungated                bool
@@ -88,7 +90,7 @@ func ReviewPath(root string, index int, id string) string {
 	return filepath.Join(root, "reviews", fmt.Sprintf("%03d-%s", index+1, id), "review.json")
 }
 
-func freeze(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Version, g *graph.Graph, path string) (review.Artifact, error) {
+func freeze(ctx context.Context, c Config, p paper.Bundle, v harness.Version, g *graph.Graph, path string) (review.Artifact, error) {
 	var a review.Artifact
 	err := store.Read(path, &a)
 	if err == nil {
@@ -100,7 +102,7 @@ func freeze(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.V
 	if !errors.Is(err, os.ErrNotExist) {
 		return a, err
 	}
-	a, trace, err := review.Run(ctx, client, p, v, g)
+	a, trace, err := review.Run(ctx, c.Reviewer, p, v, g, c.Panel)
 	if err != nil {
 		return a, err
 	}
@@ -174,6 +176,7 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 	if err != nil {
 		return err
 	}
+	g.Offline = c.Offline
 	evolveHarness := !s.Frozen && !s.GraphOnly
 	evolveGraph := !s.Frozen && !s.HarnessOnly
 	for i, p := range papers {
@@ -196,9 +199,15 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		if err != nil {
 			return err
 		}
-		a, err := freeze(ctx, c.Reviewer, p, v, g, ReviewPath(c.Root, i, p.ID))
+		a, err := freeze(ctx, c, p, v, g, ReviewPath(c.Root, i, p.ID))
 		if err != nil {
 			return fmt.Errorf("review %s: %w", p.ID, err)
+		}
+		if evolveGraph && len(p.Lines) > 0 {
+			blind, _ := p.Blind()
+			if err := evolve.Remember(ctx, c.Reviewer, g, blind, a, &s.Offline); err != nil {
+				return errors.Join(fmt.Errorf("graph extraction %s: %w", p.ID, err), store.JSON(path, s))
+			}
 		}
 		s.Online.Add(a.Online)
 		for id, delta := range a.Stats {

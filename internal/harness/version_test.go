@@ -51,3 +51,23 @@ func TestVersionIntegrity(t *testing.T) {
 		t.Fatal("accepted modified script")
 	}
 }
+
+func TestSelectiveExport(t *testing.T) {
+	checks, err := v0.Checks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := harness.Version{Name: "v2", Checks: checks}
+	root, dest := t.TempDir(), t.TempDir()
+	if err := v.Publish(root, nil); err != nil {
+		t.Fatal(err)
+	}
+	id := checks[0].ID
+	if err := harness.Export(filepath.Join(root, "versions", "v2"), dest, []string{id}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := harness.Load(dest, "v0")
+	if err != nil || len(got.Checks) != 1 || got.Checks[0].ID != id {
+		t.Fatal(got, err)
+	}
+}

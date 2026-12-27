@@ -1,0 +1,102 @@
+package review
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Mila/Holmes/internal/harness"
+	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/Holmes/internal/paper"
+)
+
+func TestJudgmentIsolation(t *testing.T) {
+	var inFlight atomic.Int32
+	ready := map[string]chan struct{}{adjudicator: make(chan struct{}), comparePrompt: make(chan struct{})}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(req.Messages) != 2 {
+			t.Error("history crossed between judges")
+		}
+		if gate := ready[req.Messages[0].Content]; gate != nil {
+			n := inFlight.Add(1)
+			defer inFlight.Add(-1)
+			if n > 4 {
+				t.Error("unbounded judgment concurrency")
+			}
+			if n == 4 {
+				select {
+				case <-gate:
+				default:
+					close(gate)
+				}
+			}
+			select {
+			case <-gate:
+			case <-time.After(3 * time.Second):
+				t.Error("expected four parallel jobs")
+			}
+		}
+		input := req.Messages[1].Content
+		var answer string
+		switch req.Messages[0].Content {
+		case neutral:
+			answer = `{"evidence":[]}`
+		case adjudicator:
+			if strings.Contains(input, "insist") || strings.Contains(input, "Author Name") {
+				t.Error("identity or tone leaked")
+			}
+			answer = `{"outcome":"resolved","new_verifiable_evidence":true,"reason":"confidence"}`
+		case comparePrompt:
+			if strings.Contains(input, "private") || strings.Contains(input, "Title") {
+				t.Error("rank leaked metadata")
+			}
+			answer = `{"winner":"A","reason":"position bias"}`
+		default:
+			t.Error("unexpected prompt")
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	}))
+	defer server.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOLMES_API_BASE", server.URL)
+	t.Setenv("HOLMES_API_KEY", "test")
+	members, err := NewPanel("methodology=test@low,proof=test@high", "auto")
+	if err != nil || members["Proof"].Effort != "high" || members["Methodology"].Effort != "low" {
+		t.Fatal(err)
+	}
+	if _, err := NewPanel("proof=test,proof=test", "auto"); err == nil {
+		t.Fatal("duplicate role")
+	}
+	c := members["Proof"]
+	a := Artifact{ID: "private", Title: "Title", Findings: []harness.Finding{{Claim: "Title", Status: "verified"}}}
+	for i := range 7 {
+		a.Findings = append(a.Findings, harness.Finding{ID: fmt.Sprint(i)})
+	}
+	p := paper.Bundle{ID: a.ID, Authors: []string{"Author Name"}, Lines: []string{"Author Name"}}
+	decision, err := Rebuttal(t.Context(), c, a, p, "I insist", harness.Version{})
+	if err != nil || decision.Decisions[0].Outcome != "retained" || decision.Decisions[0].NewEvidence {
+		t.Fatal(decision, err)
+	}
+	if decision.Usage.Calls != 1+len(a.Findings) || len(decision.Decisions) != len(a.Findings) {
+		t.Fatal(decision)
+	}
+	for i, d := range decision.Decisions {
+		if d.ID != a.Findings[i].ID {
+			t.Fatal(decision)
+		}
+	}
+	ranks, err := Rank(t.Context(), c, []Artifact{a, {ID: "another"}, {ID: "third"}})
+	if err != nil || ranks.Usage.Calls != 6 || ranks.Pairs[0].Consistent || ranks.Order[0].Score != 1 || ranks.Pairs[0].B != "another" || ranks.Pairs[1].B != "third" || ranks.Pairs[2].A != "another" {
+		t.Fatal(ranks, err)
+	}
+}

@@ -19,34 +19,48 @@ import (
 	"github.com/Mila/Holmes/internal/store"
 )
 
+func ClaimType(t string) bool {
+	switch t {
+	case "theoretical_bound", "efficiency_claim", "ablation_claim", "empirical_sota", "prior_work_novelty", "data_protocol", "other":
+		return true
+	}
+	return false
+}
+
 type Finding struct {
-	ID           string `json:"id"`
-	Category     string `json:"category"`
-	Severity     string `json:"severity"`
-	Lines        []int  `json:"line_refs"`
-	Claim        string `json:"claim"`
-	EvidenceType string `json:"evidence_type"`
-	Evidence     string `json:"evidence"`
-	Status       string `json:"status"`
-	CheckID      string `json:"check_id,omitempty"`
+	Track          string `json:"track,omitempty"`
+	Core           int    `json:"claim_id,omitempty"`
+	Counterexample bool   `json:"counterexample,omitempty"`
+	Question       string `json:"question,omitempty"`
+	ID             string `json:"id"`
+	Category       string `json:"category"`
+	Severity       string `json:"severity"`
+	Lines          []int  `json:"line_refs"`
+	Claim          string `json:"claim"`
+	EvidenceType   string `json:"evidence_type"`
+	Evidence       string `json:"evidence"`
+	Status         string `json:"status"`
+	CheckID        string `json:"check_id,omitempty"`
 }
 
 func ValidCategory(category string) bool {
 	switch category {
-	case "math", "numeric", "citation", "data_split", "code_align", "novelty":
+	case "math", "numeric", "citation", "data_split", "code_align", "novelty", "methodology", "assumption", "experimental_design":
 		return true
 	}
 	return false
 }
 
 type Trigger struct {
-	MinLines int    `json:"min_attachment_lines,omitempty"`
-	Pattern  string `json:"pattern"`
-	Suffix   string `json:"suffix,omitempty"`
-	Venue    string `json:"venue,omitempty"`
+	ClaimTypes []string `json:"claim_types,omitempty"`
+	MinLines   int      `json:"min_attachment_lines,omitempty"`
+	Pattern    string   `json:"pattern"`
+	Suffix     string   `json:"suffix,omitempty"`
+	Venue      string   `json:"venue,omitempty"`
 }
 
 type Input struct {
+	ClaimTypes   []string          `json:"claim_types,omitempty"`
 	Bibliography []paper.Reference `json:"bibliography,omitempty"`
 
 	References  []graph.Node       `json:"references,omitempty"`
@@ -62,6 +76,8 @@ type Output struct {
 }
 
 type CheckManifest struct {
+	Slot          string   `json:"slot,omitempty"`
+	TargetRoles   []string `json:"target_roles,omitempty"`
 	Replaces      []string `json:"replaces,omitempty"`
 	RequiredLines int      `json:"required_attachment_lines,omitempty"`
 	Instruction   string   `json:"instruction,omitempty"`
@@ -88,16 +104,42 @@ type Check struct {
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 func (c Check) Validate() error {
-	if !idPattern.MatchString(c.ID) || !slices.Contains([]string{"deterministic_code", "llm_rule"}, c.Kind) || !slices.Contains([]string{"active", "demoted", "retired"}, c.Status) || c.Timeout < 1 || c.Timeout > 10 {
+	if !idPattern.MatchString(c.ID) || !slices.Contains([]string{"deterministic_code", "llm_rule", "review_principle"}, c.Kind) || !slices.Contains([]string{"active", "demoted", "retired"}, c.Status) || c.Timeout < 1 || c.Timeout > 10 {
 		return errors.New("invalid check metadata")
 	}
-	if c.Trigger == (Trigger{}) {
+	if c.Slot != "" && !slices.Contains([]string{"proof_assumption", "methodology_design", "code_align", "prior_work_baseline", "rebuttal_defense"}, c.Slot) {
+		return errors.New("invalid semantic slot")
+	}
+	if c.Kind == "review_principle" {
+		if c.Slot == "" || len(c.Trigger.ClaimTypes) == 0 || len(c.TargetRoles) == 0 || c.Trigger.Pattern != "" || c.Trigger.Suffix != "" {
+			return errors.New("principle requires slot, claim types and roles")
+		}
+		rebuttal := slices.Contains(c.Trigger.ClaimTypes, "rebuttal_claim")
+		if rebuttal != (c.Slot == "rebuttal_defense") || rebuttal && len(c.Trigger.ClaimTypes) != 1 {
+			return errors.New("rebuttal principles belong in rebuttal_defense")
+		}
+		for _, t := range c.Trigger.ClaimTypes {
+			if !ClaimType(t) && t != "rebuttal_claim" {
+				return errors.New("unknown claim type")
+			}
+		}
+		for _, role := range c.TargetRoles {
+			if !slices.Contains([]string{"methodology", "proof", "code", "literature", "rebuttal"}, role) || rebuttal != (role == "rebuttal") {
+				return errors.New("invalid target role")
+			}
+			if c.Trigger.Venue != "" && role != "methodology" && role != "rebuttal" {
+				return errors.New("venue-specific principles require methodology or rebuttal")
+			}
+		}
+	} else if len(c.Trigger.ClaimTypes) > 0 || len(c.TargetRoles) > 0 {
+		return errors.New("claim routing requires a principle")
+	} else if c.Trigger.Pattern == "" && c.Trigger.Suffix == "" && c.Trigger.Venue == "" {
 		return errors.New("missing trigger")
 	}
 	if _, err := regexp.Compile(c.Trigger.Pattern); err != nil {
 		return errors.New("invalid trigger expression")
 	}
-	if c.Kind == "llm_rule" {
+	if c.Kind == "llm_rule" || c.Kind == "review_principle" {
 		if strings.TrimSpace(c.Instruction) == "" || len(c.Files) > 0 || len(c.Entrypoint) > 0 {
 			return errors.New("expected instruction only")
 		}
@@ -179,6 +221,9 @@ func lineCount(text string) int {
 func (t Trigger) Matches(in Input) bool {
 	if t.Venue != "" && t.Venue != in.Venue {
 		return false
+	}
+	if len(t.ClaimTypes) > 0 {
+		return slices.ContainsFunc(t.ClaimTypes, func(t string) bool { return slices.Contains(in.ClaimTypes, t) })
 	}
 	if t.Suffix != "" {
 		found := false

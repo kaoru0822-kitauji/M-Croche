@@ -57,17 +57,19 @@ type Message struct {
 }
 
 type endpoint struct {
-	Vision     *bool   `json:"vision"`
-	Base       string  `json:"endpoint"`
-	Model      string  `json:"model"`
-	KeyFile    string  `json:"key_file"`
-	KeyEnv     string  `json:"key_env"`
-	InputRate  float64 `json:"input_usd_per_million"`
-	OutputRate float64 `json:"output_usd_per_million"`
+	Vision        *bool   `json:"vision"`
+	ContextTokens int     `json:"context_tokens,omitempty"`
+	Base          string  `json:"endpoint"`
+	Model         string  `json:"model"`
+	KeyFile       string  `json:"key_file"`
+	KeyEnv        string  `json:"key_env"`
+	InputRate     float64 `json:"input_usd_per_million"`
+	OutputRate    float64 `json:"output_usd_per_million"`
 }
 type Client struct {
-	pin endpoint
-	key string
+	Effort string
+	pin    endpoint
+	key    string
 }
 
 func New(name string) (*Client, error) {
@@ -117,7 +119,7 @@ func connect(p endpoint, key string) (*Client, error) {
 	if !strings.HasSuffix(p.Base, "/v1") {
 		p.Base += "/v1"
 	}
-	return &Client{p, key}, nil
+	return &Client{pin: p, key: key, Effort: os.Getenv("HOLMES_REASONING_EFFORT")}, nil
 }
 
 var transport = &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -142,6 +144,17 @@ func (c *Client) Vision() bool {
 	return c.pin.Vision == nil || *c.pin.Vision
 }
 
+// ContextChars derives a conservative character budget from the model's context
+// window, reserving headroom for the 16k completion cap and math/code token density.
+func (c *Client) ContextChars() int {
+	tokens := c.pin.ContextTokens
+	if tokens <= 0 {
+		tokens = 200000
+	}
+	usable := max(16384, tokens-24576)
+	return usable * 3
+}
+
 // Keep image bytes out of durable conversation traces.
 func payload(messages []Message) []any {
 	out := make([]any, len(messages))
@@ -159,7 +172,7 @@ func payload(messages []Message) []any {
 func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMessage, meter *Usage) (Message, error) {
 	body := map[string]any{"model": c.pin.Model, "messages": payload(messages), "max_tokens": 16384, "temperature": 0.3, "top_p": 0.95}
 	// Optional for OpenAI-compatible reasoning endpoints with costly tool turns.
-	if effort := os.Getenv("HOLMES_REASONING_EFFORT"); effort != "" {
+	if effort := c.Effort; effort != "" {
 		body["reasoning_effort"] = effort
 	}
 	if len(tools) > 0 {
@@ -254,3 +267,5 @@ func Decode(content string, dst any) error {
 	s = strings.TrimSuffix(strings.TrimPrefix(s, "```json"), "```")
 	return json.Unmarshal([]byte(s), dst)
 }
+
+func (c *Client) Model() string { return c.pin.Model }
