@@ -81,10 +81,17 @@ func TestSearchTemporalCache(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 	srv.Close()
+	g.Offline = true
 	rows, err = g.provider(t.Context(), "crossref", srv.URL, "2020-01-02", "topic")
 	if err != nil || len(rows) != 1 || rows[0].ID != "old" {
 		t.Fatal(rows, err)
 	}
+	for _, q := range []string{"topic", "missing"} {
+		if rows, err := g.provider(t.Context(), "crossref", srv.URL, "2020-01-01", q); err != nil || len(rows) != 0 {
+			t.Fatal(rows, err)
+		}
+	}
+	g.Offline = false
 	rows, err = g.provider(t.Context(), "crossref", srv.URL, "2020-01-01", "offline")
 	if err == nil || len(rows) != 0 {
 		t.Fatal(rows, err)

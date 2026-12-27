@@ -203,6 +203,12 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		if err != nil {
 			return fmt.Errorf("review %s: %w", p.ID, err)
 		}
+		if evolveGraph && len(p.Lines) > 0 {
+			blind, _ := p.Blind()
+			if err := evolve.Remember(ctx, c.Reviewer, g, blind, a, &s.Offline); err != nil {
+				return errors.Join(fmt.Errorf("graph extraction %s: %w", p.ID, err), store.JSON(path, s))
+			}
+		}
 		s.Online.Add(a.Online)
 		for id, delta := range a.Stats {
 			stats := s.Ledger[id]
@@ -219,12 +225,6 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		}
 		if evolveHarness {
 			s.Pending = append(s.Pending, evolve.Sanitize(a.Friction, p)...)
-		}
-		if evolveGraph && len(p.Lines) > 0 {
-			blind, _ := p.Blind()
-			if err := evolve.Remember(ctx, c.Reviewer, g, blind, a, &s.Offline); err != nil {
-				return fmt.Errorf("graph extraction %s: %w", p.ID, err)
-			}
 		}
 		if evolveGraph && a.Edge != nil {
 			if err := s.update(ctx, c, g, v, p.Date, a.Edge, nil, nil); err != nil {

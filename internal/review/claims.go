@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/Mila/Holmes/internal/harness"
@@ -48,33 +47,16 @@ func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (
 	return tr, nil
 }
 
-type specialty struct{ name, task string }
+type specialty struct{ name, categories, task string }
 
-func (claims ClaimMap) specialists() []specialty {
-	roles := []specialty{
-		{"Literature", "Verify citations and novelty against available sources. A missing search result is inconclusive."},
-		{"Proof", "Audit mathematical deductions and numerical consistency. Reproduce suspected counterexamples with run_python."},
-		{"Code-Forensics", "Read relevant repository modules from the inventory, verify implementations, supporting data and reproducibility. Compare executable behavior with stated methods."},
-	}
-	for i, claim := range claims {
-		for _, premise := range claim.Premises {
-			roles = append(roles, specialty{"Methodology", fmt.Sprintf("Independently probe this premise of claim %d: %s. Assess how the actual mechanism, assumptions, costs, proxy objectives and experimental controls support the inference. Seek disconfirming and mitigating evidence throughout. Report a material remaining design threat with a discriminating test and its consequence for this claim.", i+1, premise)})
-		}
-	}
-	return roles
+var specialists = []specialty{
+	{"Literature", "citation, novelty", "Compare the submission’s citations, novelty claims and characterization of prior work with dated sources. Each finding needs a specific prior work and the conflicting attribution or overlap. Use the dossier, bibliography and available prior text. A missing search result is inconclusive."},
+	{"Proof", "math, numeric", "Audit mathematical deductions and numerical consistency. Reproduce suspected counterexamples with run_python."},
+	{"Code-Forensics", "code_align, data_split", "Read relevant repository modules from the inventory, verify implementations, supporting data and reproducibility. Compare executable behavior with stated methods."},
+	{"Methodology", "methodology, experimental_design, assumption", "Audit all claims and their load-bearing premises in the ClaimMap. Inspect mechanisms, assumptions, costs, proxy objectives and experimental controls. Seek mitigating evidence in appendices and limitations. For each material design threat, identify the affected claim, consequence and discriminating test."},
 }
 
-func (s session) evidence(brief string, a Artifact, budget int) string {
+func (a *Artifact) evidence(brief string) string {
 	raw, _ := json.Marshal(a.Claims)
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s\nClaimMap (1-based): %s\nDomain & Baseline Dossier: %s\n", brief, raw, a.Dossier)
-	// Include the full manuscript when it fits alongside a tool conversation.
-	var text strings.Builder
-	for i, line := range s.p.Lines {
-		fmt.Fprintf(&text, "%d: %s\n", i+1, line)
-		if text.Len()+b.Len() > budget/2 {
-			return b.String()
-		}
-	}
-	return b.String() + "Manuscript\n" + text.String()
+	return fmt.Sprintf("%s\nClaimMap (1-based): %s\nDomain & Baseline Dossier: %s\n", brief, raw, a.Dossier)
 }

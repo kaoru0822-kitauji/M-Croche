@@ -38,12 +38,20 @@ func TestPrincipleLifecycle(t *testing.T) {
 		t.Fatal(r)
 	}
 	other := c
-	other.ID = "duplicate"
-	if err := next.Next(other).CheckSlots(); err == nil {
+	full := next
+	for _, id := range []string{"second", "third"} {
+		other.ID = id
+		full = full.Next(other)
+	}
+	if err := full.CheckSlots(); err != nil {
+		t.Fatal(err)
+	}
+	other.ID = "fourth"
+	if err := full.Next(other).CheckSlots(); err == nil {
 		t.Fatal("slot over capacity")
 	}
 	other.Replaces = []string{c.ID}
-	if err := next.Next(other).CheckSlots(); err != nil {
+	if err := full.Next(other).CheckSlots(); err != nil {
 		t.Fatal(err)
 	}
 	for _, s := range []harness.Stats{{Skipped: harness.AnchorCount}, {Triggers: 1, FalseAlarms: 1}} {

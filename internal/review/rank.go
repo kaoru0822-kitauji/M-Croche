@@ -72,44 +72,48 @@ func Rank(ctx context.Context, c *llm.Client, reviews []Artifact) (Ranking, erro
 	if len(reviews) < 2 {
 		return r, errors.New("at least two reviews required")
 	}
-	seen := map[string]bool{}
+	position := make(map[string]int, len(reviews))
 	var docs []string
 	for _, a := range reviews {
-		if a.ID == "" || seen[a.ID] {
+		if _, seen := position[a.ID]; a.ID == "" || seen {
 			return r, errors.New("expected distinct frozen reviews")
 		}
-		seen[a.ID] = true
+		position[a.ID] = len(docs)
 		docs = append(docs, rankBrief(a))
 		r.Order = append(r.Order, Standing{ID: a.ID})
 	}
-	compare := func(i, j int, v *Vote) error {
-		m, err := c.Chat(ctx, []llm.Message{{Role: "system", Content: comparePrompt}, {Role: "user", Content: "A\n" + docs[i] + "\nB\n" + docs[j]}}, nil, &r.Usage)
+	for i, a := range reviews {
+		for j := i + 1; j < len(reviews); j++ {
+			r.Pairs = append(r.Pairs, Pair{A: a.ID, B: reviews[j].ID})
+		}
+	}
+	// A/B and B/A are independent votes, including for a single pair.
+	err := judgeAll(ctx, 2*len(r.Pairs), &r.Usage, func(ctx context.Context, index int, meter *llm.Usage) error {
+		pair := &r.Pairs[index/2]
+		i, j, v := position[pair.A], position[pair.B], &pair.Forward
+		if index%2 == 1 {
+			i, j, v = j, i, &pair.Reverse
+		}
+		reply, err := c.Chat(ctx, []llm.Message{{Role: "system", Content: comparePrompt}, {Role: "user", Content: "A\n" + docs[i] + "\nB\n" + docs[j]}}, nil, meter)
 		if err != nil {
 			return err
 		}
-		if err := llm.Decode(m.Content, v); err != nil {
+		if err := llm.Decode(reply.Content, v); err != nil {
 			return err
 		}
 		if !slices.Contains([]string{"A", "B", "tie"}, v.Winner) || v.Reason == "" {
 			return errors.New("invalid pairwise decision")
 		}
 		return nil
+	})
+	if err != nil {
+		return r, err
 	}
-	for i, a := range reviews {
-		for j := i + 1; j < len(reviews); j++ {
-			pair := Pair{A: a.ID, B: reviews[j].ID}
-			if err := compare(i, j, &pair.Forward); err != nil {
-				return r, err
-			}
-			if err := compare(j, i, &pair.Reverse); err != nil {
-				return r, err
-			}
-			points, consistent := pair.points()
-			pair.Consistent = consistent
-			r.Order[i].Score += points
-			r.Order[j].Score += 1 - points
-			r.Pairs = append(r.Pairs, pair)
-		}
+	for k, pair := range r.Pairs {
+		points, consistent := pair.points()
+		r.Pairs[k].Consistent = consistent
+		r.Order[position[pair.A]].Score += points
+		r.Order[position[pair.B]].Score += 1 - points
 	}
 	slices.SortStableFunc(r.Order, func(a, b Standing) int { return cmp.Compare(b.Score, a.Score) })
 	return r, nil

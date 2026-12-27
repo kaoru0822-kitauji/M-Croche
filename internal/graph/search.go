@@ -143,9 +143,6 @@ func (g *Graph) Search(ctx context.Context, date, q string) ([]Node, error) {
 	if !valid(date) || strings.TrimSpace(q) == "" || len(q) > 1024 {
 		return nil, errors.New("invalid literature query")
 	}
-	if g.Offline {
-		return g.Query(date, q).Nodes, nil
-	}
 	var hits []Node
 	for _, provider := range []string{"crossref", "openalex"} {
 		rows, err := g.provider(ctx, provider, "https://api."+provider+".org/works", date, q)
@@ -154,8 +151,8 @@ func (g *Graph) Search(ctx context.Context, date, q string) ([]Node, error) {
 		}
 		hits = append(hits, rows...)
 	}
-	if len(hits) == 0 {
-		return g.Query(date, q).Nodes, nil
+	if g.Offline || len(hits) == 0 {
+		return append(hits, g.Query(date, q).Nodes...), nil
 	}
 	return hits, nil
 }
@@ -173,6 +170,10 @@ func (g *Graph) provider(ctx context.Context, name, base, date, q string) ([]Nod
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
+	}
+	// Offline runs can replay the original dated metadata without contacting a provider.
+	if g.Offline {
+		return nil, nil
 	}
 	deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

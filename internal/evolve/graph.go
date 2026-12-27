@@ -20,9 +20,7 @@ func extract(ctx context.Context, c *llm.Client, n *graph.Node, u *llm.Usage) er
 	if len(text) > c.ContextChars() {
 		return fmt.Errorf("source %s exceeds extraction context", n.ID)
 	}
-	var cost llm.Usage
-	m, err := c.Chat(ctx, []llm.Message{{Role: "system", Content: extractPrompt}, {Role: "user", Content: text}}, nil, &cost)
-	u.Add(cost)
+	m, err := c.Chat(ctx, []llm.Message{{Role: "system", Content: extractPrompt}, {Role: "user", Content: text}}, nil, u)
 	if err != nil {
 		return err
 	}
@@ -30,15 +28,24 @@ func extract(ctx context.Context, c *llm.Client, n *graph.Node, u *llm.Usage) er
 		Summary string
 		Line    int
 	}
-	var r struct {
+	type extraction struct {
 		Mechanisms, Assumptions []item
 		Baselines               []struct {
 			graph.BaselineAnchor
 			Line int
 		}
 	}
+	var r extraction
 	if err := llm.Decode(m.Content, &r); err != nil {
-		return fmt.Errorf("extraction reply %d bytes, usage %+v: %w", len(m.Content), cost, err)
+		log.Printf("graph %s: repairing malformed extraction JSON: %v", n.ID, err)
+		repair, err := c.Chat(ctx, []llm.Message{{Role: "system", Content: "Repair the supplied extraction as concise valid JSON. Preserve the original evidence and line numbers. Return the corrected object only."}, {Role: "user", Content: m.Content}}, nil, u)
+		if err != nil {
+			return err
+		}
+		r = extraction{}
+		if err := llm.Decode(repair.Content, &r); err != nil {
+			return fmt.Errorf("invalid extraction after one repair: %w", err)
+		}
 	}
 	if r.Mechanisms == nil && r.Assumptions == nil && r.Baselines == nil {
 		return fmt.Errorf("missing extracted evidence for %s", n.ID)

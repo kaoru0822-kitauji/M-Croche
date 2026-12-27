@@ -168,17 +168,19 @@ func (v Version) Instructions(input Input, role ...string) string {
 	return prompt
 }
 
-// A slot holds a single active contract. Consolidations retire their predecessors.
+const slotCapacity = 3
+
+// Consolidations free capacity by retiring their predecessors.
 func (v Version) CheckSlots() error {
-	occupied := map[string]string{}
+	occupied := map[string]int{}
 	for _, c := range v.Checks {
 		if c.Status != "active" || c.Slot == "" {
 			continue
 		}
-		if id := occupied[c.Slot]; id != "" {
-			return fmt.Errorf("slot %s already occupied by %s; consolidate before adoption", c.Slot, id)
+		occupied[c.Slot]++
+		if occupied[c.Slot] > slotCapacity {
+			return fmt.Errorf("slot %s exceeds %d active contracts; consolidate before adoption", c.Slot, slotCapacity)
 		}
-		occupied[c.Slot] = c.ID
 	}
 	return nil
 }

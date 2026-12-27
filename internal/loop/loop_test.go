@@ -278,3 +278,57 @@ func TestFastRuleRepair(t *testing.T) {
 		t.Fatal(err, calls.Load())
 	}
 }
+
+func TestGraphRepairCheckpoint(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		n := calls.Add(1)
+		malformed := `{"mechanisms":[{"line":1,"summary":"contrast"}]`
+		if n%2 == 0 && req.Messages[1].Content != malformed {
+			t.Error("repair must receive only the malformed response")
+		}
+		if n == 4 {
+			malformed += "}"
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":0.25}}`, malformed)
+	}))
+	defer server.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOLMES_API_BASE", server.URL)
+	t.Setenv("HOLMES_API_KEY", "test")
+	c, err := llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Reviewer: c, Root: t.TempDir(), Block: 1, GraphOnly: true, Offline: true}
+	papers := []paper.Bundle{{ID: "example", Date: "2024-06-01", Lines: []string{"paired contrast"}}}
+	frozen := review.Artifact{ID: "example", Version: "v0", Online: llm.Usage{Calls: 1}}
+	if err := store.JSON(ReviewPath(cfg.Root, 0, frozen.ID), frozen); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		err := Run(t.Context(), cfg, papers)
+		if attempt == 1 && (err == nil || !strings.Contains(err.Error(), "after one repair")) || attempt == 2 && err != nil {
+			t.Fatal(err)
+		}
+		var s State
+		if err := store.Read(filepath.Join(cfg.Root, "state.json"), &s); err != nil {
+			t.Fatal(err)
+		}
+		if s.Offline.Calls != 2*attempt || s.Offline.USD != float64(attempt)*0.5 || len(s.Completed) != attempt-1 || s.Online.Calls != attempt-1 {
+			t.Fatal(s)
+		}
+	}
+	g, err := graph.Open(filepath.Join(cfg.Root, "graph"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := g.Query("2024-06-02", "").Nodes; len(got) != 1 || len(got[0].Mechanisms) != 1 || got[0].Mechanisms[0].Quote != papers[0].Lines[0] {
+		t.Fatal(got)
+	}
+}

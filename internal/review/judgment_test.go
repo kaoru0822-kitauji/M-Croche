@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Mila/Holmes/internal/harness"
 	"github.com/Mila/Holmes/internal/llm"
@@ -14,6 +16,8 @@ import (
 )
 
 func TestJudgmentIsolation(t *testing.T) {
+	var inFlight atomic.Int32
+	ready := map[string]chan struct{}{adjudicator: make(chan struct{}), comparePrompt: make(chan struct{})}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Messages []llm.Message }
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -22,6 +26,25 @@ func TestJudgmentIsolation(t *testing.T) {
 		}
 		if len(req.Messages) != 2 {
 			t.Error("history crossed between judges")
+		}
+		if gate := ready[req.Messages[0].Content]; gate != nil {
+			n := inFlight.Add(1)
+			defer inFlight.Add(-1)
+			if n > 4 {
+				t.Error("unbounded judgment concurrency")
+			}
+			if n == 4 {
+				select {
+				case <-gate:
+				default:
+					close(gate)
+				}
+			}
+			select {
+			case <-gate:
+			case <-time.After(3 * time.Second):
+				t.Error("expected four parallel jobs")
+			}
 		}
 		input := req.Messages[1].Content
 		var answer string
@@ -56,13 +79,24 @@ func TestJudgmentIsolation(t *testing.T) {
 	}
 	c := members["Proof"]
 	a := Artifact{ID: "private", Title: "Title", Findings: []harness.Finding{{Claim: "Title", Status: "verified"}}}
+	for i := range 7 {
+		a.Findings = append(a.Findings, harness.Finding{ID: fmt.Sprint(i)})
+	}
 	p := paper.Bundle{ID: a.ID, Authors: []string{"Author Name"}, Lines: []string{"Author Name"}}
 	decision, err := Rebuttal(t.Context(), c, a, p, "I insist", harness.Version{})
 	if err != nil || decision.Decisions[0].Outcome != "retained" || decision.Decisions[0].NewEvidence {
 		t.Fatal(decision, err)
 	}
+	if decision.Usage.Calls != 1+len(a.Findings) || len(decision.Decisions) != len(a.Findings) {
+		t.Fatal(decision)
+	}
+	for i, d := range decision.Decisions {
+		if d.ID != a.Findings[i].ID {
+			t.Fatal(decision)
+		}
+	}
 	ranks, err := Rank(t.Context(), c, []Artifact{a, {ID: "another"}, {ID: "third"}})
-	if err != nil || ranks.Usage.Calls != 6 || ranks.Pairs[0].Consistent || ranks.Order[0].Score != 1 {
+	if err != nil || ranks.Usage.Calls != 6 || ranks.Pairs[0].Consistent || ranks.Order[0].Score != 1 || ranks.Pairs[0].B != "another" || ranks.Pairs[1].B != "third" || ranks.Pairs[2].A != "another" {
 		t.Fatal(ranks, err)
 	}
 }

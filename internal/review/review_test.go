@@ -87,14 +87,22 @@ func TestSpecialistToolTurns(t *testing.T) {
 		{CheckManifest: harness.CheckManifest{ID: "matched-rule", Kind: "llm_rule", Status: "active", Instruction: "Check claims.", Trigger: harness.Trigger{Pattern: "(?i)claim"}, Timeout: 5}},
 		{CheckManifest: harness.CheckManifest{ID: "skipped-rule", Kind: "llm_rule", Status: "active", Instruction: "Check proofs.", Trigger: harness.Trigger{Pattern: "(?i)theorem"}, Timeout: 5}},
 	}}
-	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"Claim"}}, version, nil, nil)
-	if err != nil || len(traces) != 6 || len(a.Claims) != 1 || traces[4].Specialist != "Methodology" || traces[4].Messages[0].Content == traces[5].Messages[0].Content || len(a.Friction) != 0 {
+	lines := make([]string, 16)
+	lines[0], lines[15] = "Claim", "late evidence"
+	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: lines}, version, nil, nil)
+	if err != nil || len(traces) != 5 || len(a.Claims) != 1 || traces[4].Specialist != "Methodology" || !strings.Contains(traces[4].Messages[1].Content, `"load_bearing_premises":["one","two"]`) || len(a.Friction) != 0 {
 		t.Fatal(err, a)
 	}
 	if a.Stats["matched-rule"].Triggers != 1 || a.Stats["matched-rule"].Skipped != 0 || a.Stats["skipped-rule"].Triggers != 0 || a.Stats["skipped-rule"].Skipped != 1 {
 		t.Fatalf("unexpected llm_rule stats: %+v", a.Stats)
 	}
-	for _, tr := range traces[1:] {
+	if !strings.Contains(traces[1].Messages[0].Content, "citation, novelty") || strings.Contains(traces[1].Messages[0].Content, "experimental_design") {
+		t.Fatal("literature assignment overlaps design")
+	}
+	for i, tr := range traces[1:] {
+		if tr.Specialist != []string{"Literature", "Proof", "Code-Forensics", "Methodology"}[i] || strings.Contains(tr.Messages[1].Content, "late evidence") {
+			t.Fatal("unexpected role or full text in prompt", tr.Specialist)
+		}
 		if len(tr.Messages) != 2*SpecialistRounds+4 || tr.Messages[3].Role != "tool" || tr.Messages[5].Content != "1: Claim\n" {
 			t.Error(tr)
 		}

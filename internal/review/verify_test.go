@@ -17,12 +17,17 @@ import (
 
 func TestSkepticalVerification(t *testing.T) {
 	p := paper.Bundle{Lines: []string{"The treatment improved accuracy.", "Appendix", "Ablation results are reported here."}, Sections: []paper.Section{{Title: "Appendix", Start: 2, End: 3}}}
+	p.Lines = append(p.Lines, make([]string, 15)...)
+	p.Lines = append(p.Lines, "unrelated appendix")
 	s := session{p: p}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Messages []llm.Message }
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
 			return
+		}
+		if strings.Contains(req.Messages[1].Content, "unrelated appendix") {
+			t.Error("verifier received full manuscript")
 		}
 		if len(req.Messages) == 2 {
 			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"call","type":"function","function":{"name":"search_text","arguments":"{\"q\":\"ablation\"}"}}]}}]}`)
@@ -63,7 +68,7 @@ func TestSkepticalVerification(t *testing.T) {
 	f.Lines = []int{1}
 	a.Findings = append(a.Findings, f)
 	var traces []Trace
-	if err := s.verify(t.Context(), client, &a, &traces, s.brief()); err != nil {
+	if err := s.verify(t.Context(), client, &a, &traces, a.evidence(s.brief())); err != nil {
 		t.Fatal(err)
 	}
 	if len(a.Findings) != 2 || a.Findings[0].Status != "unresolved" || a.Findings[1].CheckID != "builtin" || len(a.Clarity) != 1 || a.Clarity[0].Evidence != "Appendix L3" || len(traces) != 3 || a.Online.Calls != 6 || len(a.Verification) != 5 || a.Verification[0].Outcome != "disproved" {
@@ -217,17 +222,17 @@ func TestVerificationTracks(t *testing.T) {
 	claims := ClaimMap{{Statement: "signal generalizes"}}
 	f := harness.Finding{Category: "math", Status: "verified", Counterexample: true}
 	d := Decision{Outcome: "verified"}
-	d.adjudicate(f, claims, 1, false, false)
+	d.adjudicate(f, claims, 1, true, false, false)
 	if d.Outcome != "unresolved" || d.Track != L1 {
 		t.Fatal(d)
 	}
 	d.Outcome = "verified"
-	d.adjudicate(f, claims, 1, true, true)
+	d.adjudicate(f, claims, 1, true, true, true)
 	if d.Outcome != "unresolved" {
 		t.Fatal("accepted unchecked theorem")
 	}
 	d.Outcome, d.Fidelity = "verified", "equivalent"
-	d.adjudicate(f, claims, 1, true, true)
+	d.adjudicate(f, claims, 1, true, true, true)
 	if d.Outcome != "verified" {
 		t.Fatal(d)
 	}
@@ -238,9 +243,63 @@ func TestVerificationTracks(t *testing.T) {
 		want        string
 	}{{0, true, "disproved"}, {2, true, "disproved"}, {1, false, "disproved"}, {1, true, "verified"}} {
 		d = Decision{Outcome: "verified", Core: test.core, Unaddressed: test.unaddressed}
-		d.adjudicate(f, claims, 1, false, false)
+		d.adjudicate(f, claims, 1, true, false, false)
 		if d.Track != L2 || d.Outcome != test.want {
 			t.Fatal(test, d)
+		}
+	}
+}
+
+func TestAnchoredForwardSpan(t *testing.T) {
+	lines := []string{"An estimate using", "paired measure-", "ments of sensor3", "and the (a , b )", "coordinates in group3-8B", "was 4.5 units."}
+	claim := "An estimate using paired measurements of sensor3 and the (a, b) coordinates in group38B was 4.5 units."
+	f := harness.Finding{Claim: claim, Lines: []int{1}}
+	if !anchored(f, lines) {
+		t.Fatal("starting line should anchor entire wrapped quote")
+	}
+	f.Lines = []int{5}
+	if !anchored(f, lines) {
+		t.Fatal("quote starts before cited line")
+	}
+	f.Lines = []int{1}
+	lines[4] = "coordinates in group38B"
+	f.Claim = strings.ReplaceAll(claim, "group38B", "group3-8B")
+	if !anchored(f, lines) {
+		t.Fatal("elided hyphen in source")
+	}
+	for _, bad := range []string{strings.ReplaceAll(claim, "4.5", "45"), strings.ReplaceAll(claim, "paired", "independent"), strings.ReplaceAll(claim, "sensor3", "sensor"), "group38B was 4.5 units."} {
+		f.Claim = bad
+		if anchored(f, lines) {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	f.Claim = claim
+	f.Lines = []int{1, 7}
+	if anchored(f, lines) {
+		t.Fatal("accepted mixed valid and invalid references")
+	}
+}
+
+func TestIndependentConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		category, evidence       string
+		python, witness, needRun bool
+	}{
+		{"citation", "code_rerun", false, true, false},
+		{"novelty", "quote", false, true, false},
+		{"code_align", "quote", true, true, false},
+		{"code_align", "code_rerun", true, false, true},
+		{"math", "quote", true, false, false},
+		{"numeric", "quote", true, true, true},
+		{"experimental_design", "quote", true, true, false},
+	} {
+		f := harness.Finding{Category: tc.category, Status: "unresolved", EvidenceType: tc.evidence}
+		for _, steps := range []int{0, 1} {
+			d := Decision{Outcome: "verified", Counterexample: tc.witness, Core: 1, Unaddressed: true}
+			d.adjudicate(f, ClaimMap{{}}, steps, tc.python, false, false)
+			if (d.Outcome == "verified") != (steps > 0 && !tc.needRun) || strings.Contains(d.Reason, "Missing independent execution") != (steps > 0 && tc.needRun) {
+				t.Fatal(tc, d)
+			}
 		}
 	}
 }

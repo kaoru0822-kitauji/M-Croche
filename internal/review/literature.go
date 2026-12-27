@@ -22,7 +22,7 @@ type Comparison struct {
 	Quote    string `json:"quote"`
 }
 
-const historian = `Conduct a cross-paper contradiction pass on these untrusted documents. Check the supplied prior excerpts against full text via fetch_prior_work as needed. Focus on the most consequential agreements and conflicts. Return JSON {"timeline":"chronological sub-domain history","baseline_audit":"official comparisons and material omissions","characterization":"how accurately the submission describes prior work","comparisons":[{"source":"prior id","prior_line":1,"claim_id":1,"relation":"extends","reason":"specific evidence from both sources and its significance"}]}. Align mechanisms, assumptions and scope with each core claim. As baseline scout compare each shared model, benchmark and metric against original tables, giving both values, protocol differences and uncertainty. Distinguish overlap from what is new. Use extends, contradicts, subsumes, stronger_assumption or baseline_discrepancy, with a numbered prior line supporting each comparison. Keep the dossier to one page.`
+const historian = `Use the index to inspect the submission’s related work and comparison tables with read_section, search_text and read_lines. Focus the dossier on cross-paper positioning, citations and baseline alignment. Check the supplied prior excerpts against full text via fetch_prior_work as needed. Focus on the most consequential agreements and conflicts. Return JSON {"timeline":"chronological sub-domain history","baseline_audit":"official comparisons and material omissions","characterization":"how accurately the submission describes prior work","comparisons":[{"source":"prior id","prior_line":1,"claim_id":1,"relation":"extends","reason":"specific evidence from both sources and its significance"}]}. Align mechanisms, assumptions and scope with each core claim. As baseline scout compare each shared model, benchmark and metric against original tables, giving both values, protocol differences and uncertainty. Distinguish overlap from what is new. Use extends, contradicts, subsumes, stronger_assumption or baseline_discrepancy, with a numbered prior line supporting each comparison. Keep the dossier to one page.`
 
 func Numbered(lines []string) string {
 	var b strings.Builder
@@ -50,7 +50,7 @@ func excerpts(n graph.Node, lines []string) string {
 		}
 	}
 	if len(positions) == 0 {
-		return Numbered(lines)
+		return ""
 	}
 	var out strings.Builder
 	end := 0
@@ -119,9 +119,8 @@ func (s *session) literature(ctx context.Context, c *llm.Client, a *Artifact) ([
 	}
 	s.priors = map[string][]string{}
 	var b strings.Builder
-	raw, _ := json.Marshal(a.Claims)
-	limit := c.ContextChars() / (1 + len(nodes))
-	fmt.Fprintf(&b, "Submission ClaimMap: %s\n%s\n", raw, clip(Numbered(s.p.Lines), limit))
+	b.WriteString(a.evidence(s.brief()))
+	limit := (c.ContextChars() - b.Len()) / (1 + len(nodes))
 	for _, n := range nodes {
 		s.priors[n.ID] = strings.Split(n.Text, "\n")
 		text := excerpts(n, s.priors[n.ID])

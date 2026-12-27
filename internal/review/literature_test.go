@@ -1,9 +1,11 @@
 package review
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Mila/Holmes/internal/graph"
@@ -22,6 +24,14 @@ func TestPriorWorkSelection(t *testing.T) {
 		}
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if strings.Contains(req.Messages[1].Content, "body outside index") {
+			t.Error("historian received full text")
+		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, `{"timeline":"prior study","baseline_audit":"difference","comparisons":[{"source":"earlier","relation":"baseline_discrepancy","prior_line":2,"claim_id":1,"reason":"measured 12 vs 8","quote":"fabrication"}]}`)
 	}))
 	defer srv.Close()
@@ -32,7 +42,7 @@ func TestPriorWorkSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := session{p: paper.Bundle{Title: "trial", Date: "2024-01-01"}, graph: g}
+	s := session{p: paper.Bundle{Title: "trial", Lines: append(make([]string, 20), "body outside index"), Date: "2024-01-01"}, graph: g}
 	a := Artifact{Claims: ClaimMap{{Statement: "trial", Targets: []string{"results"}}}}
 	if _, err := s.literature(t.Context(), c, &a); err != nil {
 		t.Fatal(err)

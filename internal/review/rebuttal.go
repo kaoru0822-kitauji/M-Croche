@@ -66,22 +66,26 @@ func Rebuttal(ctx context.Context, c *llm.Client, a Artifact, p paper.Bundle, re
 			criteria += "\n" + check.Instruction
 		}
 	}
-	for _, f := range a.Findings {
+	result.Decisions = make([]Ruling, len(a.Findings))
+	documents := strings.Join(spans.Evidence, "\n") + "\nCurrent revision index\n" + s.brief()
+	err = judgeAll(ctx, len(a.Findings), &result.Usage, func(ctx context.Context, i int, meter *llm.Usage) error {
+		f := a.Findings[i]
+		panel := s
 		raw, _ := json.Marshal(f)
-		input := fmt.Sprintf("Document A\n%s\nDocument B\n%s\nCurrent revision index\n%s", redact(string(raw)), strings.Join(spans.Evidence, "\n"), s.brief())
+		input := fmt.Sprintf("Document A\n%s\nDocument B\n%s", redact(string(raw)), documents)
 		var local Artifact
 		var d Ruling
 		var parseErr error
-		_, steps, _, err := s.ask(ctx, c, criteria, input, &local, func(content string) bool { parseErr = llm.Decode(content, &d); return true })
-		result.Usage.Add(local.Online)
+		_, steps, _, err := panel.ask(ctx, c, criteria, input, &local, func(content string) bool { parseErr = llm.Decode(content, &d); return true })
+		meter.Add(local.Online)
 		if err != nil {
-			return result, err
+			return err
 		}
 		if parseErr != nil {
-			return result, parseErr
+			return parseErr
 		}
 		if d.Reason == "" || !slices.Contains([]string{"retained", "updated", "resolved"}, d.Outcome) {
-			return result, errors.New("invalid rebuttal decision")
+			return errors.New("invalid rebuttal decision")
 		}
 		d.ID = f.ID
 		if len(spans.Evidence) == 0 || steps == 0 {
@@ -91,7 +95,8 @@ func Rebuttal(ctx context.Context, c *llm.Client, a Artifact, p paper.Bundle, re
 			d.Outcome = "retained"
 			d.Reason = "No independently checked new evidence supports a change."
 		}
-		result.Decisions = append(result.Decisions, d)
-	}
-	return result, nil
+		result.Decisions[i] = d
+		return nil
+	})
+	return result, err
 }

@@ -18,11 +18,13 @@ import (
 
 var smallCaps = regexp.MustCompile(`\b([A-Z]) ([A-Z]{2,})\b`)
 
-func impact(f harness.Finding) int {
+func impact(f harness.Finding, claims review.ClaimMap) int {
 	switch {
-	case f.Status == "unresolved" || f.Status == "clarity":
+	case f.Status == "clarity":
 		return 2
-	case f.Severity == "major":
+	case f.Status == "unresolved":
+		return 1
+	case f.Status == "verified" && f.Severity == "major" && (f.Track != review.L2 || f.Core > 0 && f.Core <= len(claims)):
 		return 0
 	case f.Track == review.L2:
 		return 1
@@ -44,12 +46,12 @@ func render(path, out string) error {
 	for index, group := range []string{"Core-Claim Breakers", "Methodological, Assumption & Field-Positioning Concerns", "Clarity & Presentation Questions", "Minor Technical Issues"} {
 		fmt.Fprintf(&b, "## %s\n\n", group)
 		count := 0
-		if index == 1 && len(a.PriorIDs) > 0 {
+		if index == 1 && a.Dossier != "" {
 			fmt.Fprintf(&b, "### Domain & Baseline Dossier\n\n%s\n\n", html.EscapeString(a.Dossier))
 			count++
 		}
 		for _, f := range slices.Concat(a.Findings, a.Clarity) {
-			if impact(f) != index {
+			if impact(f, a.Claims) != index {
 				continue
 			}
 			count++
