@@ -83,7 +83,7 @@ func (s session) tools() json.RawMessage {
 	}
 	add("read_section", "Read a section by outline title. Continue with read_lines if clipped.", "title", "title")
 	add("read_lines", "Read numbered lines inclusive. Omit file for manuscript or use inventory path.", "file start end")
-	add("search_text", "Find literal text. Omit file for manuscript. Optional start line and context lines before/after each hit (default 2 for up to 10 hits, otherwise 0).", "q file start context", "q")
+	add("search_text", "Find literal text. Omit file for the manuscript, or set file to an inventory file or directory path to search its text files recursively. Optional start line and context lines before/after each hit (default 2 for up to 10 hits, otherwise 0).", "q file start context", "q")
 	add("inspect_figure", "Inspect the PNG for a figure or table by inventory ID.", "id", "id")
 	add("inspect_page", "Render and inspect a 1-based PDF page as PNG for garbled formulas, proofs, or uncaptioned figures/tables.", "page", "page")
 	add("inspect_pdf_vectors", "Extract vector plot curves, RGB colors, and axis gridlines from a 1-based PDF page. Stages full coordinates at pdf/page_<N>_vectors.json for run_python and returns a compact summary.", "page", "page")
@@ -131,11 +131,45 @@ func (s session) lines(file, q string, start, end int, radius *int, limit int) (
 	lines := s.p.Lines
 	if file != "" && file != "manuscript" {
 		text, ok := s.files[file]
+		if !ok && q != "" {
+			return s.searchDirectory(file, q, start, end, radius, limit)
+		}
 		if !ok || !utf8.ValidString(text) {
-			return "", errors.New("unknown or binary file")
+			return "", fmt.Errorf("unknown or binary file %q; use an exact inventory path or omit file for the manuscript", file)
 		}
 		lines = strings.Split(text, "\n")
 	}
+	return lineWindow(lines, q, start, end, radius, limit)
+}
+
+// Directory searches stay within the staged inventory and share one output budget.
+func (s session) searchDirectory(dir, q string, start, end int, radius *int, limit int) (string, error) {
+	prefix := strings.TrimSuffix(dir, "/") + "/"
+	var b strings.Builder
+	found := false
+	for _, name := range slices.Sorted(maps.Keys(s.files)) {
+		if !strings.HasPrefix(name, prefix) || !utf8.ValidString(s.files[name]) {
+			continue
+		}
+		found = true
+		text, err := lineWindow(strings.Split(s.files[name], "\n"), q, start, end, radius, limit-b.Len())
+		if err != nil {
+			return "", err
+		}
+		if text != "" {
+			fmt.Fprintf(&b, "%s\n%s", name, text)
+			if b.Len() >= limit {
+				break
+			}
+		}
+	}
+	if !found {
+		return "", fmt.Errorf("no text file or directory %q in inventory; omit file for the manuscript", dir)
+	}
+	return clip(b.String(), limit), nil
+}
+
+func lineWindow(lines []string, q string, start, end int, radius *int, limit int) (string, error) {
 	start = max(1, start)
 	if end <= 0 || end > len(lines) {
 		end = len(lines)

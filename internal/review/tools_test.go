@@ -194,3 +194,17 @@ func TestLongSectionAndExhaustedContext(t *testing.T) {
 		t.Fatal(text, err)
 	}
 }
+
+func TestSearchInventoryDirectory(t *testing.T) {
+	s := session{files: map[string]string{"src/a.py": "first\nTARGET", "src/lib/b.py": "target\nlast", "src2/x": "target", "src/binary": "\xfftarget"}}
+	text, _, err := s.tool(t.Context(), toolCall("find", "search_text", `{"file":"src/","q":"target","context":0}`))
+	if err != nil || text != "src/a.py\n2: TARGET\nsrc/lib/b.py\n1: target\n" {
+		t.Fatal(text, err)
+	}
+	if _, err := s.lines("absent", "target", 1, 0, nil, 100); err == nil {
+		t.Fatal("unknown directory treated as an empty result")
+	}
+	if text, err := s.lines("src", "target", 1, 0, nil, 16); err != nil || !strings.HasSuffix(text, "[clipped]") || strings.Contains(text, "b.py") {
+		t.Fatal(text, err)
+	}
+}
