@@ -1,6 +1,7 @@
 package review
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,6 +15,15 @@ import (
 	"github.com/Mila/Holmes/internal/llm"
 	"github.com/Mila/Holmes/internal/paper"
 )
+
+func (s session) verify(ctx context.Context, client *llm.Client, a *Artifact, traces *[]Trace, brief string) error {
+	v, err := s.newVerifier(ctx, client, a.Claims, brief)
+	if err != nil {
+		return err
+	}
+	v.submit(a.Findings)
+	return v.finish(a, traces)
+}
 
 func TestSkepticalVerification(t *testing.T) {
 	p := paper.Bundle{Lines: []string{"The treatment improved accuracy.", "Appendix", "Ablation results are reported here."}, Sections: []paper.Section{{Title: "Appendix", Start: 2, End: 3}}}
@@ -175,6 +185,8 @@ func TestAnchoredPDFLineWrapAndSuperscript(t *testing.T) {
 }
 
 func TestVerifierBoundedConcurrency(t *testing.T) {
+	t.Setenv("HOLMES_VERIFIER_CONCURRENCY", "")
+	ready := make(chan struct{})
 	var inFlight, maxInFlight atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cur := inFlight.Add(1)
@@ -184,7 +196,18 @@ func TestVerifierBoundedConcurrency(t *testing.T) {
 				break
 			}
 		}
-		time.Sleep(40 * time.Millisecond)
+		if cur == 12 {
+			select {
+			case <-ready:
+			default:
+				close(ready)
+			}
+		}
+		select {
+		case <-ready:
+		case <-time.After(3 * time.Second):
+			t.Error("expected 12 concurrent verifiers")
+		}
 		inFlight.Add(-1)
 		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"outcome\":\"unresolved\",\"reason\":\"checked\"}"}}]}`)
 	}))
@@ -196,7 +219,7 @@ func TestVerifierBoundedConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := make([]string, 6)
+	lines := make([]string, 15)
 	var findings []harness.Finding
 	for i := range lines {
 		lines[i] = fmt.Sprintf("Claim number %d", i+1)
@@ -208,7 +231,7 @@ func TestVerifierBoundedConcurrency(t *testing.T) {
 	if err := s.verify(t.Context(), client, &a, &traces, s.brief()); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.Findings) != 6 || len(traces) != 6 || maxInFlight.Load() < 2 || maxInFlight.Load() > verifierConcurrency {
+	if len(a.Findings) != len(lines) || len(traces) != len(lines) || maxInFlight.Load() != 12 {
 		t.Fatalf("unexpected concurrency result: findings=%d traces=%d maxInFlight=%d", len(a.Findings), len(traces), maxInFlight.Load())
 	}
 	for i, f := range a.Findings {

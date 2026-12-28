@@ -47,17 +47,22 @@ func ground(ctx context.Context, p paper.Bundle, g *graph.Graph) ([]graph.Node, 
 	stats := Grounding{Queries: len(queries), Hits: map[string]int{}, Matches: map[string]int{}}
 	rows := make([][]graph.Node, len(queries))
 	errs := make([]error, len(queries))
+	const workers = 6
+	search := g.NewSearchSession()
 	var wg sync.WaitGroup
-	for k := 0; k < min(3, len(queries)); k++ {
+	for k := 0; k < min(workers, len(queries)); k++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for i := k; i < len(queries); i += 3 {
-				rows[i], errs[i] = g.Search(ctx, p.Date, queries[i])
+			for i := k; i < len(queries) && ctx.Err() == nil; i += workers {
+				rows[i], errs[i] = search.Search(ctx, p.Date, queries[i])
 			}
 		}()
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, stats, err
+	}
 	var records []graph.Node
 	for i, hits := range rows {
 		if errs[i] != nil {

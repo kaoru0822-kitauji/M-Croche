@@ -122,7 +122,17 @@ func connect(p endpoint, key string) (*Client, error) {
 	return &Client{pin: p, key: key, Effort: os.Getenv("HOLMES_REASONING_EFFORT")}, nil
 }
 
-var transport = &http.Client{Timeout: 6 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var transport = func() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConns = 64
+	t.MaxIdleConnsPerHost = 32
+	t.IdleConnTimeout = 90 * time.Second
+	return &http.Client{
+		Transport:     t,
+		Timeout:       6 * time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}()
 
 func NewReviewer(name, vision string) (*Client, error) {
 	if vision != "auto" && vision != "on" && vision != "off" {

@@ -183,13 +183,6 @@ func (p *Bundle) index(text, dir string) error {
 			}
 		}
 		img = ""
-		if f.Path == "" && p.Parser == "pdftotext" {
-			var err error
-			f.Path, err = pagePNG(dir, page+1)
-			if err != nil {
-				return fmt.Errorf("render page %d: %w", page+1, err)
-			}
-		}
 		if strings.HasPrefix(id, "table") {
 			p.Tables = append(p.Tables, f)
 		} else {

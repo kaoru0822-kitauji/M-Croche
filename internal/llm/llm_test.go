@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestChat(t *testing.T) {
@@ -109,5 +110,12 @@ func TestDecodeSingleObject(t *testing.T) {
 		if err := Decode(s, &struct{}{}); err == nil {
 			t.Errorf("accepted %q", s)
 		}
+	}
+}
+
+func TestKeepAlivePool(t *testing.T) {
+	pool := transport.Transport.(*http.Transport)
+	if pool.DisableKeepAlives || pool.MaxIdleConns != 64 || pool.MaxIdleConnsPerHost != 32 || pool.IdleConnTimeout != 90*time.Second {
+		t.Fatal("unexpected chat connection pool settings")
 	}
 }

@@ -59,7 +59,7 @@ func run(args []string) error {
 	case "review", "stream":
 		var input string
 		stream := args[0] == "stream"
-		spec := f.String("panel-models", "", "comma-separated role=model[@effort] assignments for proof,methodology,code,literature,verifier")
+		spec := f.String("panel-models", "", "comma-separated role=model[@effort] assignments for claimmap,proof,methodology,code,literature,verifier")
 		offline := f.Bool("offline", false, "use only local literature and cached prior papers")
 		out := f.String("out", "", "run directory")
 		reviewer := f.String("reviewer-model", "minimax-m4", "reviewer endpoint name")
@@ -96,6 +96,12 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
+		// An explicit global effort also pins the map unless the panel overrides it.
+		f.Visit(func(option *flag.Flag) {
+			if option.Name == "reasoning-effort" && members["ClaimMap"] == nil {
+				members["ClaimMap"] = client
+			}
+		})
 		c := loop.Config{Panel: members, Offline: *offline, GraphOnly: graphOnly, HarnessOnly: harnessOnly, FromVersion: *fromVersion, Ungated: ungated, Root: *out, Block: block, Reviewer: client}
 		if !stream {
 			p, err := paper.Load(input)

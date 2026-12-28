@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Mila/Holmes/internal/store"
@@ -162,10 +163,52 @@ func transientProviderErr(ctx context.Context, err error) bool {
 		return true
 	}
 	var se httpStatusError
-	return errors.As(err, &se) && (se.code == http.StatusTooManyRequests || se.code >= 500)
+	return errors.As(err, &se) && (se.code == http.StatusTooManyRequests || se.code >= 500 && se.code < 600)
+}
+
+// A SearchSession shares live provider health only within one review.
+type SearchSession struct {
+	g        *Graph
+	mu       sync.Mutex
+	failures map[string]int
+}
+
+const failureLimit = 3
+
+func (g *Graph) NewSearchSession() *SearchSession {
+	return &SearchSession{g: g, failures: make(map[string]int)}
+}
+
+func (s *SearchSession) open(provider string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failures[provider] >= failureLimit
+}
+
+// Only live completions affect the streak. In-flight successes cannot reset
+// an already-open circuit.
+func (s *SearchSession) record(provider string, transient bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failures[provider] >= failureLimit {
+		return
+	}
+	if transient {
+		s.failures[provider]++
+	} else {
+		s.failures[provider] = 0
+	}
 }
 
 func (g *Graph) Search(ctx context.Context, date, q string) ([]Node, error) {
+	return g.NewSearchSession().Search(ctx, date, q)
+}
+
+func (s *SearchSession) Search(ctx context.Context, date, q string) ([]Node, error) {
+	g := s.g
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !valid(date) || strings.TrimSpace(q) == "" || len(q) > 1024 {
 		return nil, errors.New("invalid literature query")
 	}
@@ -175,7 +218,10 @@ func (g *Graph) Search(ctx context.Context, date, q string) ([]Node, error) {
 		if base == "" {
 			base = "https://api." + provider + ".org/works"
 		}
-		rows, err := g.provider(ctx, provider, base, date, q)
+		rows, err := s.provider(ctx, provider, base, date, q)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
 			if transientProviderErr(ctx, err) {
 				log.Printf("literature %s query skipped: %v", provider, err)
@@ -191,7 +237,8 @@ func (g *Graph) Search(ctx context.Context, date, q string) ([]Node, error) {
 	return hits, nil
 }
 
-func (g *Graph) provider(ctx context.Context, name, base, date, q string) ([]Node, error) {
+func (s *SearchSession) provider(ctx context.Context, name, base, date, q string) ([]Node, error) {
+	g := s.g
 	params := url.Values{"query.bibliographic": {q}, "rows": {"4"}}
 	if name == "openalex" {
 		params = url.Values{"search": {q}, "per_page": {"4"}}
@@ -206,9 +253,17 @@ func (g *Graph) provider(ctx context.Context, name, base, date, q string) ([]Nod
 		return nil, err
 	}
 	// Offline runs can replay the original dated metadata without contacting a provider.
-	if g.Offline {
+	if g.Offline || s.open(name) {
 		return nil, nil
 	}
+	hits, err := fetchWorks(ctx, name, target, date, file)
+	if ctx.Err() == nil {
+		s.record(name, transientProviderErr(ctx, err))
+	}
+	return hits, err
+}
+
+func fetchWorks(ctx context.Context, name, target, date, file string) ([]Node, error) {
 	deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(deadline, http.MethodGet, target, nil)
@@ -223,7 +278,7 @@ func (g *Graph) provider(ctx context.Context, name, base, date, q string) ([]Nod
 	if res.StatusCode != 200 {
 		return nil, httpStatusError{provider: name, code: res.StatusCode}
 	}
-	raw, err = io.ReadAll(io.LimitReader(res.Body, 2<<20))
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 2<<20))
 	if err != nil {
 		return nil, err
 	}

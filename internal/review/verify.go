@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -174,8 +176,6 @@ func (a *Artifact) indexAnchors(p paper.Bundle) {
 	}
 }
 
-const verifierConcurrency = 4
-
 const (
 	L1 = "l1_flaw"
 	L2 = "l2_critique"
@@ -215,63 +215,133 @@ func (d *Decision) adjudicate(f harness.Finding, claims ClaimMap, steps int, pyt
 	}
 }
 
-func (s session) verify(ctx context.Context, client *llm.Client, a *Artifact, traces *[]Trace, brief string) error {
-	s.verifier = true
-	type result struct {
-		tr       Trace
-		d        Decision
-		friction []Friction
-		steps    int
+// Give anchors priority over surrounding context when windows exceed 80 lines.
+func anchorWindows(lines []string, anchors []int) string {
+	anchors = slices.Clone(anchors)
+	slices.Sort(anchors)
+	anchors = slices.Compact(anchors)
+	selected := make(map[int]bool)
+	for distance := 0; distance <= 4 && len(selected) < 80; distance++ {
+		for _, n := range anchors {
+			for _, line := range []int{n - distance, n + distance} {
+				if line >= 1 && line <= len(lines) && len(selected) < 80 {
+					selected[line] = true
+				}
+			}
+		}
 	}
-	results := make([]result, len(a.Findings))
-	err := judgeAll(ctx, len(a.Findings), &a.Online, func(ctx context.Context, i int, meter *llm.Usage) error {
-		f := a.Findings[i]
-		if f.CheckID != "" {
-			return nil
-		}
-		if f.Status == "refuted" || !anchored(f, s.p.Lines) {
-			results[i].d = Decision{Claim: f.Claim, Outcome: "dropped", Reason: "refuted or unanchored"}
-			return nil
-		}
-		panel := s
-		panel.files = maps.Clone(s.files)
-		panel.python = f.Category != "citation" && f.Category != "novelty"
-		raw, _ := json.Marshal(f)
-		lines, _ := panel.lines("", "", max(1, f.Lines[0]-3), f.Lines[0]+4)
-		tr := Trace{Specialist: "Verifier", Start: time.Now()}
-		task := challenge
-		if track(f.Category) == L2 {
-			task = critic + VenueCriteria(s.p.Venue, s.p.Rules)
-			tr.Specialist = "Anti-Nitpick Critic"
-		}
-		var local Artifact
-		var d Decision
-		msgs, steps, executed, err := panel.ask(ctx, client, task+verdict, brief+"\nCandidate "+string(raw)+"\n"+lines, &local, func(content string) bool {
-			d = Decision{}
-			return llm.Decode(content, &d) == nil && d.Reason != "" && slices.Contains([]string{"verified", "disproved", "unresolved", "clarity"}, d.Outcome)
-		})
-		meter.Add(local.Online)
-		if err != nil {
-			return err
-		}
-		tr.Messages = msgs
-		tr.Model, tr.Effort, tr.Usage = client.Model(), client.Effort, local.Online
-		tr.End = time.Now()
-		d.adjudicate(f, a.Claims, steps, panel.python, executed, panel.leanVerified)
-		results[i] = result{tr: tr, d: d, friction: local.Friction, steps: steps}
-		return nil
-	})
+	return numberedWindows(lines, slices.Sorted(maps.Keys(selected)), 0, 1, len(lines), readLimit)
+}
+
+type verification struct {
+	tr       Trace
+	d        Decision
+	friction []Friction
+	steps    int
+}
+
+type verifier struct {
+	session
+	pool    *judgmentPool
+	client  *llm.Client
+	claims  ClaimMap
+	brief   string
+	results map[string]*verification
+	done    atomic.Int64
+}
+
+func (s session) newVerifier(ctx context.Context, c *llm.Client, claims ClaimMap, brief string) (*verifier, error) {
+	pool, err := newJudgmentPool(ctx)
 	if err != nil {
-		return fmt.Errorf("verifier: %w", err)
+		return nil, err
 	}
+	s.vision, s.verifier = c.Vision(), true
+	return &verifier{session: s, pool: pool, client: c, claims: claims, brief: brief, results: make(map[string]*verification)}, nil
+}
+
+// The exact candidate sent to the model identifies the judgment. A later
+// stronger submission needs its own decision, never a stale weaker verdict.
+func candidateKey(f harness.Finding) string {
+	raw, _ := json.Marshal(f)
+	return string(raw)
+}
+
+func (v *verifier) submit(findings []harness.Finding) {
+	for _, f := range findings {
+		if f.CheckID != "" {
+			continue
+		}
+		raw := candidateKey(f)
+		if v.results[raw] != nil {
+			continue
+		}
+		r := new(verification)
+		v.results[raw] = r
+		if f.Status == "refuted" || !anchored(f, v.p.Lines) {
+			r.d = Decision{Claim: f.Claim, Outcome: "dropped", Reason: "refuted or unanchored"}
+			continue
+		}
+		v.pool.submit(func(ctx context.Context) error {
+			if err := v.check(ctx, f, raw, r); err != nil {
+				return fmt.Errorf("verifier: %w", err)
+			}
+			if n := v.done.Add(1); n%5 == 0 {
+				log.Printf("verifier progress (%d checked)", n)
+			}
+			return nil
+		})
+	}
+}
+
+func (v *verifier) check(ctx context.Context, f harness.Finding, raw string, r *verification) error {
+	panel := v.session
+	panel.files = maps.Clone(v.files)
+	panel.python = f.Category != "citation" && f.Category != "novelty"
+	lines := anchorWindows(v.p.Lines, f.Lines)
+	tr := &r.tr
+	tr.Specialist, tr.Start = "Verifier", time.Now()
+	task := challenge
+	if track(f.Category) == L2 {
+		task = critic + VenueCriteria(v.p.Venue, v.p.Rules)
+		tr.Specialist = "Anti-Nitpick Critic"
+	}
+	var local Artifact
+	var d Decision
+	msgs, steps, executed, err := panel.ask(ctx, v.client, task+verdict, v.brief+"\nCandidate "+raw+"\n"+lines, &local, func(content string) bool {
+		d = Decision{}
+		return llm.Decode(content, &d) == nil && d.Reason != "" && slices.Contains([]string{"verified", "disproved", "unresolved", "clarity"}, d.Outcome)
+	})
+	tr.Usage = local.Online
+	if err != nil {
+		return err
+	}
+	tr.Messages = msgs
+	tr.Model, tr.Effort = v.client.Model(), v.client.Effort
+	tr.End = time.Now()
+	d.adjudicate(f, v.claims, steps, panel.python, executed, panel.leanVerified)
+	r.d, r.friction, r.steps = d, local.Friction, steps
+	return nil
+}
+
+func (v *verifier) finish(a *Artifact, traces *[]Trace) error {
+	err := v.pool.wait()
+	// Charge all work, including superseded submissions, in a stable order.
+	for _, key := range slices.Sorted(maps.Keys(v.results)) {
+		a.Online.Add(v.results[key].tr.Usage)
+	}
+	if err != nil {
+		return err
+	}
+	log.Printf("verifier done (%d checked)", v.done.Load())
 	kept := make([]harness.Finding, 0, len(a.Findings))
-	for i, f := range a.Findings {
+	for _, f := range a.Findings {
+		key := candidateKey(f)
 		f.Track = track(f.Category)
 		if f.CheckID != "" {
 			kept = append(kept, f)
 			continue
 		}
-		r := results[i]
+		r := v.results[key]
 		d := r.d
 		a.Verification = append(a.Verification, d)
 		if d.Outcome == "dropped" {

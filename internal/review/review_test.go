@@ -29,24 +29,29 @@ func TestPanelDisagreement(t *testing.T) {
 	}
 }
 
-func TestMergeDistinctCategories(t *testing.T) {
-	var a Artifact
-	f := harness.Finding{Category: "math", Claim: "Reported estimate", Lines: []int{2}, Status: "unresolved"}
-	merge(&a, f)
-	f.Category = "code_align"
-	f.Status, f.EvidenceType = "verified", "code_rerun"
-	merge(&a, f)
-	if len(a.Findings) != 2 || len(a.Friction) != 0 || a.Findings[1].Category != "code_align" {
-		t.Fatal(a)
-	}
-	f.Lines = []int{7}
-	f.Status, f.EvidenceType = "unresolved", "quote"
-	merge(&a, f)
-	f.Category = "math"
-	f.Status, f.CheckID = "verified", "numeric-check"
-	merge(&a, f)
-	if len(a.Findings) != 2 || len(a.Friction) != 2 || a.Findings[0].CheckID != f.CheckID || a.Findings[1].EvidenceType != "code_rerun" || a.Findings[1].Status != "verified" {
-		t.Fatal(a)
+func TestMergeAcrossCategories(t *testing.T) {
+	for _, tc := range []struct {
+		category, claim string
+		left, right     []int
+		merge           bool
+	}{
+		{"code_align", "the reported estimate differs", []int{2}, []int{2}, true},
+		{"numeric", "different calculation", []int{2, 3, 4}, []int{4, 2}, true},
+		{"numeric", "different calculation", []int{2}, []int{2}, false},
+		{"numeric", "different calculation", []int{2, 3}, []int{2, 2}, false},
+		{"numeric", "reported estimate differs", []int{2}, []int{7}, false},
+		{"methodology", "reported estimate differs", []int{2, 3}, []int{2, 3}, false},
+	} {
+		weak := harness.Finding{Category: "math", Claim: "reported estimate differs", Lines: tc.left, Status: "verified"}
+		strong := harness.Finding{Category: tc.category, Claim: tc.claim, Lines: tc.right, Status: "verified", EvidenceType: "code_rerun"}
+		for _, pair := range [][2]harness.Finding{{weak, strong}, {strong, weak}} {
+			var a Artifact
+			merge(&a, pair[0])
+			merge(&a, pair[1])
+			if tc.merge && (len(a.Findings) != 1 || !executionEvidence(a.Findings[0])) || !tc.merge && len(a.Findings) != 2 {
+				t.Fatal(tc, a.Findings)
+			}
+		}
 	}
 }
 
@@ -69,14 +74,21 @@ func TestSpecialistToolTurns(t *testing.T) {
 			return
 		}
 		n := len(req.Messages)
-		if n <= 2*SpecialistRounds {
+		rounds := SpecialistRounds
+		if strings.HasPrefix(req.Messages[0].Content, "Code-Forensics reviewer") {
+			rounds = 10
+			if !strings.Contains(req.Messages[0].Content, "hyperparameter") {
+				t.Error("missing manuscript assignment")
+			}
+		}
+		if n <= 2*rounds {
 			if !strings.Contains(string(req.Tools), "query_graph") || !strings.Contains(string(req.Tools), "search_text") {
 				t.Error("missing read-only tools")
 			}
 			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"%d","type":"function","function":{"name":"search_text","arguments":"{\"q\":\"claim\"}"}}]}}]}`, n)
 			return
 		}
-		if n != 2*SpecialistRounds+3 || len(req.Tools) != 0 {
+		if n != 2*rounds+3 || len(req.Tools) != 0 {
 			t.Error("expected final JSON-only turn")
 		}
 		answer := `{"findings":[]}`
@@ -120,7 +132,11 @@ func TestSpecialistToolTurns(t *testing.T) {
 		if tr.Specialist != []string{"Literature", "Proof", "Code-Forensics", "Methodology"}[i] || strings.Contains(tr.Messages[1].Content, "late evidence") {
 			t.Fatal("unexpected role or full text in prompt", tr.Specialist)
 		}
-		if len(tr.Messages) != 2*SpecialistRounds+4 || tr.Messages[3].Role != "tool" || tr.Messages[5].Content != "1: Claim\n" {
+		rounds := SpecialistRounds
+		if tr.Specialist == "Code-Forensics" {
+			rounds = 10
+		}
+		if len(tr.Messages) != 2*rounds+4 || tr.Messages[3].Role != "tool" || tr.Messages[5].Content != "1: Claim\n2: \n3: \n" {
 			t.Error(tr)
 		}
 	}
@@ -187,17 +203,23 @@ func TestForensicToolsAndHiddenText(t *testing.T) {
 			if !strings.Contains(string(req.Tools), "inspect_pdf_vectors") {
 				t.Error("missing inspect_pdf_vectors tool")
 			}
-			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"v1","type":"function","function":{"name":"inspect_pdf_vectors","arguments":"{\"page\":1}"}}]}}]}`)
-			return
-		}
-		if strings.HasPrefix(req.Messages[0].Content, "Proof reviewer") && len(req.Messages) == 4 {
-			if !strings.Contains(req.Messages[3].Content, `"sandbox_file":"pdf/page_1_vectors.json"`) {
-				t.Errorf("unexpected vector summary: %s", req.Messages[3].Content)
+			calls := []llm.Call{
+				toolCall("v1", "inspect_pdf_vectors", `{"page":1}`),
+				toolCall("r1", "read_lines", `{"file":"pdf/page_1_vectors.json"}`),
 			}
-			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"p1","type":"function","function":{"name":"run_python","arguments":"{\"code\":\"import json; d=json.load(open('pdf/page_1_vectors.json')); print(len(d['streams'][0]['curves'][0]['points']), open('figures/fig1.png','rb').read(4), open('data.xlsx','rb').read(2))\"}"}}]}}]}`)
+			if strings.HasPrefix(req.Messages[0].Content, "Proof reviewer") {
+				calls = append(calls, toolCall("p1", "run_python", `{"code":"import json; d=json.load(open('pdf/page_1_vectors.json')); print(len(d['streams'][0]['curves'][0]['points']), open('figures/fig1.png','rb').read(4), open('data.xlsx','rb').read(2))"}`))
+			} else if !strings.Contains(req.Messages[0].Content, "20 tool rounds") {
+				t.Error("attachments should retain the full code review budget")
+			}
+			raw, _ := json.Marshal(calls)
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":%s}}]}`, raw)
 			return
 		}
 		if strings.HasPrefix(req.Messages[0].Content, "Proof reviewer") && len(req.Messages) == 6 {
+			if !strings.Contains(req.Messages[3].Content, `"sandbox_file":"pdf/page_1_vectors.json"`) || !strings.Contains(req.Messages[4].Content, `"curves"`) {
+				t.Errorf("unexpected vector summary or staged file: %s %s", req.Messages[3].Content, req.Messages[4].Content)
+			}
 			if !strings.Contains(req.Messages[5].Content, "5 b'\\x89PNG' b'PK'") {
 				t.Errorf("python could not read staged vector/figure/xlsx files: %s", req.Messages[5].Content)
 			}

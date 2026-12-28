@@ -84,6 +84,8 @@ func TestFullPDF(t *testing.T) {
 			t.Skip("requires Poppler")
 		}
 	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("HOLMES_PDF_PARSER", "pdftotext")
 	p, err := Load("../../testdata/real_smoke/c")
 	if err != nil {
@@ -92,13 +94,24 @@ func TestFullPDF(t *testing.T) {
 	if len(p.Lines) < 500 || len(p.Sections) < 5 || len(p.Tables) < 2 || len(p.Figures) < 4 || len(p.References) < 10 || p.Sections[len(p.Sections)-1].End != len(p.Lines) {
 		t.Fatal("incomplete extraction")
 	}
-	file, err := os.Open(p.Figures[0].Path)
+	f := p.Figures[0]
+	if f.Path != "" || f.Page < 1 {
+		t.Fatal(f)
+	}
+	if _, err := os.Stat(f.PNGPath(p.PDFDir)); !os.IsNotExist(err) {
+		t.Fatal("page rendered at load", err)
+	}
+	path, err := PagePNG(p.PDFDir, f.Page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	if _, err := png.DecodeConfig(file); err != nil {
-		t.Fatal(err)
+	if cfg, err := png.DecodeConfig(file); err != nil || max(cfg.Width, cfg.Height) != 1024 {
+		t.Fatal(cfg, err)
 	}
 }
 
@@ -130,7 +143,7 @@ func TestEmbeddedFormFeedNotPageBreak(t *testing.T) {
 	if err := p.index(text, dir); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Figures) != 1 || p.Figures[0].Path != want {
+	if len(p.Figures) != 1 || p.Figures[0].Page != 2 || p.Figures[0].PNGPath(dir) != want {
 		t.Fatalf("expected page-2.png, got %+v", p.Figures)
 	}
 }
