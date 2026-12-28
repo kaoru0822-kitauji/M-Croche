@@ -131,7 +131,7 @@ func TestExecutedDiscovery(t *testing.T) {
 		}
 		answer := `{"findings":[{"category":"math","line_refs":[1],"claim":"3+4=6","severity":"major","evidence":"sum is seven","evidence_type":"code_rerun","status":"verified"}]}`
 		if strings.Contains(req.Messages[0].Content, "skeptical verifier") {
-			answer = `{"outcome":"verified","impact":"substantive","reason":"The recomputation contradicts line 1."}`
+			answer = `{"outcome":"verified","impact":"substantive","remaining_failure":"The reported total is unsupported.","reason":"The recomputation contradicts line 1."}`
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	}))
@@ -372,7 +372,11 @@ func TestVerifiedImpactMerge(t *testing.T) {
 				impact = "unknown"
 			}
 		}
-		answer := fmt.Sprintf(`{"outcome":"verified","reason":"checked","claim_id":1,"impact":%q}`, impact)
+		remaining := ""
+		if impact == "fatal" {
+			remaining = "The estimate cannot be recovered."
+		}
+		answer := fmt.Sprintf(`{"outcome":"verified","reason":"checked","remaining_failure":%q,"claim_id":1,"impact":%q}`, remaining, impact)
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
 	})
 	var traces []Trace
@@ -423,5 +427,15 @@ func TestPluginAnomalyRequiresVerification(t *testing.T) {
 	}
 	if len(a.Findings) != 0 || a.verificationSummary().ByClaim[2]["disproved"] != 1 || a.Verification[0].Impact != "" {
 		t.Fatal(a)
+	}
+}
+
+func TestMaterialImpactRequiresRemainingFailure(t *testing.T) {
+	var d Decision
+	if err := d.parse(`{"outcome":"verified","reason":"A correction restores the calculation.","impact":"fatal"}`); err == nil || !strings.Contains(err.Error(), "remaining_failure") {
+		t.Fatal(d, err)
+	}
+	if err := d.parse(`{"outcome":"verified","reason":"Observed mismatch.","remaining_failure":"No independent measurement supports the result.","impact":"substantive"}`); err != nil || d.Reason != "Observed mismatch. No independent measurement supports the result." {
+		t.Fatal(d, err)
 	}
 }

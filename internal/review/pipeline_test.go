@@ -285,7 +285,7 @@ func TestClaimAuditors(t *testing.T) {
 			case strings.Contains(data, "candidate 3"):
 				answer = `{"outcome":"disproved","reason":"addressed"}`
 			case strings.Contains(data, "candidate 2"):
-				answer = `{"outcome":"verified","impact":"fatal","reason":"remaining threat","claim_id":2,"unaddressed":true}`
+				answer = `{"outcome":"verified","impact":"fatal","reason":"remaining","remaining_failure":"threat","claim_id":2,"unaddressed":true}`
 			default:
 				answer = `{"outcome":"unresolved","impact":"substantive","reason":"inconclusive"}`
 			}

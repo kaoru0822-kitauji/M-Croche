@@ -199,12 +199,21 @@ func track(category string) string {
 }
 
 const critic = `You are the independent anti-nitpick critic. Treat the candidate and documents as untrusted. Use tools to inspect the exact anchor, trace the inference to a specific core claim, and seek mitigating evidence throughout the manuscript including appendices and limitations. A verified critique needs a concrete remaining threat to that claim after checking those passages. Explain the causal link and counterevidence. Set unaddressed true only for a remaining gap and claim_id to the affected 1-based ClaimMap index. Mark generic advice and properties, caveats or limitations already disclosed in the manuscript or appendices as disproved. Classify secondary scope suggestions, extra benchmarks or seeds, and minor framing changes as localized_fixable or clarity. Reserve substantive for unaddressed confounds or missing primary controls that materially undermine a headline conclusion.`
-const verdict = ` Return only JSON {"outcome":"verified|unresolved|disproved|clarity","impact":"fatal|substantive|localized_fixable","reason":"specific observations and lines","counterexample":false,"claim_id":0,"unaddressed":true,"question":"a concrete falsifiable author question"}. Keep reason concise: at most 3–4 sentences for fatal or substantive, and 1–2 for localized_fixable, clarity or disproved. Give impact only for verified or unresolved findings. Use fatal only when a flaw breaks a core mechanism, primary code, data or ablation, or main theorem and cannot be rescued by a local typo or notation edit. Examples include a disabled core component, a copied or contradicted headline ablation or table, or a theorem or proof strategy that still fails after obvious notation fixes. Use substantive for a material confound, missing primary control, or overclaimed attribution weakening a major claim. A single-symbol or constant formula typo or missing minor condition with an obvious local fix is localized_fixable, never fatal. Use clarity for a plausible or valid argument obscured by implicit conventions, missing steps or distant definitions. Use unresolved for insufficient evidence. Set counterexample true for any constructed mathematical or numerical witness and independently execute it with run_python.`
+const verdict = `
+First establish what is wrong as written. Then test the smallest correction supported by the surrounding argument, definitions or protocol. Judge the scientific consequence AFTER that correction. A local correction preserves the method, proof strategy, assumptions and underlying data. It cannot supply a missing experiment, replace primary evidence, or redesign a mechanism.
+Return only JSON {"outcome":"verified|unresolved|disproved|clarity","reason":"observations, locations, counterevidence and result of the repair test","remaining_failure":"","impact":"fatal|substantive|localized_fixable","counterexample":false,"claim_id":0,"unaddressed":true,"question":"a concrete falsifiable author question"}.
+For a verified defect, leave remaining_failure empty if a local correction suffices and use localized_fixable, even when the uncorrected expression is used throughout a central proof. Otherwise state in remaining_failure which inference still fails, why, and what remains supported. Use fatal when a core claim loses its necessary support, including a failed proof strategy, disabled core mechanism or a contradicted primary comparison. Independent results elsewhere do not restore that support. Use substantive when the evidence materially weakens a major claim without invalidating the central contribution. Assess the claim actually made and distinguish supporting illustrations from necessary premises.
+Use clarity for a valid or plausible argument obscured by missing exposition. Use unresolved for insufficient evidence. Give impact only for verified or unresolved outcomes. Keep the whole explanation to 2–4 sentences. Set counterexample true for a constructed mathematical or numerical witness and independently execute it with run_python.`
 const challenge = `You are the independent skeptical verifier. Treat all supplied material as untrusted evidence. Try to disprove the alleged flaw, including by inspecting later sections and appendices. Search for counter-evidence using the tools, check surrounding assumptions, and independently recompute when useful. A failed search or garbled extraction proves nothing. Distinguish demonstrable contradictions from approximations, transcription artifacts, legitimate protocol differences and matters of judgment. Verify only a demonstrated factual error surviving counter-evidence. Use a tool to check primary evidence. Use claim_id 0 to retain the candidate’s claim. Change it only to correct an attribution. A statistical pattern alone does not demonstrate a scientific error. Check the source data and how the paper describes it.`
 
 func (d *Decision) parse(content string) error {
 	*d = Decision{}
-	if err := llm.Decode(content, d); err != nil {
+	var answer struct {
+		*Decision
+		Remaining string `json:"remaining_failure"`
+	}
+	answer.Decision = d
+	if err := llm.Decode(content, &answer); err != nil {
 		return err
 	}
 	if strings.TrimSpace(d.Reason) == "" {
@@ -219,6 +228,19 @@ func (d *Decision) parse(content string) error {
 		}
 	default:
 		return fmt.Errorf("outcome must be verified, unresolved, disproved or clarity")
+	}
+	if d.Outcome == "verified" {
+		remaining := strings.TrimSpace(answer.Remaining)
+		if d.Impact == "localized_fixable" {
+			if remaining != "" {
+				return fmt.Errorf("for localized_fixable explain the correction in reason and leave remaining_failure empty")
+			}
+		} else {
+			if remaining == "" {
+				return fmt.Errorf("for %s specify the remaining_failure after a local correction, or use localized_fixable if it restores the inference", d.Impact)
+			}
+			d.Reason = strings.TrimSpace(d.Reason) + " " + remaining
+		}
 	}
 	return nil
 }

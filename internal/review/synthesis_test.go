@@ -31,6 +31,9 @@ func TestSynthesisSchema(t *testing.T) {
 	} {
 		for _, n := range []int{0, 1, tc.max, tc.max + 1} {
 			input := strings.Replace(validSynthesis, fmt.Sprintf("%q:%d", tc.field, tc.value), fmt.Sprintf("%q:%d", tc.field, n), 1)
+			if tc.field == "overall" && n >= 1 && n <= 10 {
+				input = strings.Replace(input, "Weak Reject", recommendationByScore[n-1], 1)
+			}
 			_, err := a.parseSynthesis(input)
 			if (err == nil) != (n == 1 || n == tc.max) {
 				t.Errorf("%s=%d: %v", tc.field, n, err)
@@ -39,7 +42,7 @@ func TestSynthesisSchema(t *testing.T) {
 	}
 	for _, change := range [][2]string{
 		{`"Claim 1"`, `"F1","F3"`}, {`"Claim 1"`, `"Q2"`}, {`"Claim 1"`, `"Claim 3"`},
-		{`"Claim 1"`, `"prior-id","unknown"`}, {`"Claim 1"`, ""}, {"Weak Reject", "Perhaps"},
+		{`"Claim 1"`, `"prior-id","unknown"`}, {`"Claim 1"`, ""}, {"Weak Reject", "Perhaps"}, {"Weak Reject", "Reject"},
 		{"A proposed mechanism", " "}, {"Its scope exceeds the evidence.", ""}, {"The premise is unsupported.", " "},
 		{`"rationales":[{"reason":"The premise is unsupported.","cited_ids":["Claim 1"]}]`, `"rationales":[]`},
 		{`"soundness":1,`, ""}, {`"confidence":5`, `"confidence":2.5`}, {`"overall":4`, `"overall":4,"extra":1`},
@@ -219,7 +222,7 @@ func TestScoreAnchors(t *testing.T) {
 
 func TestTieredSynthesisInput(t *testing.T) {
 	s := session{p: paper.Bundle{Lines: []string{"Concluding remarks", "Scope and limitations."}, Sections: []paper.Section{{Title: "Concluding remarks", Start: 1, End: 2}}}}
-	long := strings.Repeat("界", 801)
+	long := strings.Repeat("界", 801) + " The local correction restores the proof."
 	a := Artifact{Claims: ClaimMap{{Statement: "Claim"}}, Findings: []harness.Finding{
 		{ID: "F1", Status: "verified", Severity: "major", Impact: "localized_fixable"},
 		{ID: "F2", Status: "verified", Severity: "major", Track: L1, Impact: "fatal"},
@@ -254,12 +257,11 @@ func TestTieredSynthesisInput(t *testing.T) {
 	for _, tc := range []struct {
 		items []synthesisFinding
 		id    string
-		limit int
 	}{
-		{in.Fatal, "F2", 800}, {in.Substantive, "F3", 600}, {in.Unresolved, "F4", 400}, {in.Localized, "F1", 250}, {in.Clarity, "Q1", 250},
+		{in.Fatal, "F2"}, {in.Substantive, "F3"}, {in.Unresolved, "F4"}, {in.Localized, "F1"}, {in.Clarity, "Q1"},
 	} {
-		if len(tc.items) == 0 || tc.items[0].ID != tc.id || tc.items[0].Evidence != strings.Repeat("界", tc.limit) {
-			t.Errorf("wrong tier or clipping for %s", tc.id)
+		if len(tc.items) == 0 || tc.items[0].ID != tc.id || tc.items[0].Evidence != long {
+			t.Errorf("wrong tier or missing evidence for %s", tc.id)
 		}
 	}
 	if strings.Contains(string(raw), `"impact":`) || in.Summary.ByClaim[1]["fatal"] != 1 || in.Summary.ByClaim[1]["localized_fixable"] != 2 {
