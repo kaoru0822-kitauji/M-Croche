@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -46,7 +47,7 @@ func quoteTokens(text string) []string {
 		tokens = append(tokens, w)
 		word.Reset()
 	}
-	runes := []rune(strings.ReplaceAll(text, "-\n", ""))
+	runes := []rune(strings.ReplaceAll(strings.ReplaceAll(text, "\u00ad", ""), "-\n", ""))
 	for i, r := range runes {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) {
 			word.WriteRune(r)
@@ -233,6 +234,7 @@ func (s session) verify(ctx context.Context, client *llm.Client, a *Artifact, tr
 			return nil
 		}
 		panel := s
+		panel.files = maps.Clone(s.files)
 		panel.python = f.Category != "citation" && f.Category != "novelty"
 		raw, _ := json.Marshal(f)
 		lines, _ := panel.lines("", "", max(1, f.Lines[0]-3), f.Lines[0]+4)

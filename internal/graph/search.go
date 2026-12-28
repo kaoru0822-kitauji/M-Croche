@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -139,14 +141,46 @@ func decodeWorks(raw []byte, provider, asOf string) ([]Node, error) {
 	return hits, nil
 }
 
+type httpStatusError struct {
+	provider string
+	code     int
+}
+
+func (e httpStatusError) Error() string {
+	return fmt.Sprintf("%s literature request: HTTP %d", e.provider, e.code)
+}
+
+func transientProviderErr(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	var se httpStatusError
+	return errors.As(err, &se) && (se.code == http.StatusTooManyRequests || se.code >= 500)
+}
+
 func (g *Graph) Search(ctx context.Context, date, q string) ([]Node, error) {
 	if !valid(date) || strings.TrimSpace(q) == "" || len(q) > 1024 {
 		return nil, errors.New("invalid literature query")
 	}
 	var hits []Node
 	for _, provider := range []string{"crossref", "openalex"} {
-		rows, err := g.provider(ctx, provider, "https://api."+provider+".org/works", date, q)
+		base := g.providerBase[provider]
+		if base == "" {
+			base = "https://api." + provider + ".org/works"
+		}
+		rows, err := g.provider(ctx, provider, base, date, q)
 		if err != nil {
+			if transientProviderErr(ctx, err) {
+				log.Printf("literature %s query skipped: %v", provider, err)
+				continue
+			}
 			return nil, err
 		}
 		hits = append(hits, rows...)
@@ -187,7 +221,7 @@ func (g *Graph) provider(ctx context.Context, name, base, date, q string) ([]Nod
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return nil, fmt.Errorf("%s literature request: HTTP %d", name, res.StatusCode)
+		return nil, httpStatusError{provider: name, code: res.StatusCode}
 	}
 	raw, err = io.ReadAll(io.LimitReader(res.Body, 2<<20))
 	if err != nil {

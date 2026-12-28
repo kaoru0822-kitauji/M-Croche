@@ -35,6 +35,9 @@ type Bundle struct {
 	Lines        []string     `json:"paper_lines"`
 	Attachments  []Attachment `json:"attachments"`
 	CodeDir      string       `json:"code_dir,omitempty"`
+	PDFDir       string       `json:"-"`
+	PageCount    int          `json:"page_count,omitempty"`
+	HiddenText   []HiddenSpan `json:"hidden_text,omitempty"`
 }
 
 var validID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
@@ -42,6 +45,7 @@ var validID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 func Load(dir string) (Bundle, error) {
 	var p Bundle
 	var bib []string
+	jsonBytes := 0
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -75,6 +79,23 @@ func Load(dir string) (Bundle, error) {
 				a.Text = string(data)
 			}
 			p.Attachments = append(p.Attachments, a)
+		case ".json", ".jsonl":
+			if strings.EqualFold(name, "paper.json") {
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			if info.Size() > 4<<20 || jsonBytes+int(info.Size()) > 8<<20 {
+				return nil
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			jsonBytes += len(data)
+			p.Attachments = append(p.Attachments, Attachment{Name: name, Text: string(data)})
 		}
 		return nil
 	})
@@ -113,6 +134,9 @@ func Load(dir string) (Bundle, error) {
 			if err != nil {
 				return p, err
 			}
+			p.PDFDir = images
+			p.PageCount = pdfPageCount(b)
+			p.HiddenText = ScanHiddenText(b)
 		}
 		if ext == ".html" {
 			text = htmlText(text)
@@ -139,6 +163,9 @@ func Load(dir string) (Bundle, error) {
 			return p, err
 		}
 		if ext == ".pdf" {
+			if len(p.HiddenText) > 0 {
+				p.stripHiddenText()
+			}
 			// Publish the normalized document separately from the immutable converter output.
 			if err := store.Write(filepath.Join(images, "manuscript.md"), []byte(strings.Join(p.Lines, "\n")+"\n")); err != nil {
 				return p, err

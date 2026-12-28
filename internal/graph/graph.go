@@ -48,11 +48,12 @@ type Result struct {
 	Edges []Edge `json:"edges"`
 }
 type Graph struct {
-	Offline bool
-	dir     string
-	nodes   map[string]Node
-	edges   []Edge
-	index   map[string][]string
+	Offline      bool
+	dir          string
+	nodes        map[string]Node
+	edges        []Edge
+	index        map[string][]string
+	providerBase map[string]string
 }
 
 func load[T any](path string) ([]T, error) {

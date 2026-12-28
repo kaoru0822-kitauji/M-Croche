@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -137,6 +138,7 @@ func (s *session) literature(ctx context.Context, c *llm.Client, a *Artifact) ([
 	}
 	var decodeErr error
 	panel := *s
+	panel.files = maps.Clone(s.files)
 	panel.verifier = true
 	panel.vision = c.Vision()
 	var local Artifact

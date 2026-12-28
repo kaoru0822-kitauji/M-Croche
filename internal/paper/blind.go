@@ -55,5 +55,10 @@ func (p Bundle) Blind() (Bundle, func(string) string) {
 		r.Authors = redact(r.Authors)
 		p.References[i] = r
 	}
+	p.HiddenText = slices.Clone(p.HiddenText)
+	for i, h := range p.HiddenText {
+		h.Text = redact(h.Text)
+		p.HiddenText[i] = h
+	}
 	return p, redact
 }
