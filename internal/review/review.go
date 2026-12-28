@@ -79,6 +79,16 @@ func executionEvidence(f harness.Finding) bool {
 	return f.CheckID != "" || f.EvidenceType == "check_plugin" || f.EvidenceType == "code_rerun"
 }
 
+func wordSet(claim string) map[string]bool {
+	m := map[string]bool{}
+	for _, w := range punctuation.Split(strings.ToLower(claim), -1) {
+		if w != "" {
+			m[w] = true
+		}
+	}
+	return m
+}
+
 func duplicate(old, f harness.Finding) bool {
 	if old.Category == f.Category {
 		return strings.EqualFold(strings.TrimSpace(f.Claim), strings.TrimSpace(old.Claim)) ||
@@ -100,16 +110,7 @@ func duplicate(old, f harness.Finding) bool {
 		return false
 	}
 	// Require at least 75% Jaccard similarity of the quoted words.
-	words := func(claim string) map[string]bool {
-		m := map[string]bool{}
-		for _, w := range punctuation.Split(strings.ToLower(claim), -1) {
-			if w != "" {
-				m[w] = true
-			}
-		}
-		return m
-	}
-	x, y := words(old.Claim), words(f.Claim)
+	x, y := wordSet(old.Claim), wordSet(f.Claim)
 	common := 0
 	for w := range x {
 		if y[w] {

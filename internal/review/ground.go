@@ -47,7 +47,7 @@ func ground(ctx context.Context, p paper.Bundle, g *graph.Graph) ([]graph.Node, 
 	stats := Grounding{Queries: len(queries), Hits: map[string]int{}, Matches: map[string]int{}}
 	rows := make([][]graph.Node, len(queries))
 	errs := make([]error, len(queries))
-	const workers = 6
+	const workers = 3
 	search := g.NewSearchSession()
 	var wg sync.WaitGroup
 	for k := 0; k < min(workers, len(queries)); k++ {

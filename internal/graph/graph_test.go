@@ -259,7 +259,7 @@ func TestProviderCircuitLifetime(t *testing.T) {
 			t.Fatal(rows, err)
 		}
 	}
-	if cross.Load() != 6 || alex.Load() != 9 {
+	if cross.Load() != 7 || alex.Load() != 9 {
 		t.Fatal(cross.Load(), alex.Load())
 	}
 	for date, want := range map[string]int{"2022-01-01": 2, "2021-01-01": 1} {
@@ -273,7 +273,40 @@ func TestProviderCircuitLifetime(t *testing.T) {
 	if _, err := s.Search(ctx, "2022-01-01", "3"); err != context.Canceled {
 		t.Fatal(err)
 	}
-	if _, err := g.NewSearchSession().Search(t.Context(), "2022-01-01", "new"); err != nil || cross.Load() != 7 {
+	if _, err := g.NewSearchSession().Search(t.Context(), "2022-01-01", "new"); err != nil || cross.Load() != 8 {
 		t.Fatal(cross.Load(), err)
+	}
+}
+
+func TestSearchSessionPacingAnd429Tolerance(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("search") {
+			fmt.Fprint(w, `{"results":[]}`)
+			return
+		}
+		if hits.Add(1) <= 4 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		fmt.Fprint(w, `{"message":{"items":[{"DOI":"ok","title":["Recovered"],"published":{"date-parts":[[2021,1,1]]}}]}}`)
+	}))
+	defer srv.Close()
+	g, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.providerBase = map[string]string{"crossref": srv.URL, "openalex": srv.URL}
+	s := g.NewSearchSession()
+	// Four consecutive 429s must NOT prematurely trip the circuit; the 5th recovers.
+	for i := 1; i <= 5; i++ {
+		rows, err := s.Search(t.Context(), "2022-01-01", fmt.Sprintf("q%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 5 && (len(rows) != 1 || rows[0].ID != "ok") {
+			t.Fatalf("expected recovery on 5th query after 4x429, got %+v", rows)
+		}
 	}
 }

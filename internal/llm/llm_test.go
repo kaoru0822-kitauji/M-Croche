@@ -119,3 +119,30 @@ func TestKeepAlivePool(t *testing.T) {
 		t.Fatal("unexpected chat connection pool settings")
 	}
 }
+
+func TestRateGuard(t *testing.T) {
+	g := newRateGuard(2)
+	if err := g.acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	g.release()
+	g.release()
+	g.cool(40 * time.Millisecond)
+	start := time.Now()
+	if err := g.acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	g.release()
+	if time.Since(start) < 30*time.Millisecond {
+		t.Fatal("cooldown did not pace acquire")
+	}
+	if d := parseRetryAfter("3", 30*time.Second); d != 3*time.Second {
+		t.Fatal("retry-after", d)
+	}
+	if d := parseRetryAfter("999", 30*time.Second); d != 30*time.Second {
+		t.Fatal("retry-after cap", d)
+	}
+}

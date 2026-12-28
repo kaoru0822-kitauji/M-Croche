@@ -96,12 +96,6 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		// An explicit global effort also pins the map unless the panel overrides it.
-		f.Visit(func(option *flag.Flag) {
-			if option.Name == "reasoning-effort" && members["ClaimMap"] == nil {
-				members["ClaimMap"] = client
-			}
-		})
 		c := loop.Config{Panel: members, Offline: *offline, GraphOnly: graphOnly, HarnessOnly: harnessOnly, FromVersion: *fromVersion, Ungated: ungated, Root: *out, Block: block, Reviewer: client}
 		if !stream {
 			p, err := paper.Load(input)

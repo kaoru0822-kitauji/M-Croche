@@ -150,7 +150,7 @@ func TestConcurrentGroundAndMap(t *testing.T) {
 	http.DefaultClient = &http.Client{Transport: providerTransport(func(r *http.Request) (*http.Response, error) {
 		body := "{}"
 		if title := r.URL.Query().Get("query.bibliographic"); title != "" {
-			if entered.Add(1) == 6 {
+			if entered.Add(1) == 3 {
 				close(ready)
 			}
 			select {
