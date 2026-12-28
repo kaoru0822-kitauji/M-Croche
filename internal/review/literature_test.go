@@ -61,3 +61,16 @@ func TestPriorWorkSelection(t *testing.T) {
 		t.Fatal(text, err)
 	}
 }
+
+func TestGroundNormalizedQueries(t *testing.T) {
+	g, err := graph.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Offline = true
+	p := paper.Bundle{Date: "2026-01-01", References: []paper.Reference{{Title: "A title!"}, {Title: "A TITLE"}, {DOI: "10.1234/x"}}, Lines: []string{"https://doi.org/10.1234/X."}}
+	_, stats, err := ground(t.Context(), p, g)
+	if err != nil || stats.Queries != 2 {
+		t.Fatal(stats, err)
+	}
+}

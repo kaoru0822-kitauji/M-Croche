@@ -11,33 +11,7 @@ import (
 	"strings"
 )
 
-var (
-	texDocument = regexp.MustCompile(`\\documentclass\b|\\begin\s*\{document\}`)
-	texInput    = regexp.MustCompile(`\\\\|\\(?:input|include)\s*\{([^{}]+)\}`)
-)
-
-func texSource(files fs.FS, name string) (string, error) {
-	data, err := fs.ReadFile(files, name)
-	if err != nil {
-		return "", err
-	}
-	return stripTeXComments(string(data)), nil
-}
-
-func stripTeXComments(text string) string {
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	for n, line := range lines {
-		for i := 0; i < len(line); i++ {
-			if line[i] == '\\' {
-				i++
-			} else if line[i] == '%' {
-				lines[n] = line[:i]
-				break
-			}
-		}
-	}
-	return strings.Join(lines, "\n")
-}
+var texInput = regexp.MustCompile(`\\\\|\\(?:input|include)\s*\{([^{}]+)\}`)
 
 // The active include chain, unlike a visited set, permits repeated inputs.
 func expandTeX(files fs.FS, text string, chain []string) (string, error) {
@@ -49,19 +23,30 @@ func expandTeX(files fs.FS, text string, chain []string) (string, error) {
 		}
 		name := strings.TrimSpace(text[m[2]:m[3]])
 		if path.IsAbs(name) {
-			return "", fmt.Errorf("absolute TeX input %q", name)
+			continue
 		}
 		if path.Ext(name) == "" {
 			name += ".tex"
+		} else if !strings.EqualFold(path.Ext(name), ".tex") {
+			continue
 		}
 		// Nested sources may use paths relative to their own directory
 		// or to the main document's working directory.
 		local, main := path.Dir(chain[len(chain)-1]), path.Dir(chain[0])
 		file := path.Join(local, name)
-		src, err := texSource(files, file)
+		if !fs.ValidPath(file) {
+			continue
+		}
+		src, err := fs.ReadFile(files, file)
 		if errors.Is(err, fs.ErrNotExist) && local != main {
 			file = path.Join(main, name)
-			src, err = texSource(files, file)
+			if !fs.ValidPath(file) {
+				continue
+			}
+			src, err = fs.ReadFile(files, file)
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
 		}
 		if err != nil {
 			return "", err
@@ -69,7 +54,7 @@ func expandTeX(files fs.FS, text string, chain []string) (string, error) {
 		if len(chain) >= 32 || slices.Contains(chain, file) {
 			return "", fmt.Errorf("cyclic or too deeply nested TeX input %q", file)
 		}
-		expanded, err := expandTeX(files, src, append(chain, file))
+		expanded, err := expandTeX(files, string(src), append(chain, file))
 		if err != nil {
 			return "", err
 		}
@@ -84,29 +69,42 @@ func expandTeX(files fs.FS, text string, chain []string) (string, error) {
 	return out.String(), nil
 }
 
-func loadTeX(dir string, candidates []string) (string, string, error) {
+func loadTeX(dir string, candidates, bib []string) (string, string, error) {
 	if len(candidates) == 0 {
 		return "", "", nil
 	}
-	// WalkDir supplies lexical order. The canonical filename takes priority.
-	if slices.Contains(candidates, "manuscript.tex") {
-		candidates = []string{"manuscript.tex"}
+	name := candidates[0]
+	for _, entry := range []string{"manuscript.tex", "main.tex", "tex/manuscript.tex", "tex/main.tex"} {
+		if slices.Contains(candidates, entry) {
+			name = entry
+			break
+		}
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return "", "", err
 	}
 	defer root.Close()
-	files := root.FS()
-	for _, name := range candidates {
-		text, err := texSource(files, name)
+	data, err := fs.ReadFile(root.FS(), name)
+	if err != nil {
+		return "", "", err
+	}
+	text, err := expandTeX(root.FS(), string(data), []string{name})
+	if err != nil {
+		return "", "", err
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", "", errors.New("empty TeX manuscript")
+	}
+	var out strings.Builder
+	out.WriteString(text)
+	for _, file := range bib {
+		data, err := fs.ReadFile(root.FS(), file)
 		if err != nil {
 			return "", "", err
 		}
-		if name == "manuscript.tex" || texDocument.MatchString(text) {
-			text, err = expandTeX(files, text, []string{name})
-			return name, text, err
-		}
+		out.WriteString("\n## References\n")
+		out.Write(data)
 	}
-	return "", "", nil
+	return name, out.String(), nil
 }

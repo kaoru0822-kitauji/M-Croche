@@ -10,8 +10,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestQueryEnforcesBothDates(t *testing.T) {
@@ -300,7 +302,7 @@ func TestProviderCircuitLifetime(t *testing.T) {
 			t.Fatal(rows, err)
 		}
 	}
-	if cross.Load() != 7 || alex.Load() != 9 {
+	if cross.Load() != 5 || alex.Load() != 9 {
 		t.Fatal(cross.Load(), alex.Load())
 	}
 	for date, want := range map[string]int{"2022-01-01": 2, "2021-01-01": 1} {
@@ -314,7 +316,7 @@ func TestProviderCircuitLifetime(t *testing.T) {
 	if _, err := s.Search(ctx, "2022-01-01", "3"); err != context.Canceled {
 		t.Fatal(err)
 	}
-	if _, err := g.NewSearchSession().Search(t.Context(), "2022-01-01", "new"); err != nil || cross.Load() != 8 {
+	if _, err := g.NewSearchSession().Search(t.Context(), "2022-01-01", "new"); err != nil || cross.Load() != 6 {
 		t.Fatal(cross.Load(), err)
 	}
 }
@@ -349,5 +351,47 @@ func TestSearchSessionPacingAnd429Tolerance(t *testing.T) {
 		if i == 5 && (len(rows) != 1 || rows[0].ID != "ok") {
 			t.Fatalf("expected recovery on 5th query after 4x429, got %+v", rows)
 		}
+	}
+}
+
+func TestLookupDOI(t *testing.T) {
+	const id = "10.1234/abc"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/works/" + id:
+			fmt.Fprint(w, `{"message":{"DOI":"10.1234/abc","title":["Work"],"published":{"date-parts":[[2022]]}}}`)
+		case "/works/https://doi.org/" + id:
+			fmt.Fprint(w, `{"id":"paper","doi":"https://doi.org/10.1234/abc","title":"Work","publication_year":2022}`)
+		default:
+			t.Error(r.URL)
+		}
+	}))
+	defer srv.Close()
+	g, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.providerBase = map[string]string{"crossref": srv.URL + "/works", "openalex": srv.URL + "/works"}
+	hits, err := g.Search(t.Context(), "2023-01-01", id)
+	if err != nil || len(hits) != 2 || hits[0].ID != id || hits[1].ID != id {
+		t.Fatal(hits, err)
+	}
+}
+
+func TestRollingProviderLimit(t *testing.T) {
+	s := new(Graph).NewSearchSession()
+	for range 6 {
+		s.record(t.Context(), "test", httpStatusError{code: 429})
+		s.record(t.Context(), "test", nil)
+	}
+	if ready, err := s.waitPace(t.Context(), "test"); ready || err != nil || len(s.Errors()) != 6 {
+		t.Fatal(ready, err)
+	}
+	date := time.Now().Add(20 * time.Second).UTC().Format(http.TimeFormat)
+	if retryAfter("60") != 30*time.Second || retryAfter(date) < 18*time.Second {
+		t.Fatal("bad cooldown")
+	}
+	if !slices.Equal(terms("RL MoE GNN MLP we and to"), []string{"rl", "moe", "gnn", "mlp"}) {
+		t.Fatal("lost technical acronyms")
 	}
 }

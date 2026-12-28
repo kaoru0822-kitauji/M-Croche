@@ -176,6 +176,7 @@ func TestBalancedSynthesis(t *testing.T) {
 		Lines: []string{"Title", "private metadata", "", "We establish a bound.", "It holds under restrictions. " + strings.Repeat("α", 3000), "1. Background", "private body",
 			"Discussion", "Scope.", "6. Conclusions", "Result.", "Limitations", strings.Repeat("β", 2500)},
 		Sections: []paper.Section{
+			{Title: "Abstract", Start: 4, End: 5},
 			{Title: "1. Background", Start: 6, End: 7},
 			{Title: "Discussion", Start: 8, End: 9},
 			{Title: "6. Conclusions", Start: 10, End: 11},

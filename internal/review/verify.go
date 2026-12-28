@@ -343,7 +343,7 @@ func (v *verifier) check(ctx context.Context, f harness.Finding, raw string, r *
 	}
 	var local Artifact
 	var d Decision
-	msgs, steps, executed, err := panel.ask(ctx, v.client, task+verdict, v.brief+"\nCandidate "+raw+"\n"+lines, &local, d.parse)
+	msgs, steps, executed, err := panel.ask(ctx, v.client, task+verdict+" "+scientificScope, v.brief+"\nCandidate "+raw+"\n"+lines, &local, d.parse)
 	tr.Usage = local.Online
 	r.friction, r.steps = local.Friction, steps
 	tr.Messages = msgs

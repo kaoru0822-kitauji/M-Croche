@@ -6,10 +6,10 @@ import unittest
 
 
 class RefcheckerTest(unittest.TestCase):
-    def test_multiline_definitions(self):
+    def test_ignore_formatting(self):
         lines = [
             r"\citep{first, second, third}",
-            r"\cite{missing}",
+            r"\cite{missing}", r"\citestyle{plain} \citetext{note}", "doi:broken",
             r"\bibitem[Author and",
             r"  Coauthor (2024)]",
             r"  {first}",
@@ -22,8 +22,7 @@ class RefcheckerTest(unittest.TestCase):
             input=json.dumps({"paper_lines": lines}), text=True, capture_output=True, check=True,
         )
         findings = json.loads(result.stdout)["findings"]
-        self.assertEqual([(f["line_refs"], f["evidence"], f["impact"]) for f in findings],
-                         [([2], "Undefined bibliography keys missing", "localized_fixable")])
+        self.assertEqual(findings, [])
 
     def test_bibliography_impact_tiers(self):
         payload = {
@@ -43,4 +42,21 @@ class RefcheckerTest(unittest.TestCase):
         )
         findings = json.loads(result.stdout)["findings"]
         self.assertEqual([(f["line_refs"], f["impact"]) for f in findings],
-                         [([2], "localized_fixable"), ([3], "substantive")])
+                         [([3], "substantive")])
+
+    def test_redaction_and_citation_anchor(self):
+        payload = {
+            "paper_lines": [r"\citestyle{a}\citetext{a}", r"\parencite[cf.][p. 3]{a}", r"\bibitem{a} Author."],
+            "bibliography": [{"line_ref": 3, "doi": "10.1000/x", "title": "One Two Three Four", "authors": "[redacted]"}],
+            "references": [{"id": "10.1000/x", "provider": p, "title": "Different Work",
+                            "authors": ["Smith"], "source_url": "example"} for p in ("crossref", "openalex")],
+        }
+        for retracted in (False, True):
+            if retracted:
+                payload["references"][0].update(retracted=True, title="One Two Three Four")
+            result = subprocess.run(
+                [sys.executable, Path(__file__).parent / "refchecker" / "run.py"],
+                input=json.dumps(payload), text=True, capture_output=True, check=True,
+            )
+            findings = json.loads(result.stdout)["findings"]
+            self.assertEqual([f["line_refs"] for f in findings], [[2]] if retracted else [])

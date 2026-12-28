@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -75,7 +76,7 @@ $k=1$
 \newblock Journal, 2022.
 \end{thebibliography}`)
 	p, err = Load(root)
-	if err != nil || len(p.References) != 1 || p.References[0].Title != "A sample study" || p.References[0].Year != "2022" {
+	if err != nil || len(p.References) != 2 || p.References[0].Title != "A sample study" || p.References[0].Year != "2022" {
 		t.Fatal(p.References, err)
 	}
 }
@@ -218,7 +219,7 @@ row \\% discard`,
 			t.Fatal(p.Sections)
 		}
 	}
-	if p.Sections[0].End != 3 || p.Lines[2] != `\begin{abstract}A result at 95\% confidence.\end{abstract}` || p.Lines[6] != `$\sum_{i=1}^n x_i^2$` || p.Lines[7] != `row \\` || p.Lines[8] != "More results." {
+	if p.Sections[0].End != 3 || p.Lines[2] != `\begin{abstract}A result at 95\% confidence.\end{abstract}` || p.Lines[6] != `$\sum_{i=1}^n x_i^2$ % discard` || p.Lines[7] != `row \\% discard` || p.Lines[8] != `More results. % \input{missing}` {
 		t.Fatal(p.Lines)
 	}
 	if p.PDFDir == "" || p.PageCount != 1 || len(p.HiddenText) != 1 || p.HiddenText[0].Reason != "invisible_render_mode" {
@@ -252,11 +253,18 @@ func TestTeXSelectionAndBoundaries(t *testing.T) {
 	}
 	write("../outside.tex", "Outside.")
 	write("part.tex", `\input{manuscript.tex}`)
-	for _, input := range []string{"../outside", "part"} {
-		write("manuscript.tex", `\input{`+input+`}`)
-		if _, err := Load(dir); err == nil {
-			t.Error("accepted", input)
-		}
+	write("manuscript.tex", `\input{part}`)
+	if _, err := Load(dir); err == nil {
+		t.Error("accepted cyclic input")
+	}
+	raw := `\input{../outside}
+\input{glyphtounicode}
+\IfFileExists{local.tex}{\input{local.tex}}{}
+  \url{a%20b} % raw`
+	write("manuscript.tex", raw)
+	p, err = Load(dir)
+	if err != nil || strings.Join(p.Lines, "\n") != raw {
+		t.Fatal(p.Lines, err)
 	}
 }
 
@@ -283,5 +291,38 @@ func TestNestedBibTeX(t *testing.T) {
 	r := p.References
 	if len(r) != 2 || r[0].Title != "A protected title" || r[0].Authors != "Research Group and Another Author" || r[0].Year != "2023" || r[1].Title != "A Riemannian metric for nested groups" || r[1].Year != "2020" {
 		t.Fatal(r)
+	}
+}
+
+func TestBlindHeaderAndBoundaries(t *testing.T) {
+	for _, header := range []string{"**Abstract**", "0. Abstract", "Abstract—Summary", "1. Introduction"} {
+		p := Bundle{Institutions: []string{"MIT", "ETH", "MIT Lab"}, Lines: []string{"byline", header, "Limitations of the method at MiT Lab and ETH", "MIT Study"}, Sections: []Section{{Title: header, Start: 2, End: 3}, {Title: "MIT Study", Start: 4, End: 4}}}
+		b, _ := p.Blind()
+		if b.Lines[0] != "" || b.Lines[2] != "Limitations of the method at [redacted] and [redacted]" || b.Sections[1].Title != "[redacted] Study" {
+			t.Fatal(b)
+		}
+	}
+}
+
+func TestFailedTeXUsesCompanionPDF(t *testing.T) {
+	if _, err := exec.LookPath("pdftotext"); err != nil {
+		t.Skip("requires Poppler")
+	}
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CACHE_HOME", dir)
+	t.Setenv("HOLMES_PDF_PARSER", "pdftotext")
+	data, err := os.ReadFile("../../testdata/real_smoke/c/manuscript.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, b := range map[string][]byte{"manuscript.pdf": data, "manuscript.md": []byte("lower priority"), "paper.json": []byte(`{"id":"test","submission_date":"2024-01-01"}`), "main.tex": []byte(`\input{main}`)} {
+		if err := os.WriteFile(filepath.Join(dir, file), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := Load(dir)
+	if err != nil || p.Parser != "pdftotext" || p.PageCount == 0 {
+		t.Fatal(p.Parser, err)
 	}
 }

@@ -65,7 +65,7 @@ func heading(line string, following []string, pdf bool) string {
 		return strings.TrimSpace(m[1])
 	}
 	compact := strings.ToLower(strings.ReplaceAll(line, " ", ""))
-	if compact == "abstract" || strings.HasPrefix(compact, `\begin{abstract}`) {
+	if compact == "abstract" || abstractHeading.MatchString(line) {
 		return "Abstract"
 	}
 	switch compact {
@@ -140,7 +140,11 @@ func (p *Bundle) index(text, dir string) error {
 		if p.Parser == "tex" && strings.Contains(line, `\end{abstract}`) && len(p.Sections) > 0 {
 			p.Sections[len(p.Sections)-1].End = n
 		}
-		p.Lines = append(p.Lines, line)
+		if p.Parser == "tex" {
+			p.Lines = append(p.Lines, raw)
+		} else {
+			p.Lines = append(p.Lines, line)
+		}
 		if strings.HasPrefix(line, `\begin{table`) {
 			table = true
 		}

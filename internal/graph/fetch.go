@@ -53,8 +53,7 @@ func (n Node) validate() error {
 	return nil
 }
 
-// English function words of four or more letters. Shorter words are
-// already excluded by the common index/query tokenizer.
+// English function words shared by indexing and queries.
 var stopwords = func() map[string]bool {
 	words := make(map[string]bool)
 	for _, word := range strings.Fields(`about above after again against also among because been before being below between both
@@ -70,10 +69,22 @@ var stopwords = func() map[string]bool {
 func terms(text string) []string {
 	var result []string
 	seen := make(map[string]bool)
-	for _, word := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+	for _, word := range strings.FieldsFunc(text, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	}) {
-		if utf8.RuneCountInString(word) >= 4 && !stopwords[word] && !seen[word] {
+		if utf8.RuneCountInString(word) < 4 {
+			upper := 0
+			for _, r := range word {
+				if unicode.IsUpper(r) {
+					upper++
+				}
+			}
+			if upper < 2 {
+				continue
+			}
+		}
+		word = strings.ToLower(word)
+		if !stopwords[word] && !seen[word] {
 			result = append(result, word)
 			seen[word] = true
 		}

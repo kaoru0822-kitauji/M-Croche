@@ -103,7 +103,7 @@ func (p *Bundle) references(sec Section) {
 		}
 	}
 	for i := sec.Start; i < sec.End; i++ {
-		l := p.Lines[i]
+		l := strings.TrimSpace(p.Lines[i])
 		if l == "" || strings.HasPrefix(l, `\end{thebibliography}`) {
 			flush()
 			continue
