@@ -136,11 +136,11 @@ func stronger(f, old harness.Finding) bool {
 	if executionEvidence(f) != executionEvidence(old) {
 		return executionEvidence(f)
 	}
+	if f.Impact != old.Impact {
+		return harness.ImpactRank(f.Impact) > harness.ImpactRank(old.Impact)
+	}
 	if f.Status == "verified" && track(f.Category) != track(old.Category) {
 		return track(f.Category) == L1
-	}
-	if track(f.Category) == track(old.Category) && f.Impact != old.Impact {
-		return harness.ImpactRank(f.Impact) > harness.ImpactRank(old.Impact)
 	}
 	return f.Severity == "major" && old.Severity != "major"
 }
@@ -158,6 +158,9 @@ func merge(a *Artifact, f harness.Finding) {
 		}
 		if old.Core == 0 {
 			old.Core = f.Core
+		}
+		if old.Status == f.Status && harness.ImpactRank(f.Impact) > harness.ImpactRank(old.Impact) {
+			old.Impact = f.Impact
 		}
 		a.Findings[i] = old
 		return

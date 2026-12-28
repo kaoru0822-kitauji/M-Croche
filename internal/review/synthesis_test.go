@@ -111,6 +111,7 @@ func TestAbstractRange(t *testing.T) {
 	}{
 		{"explicit", []string{"Title", "ABSTRACT", "First result.", "Introduction"}, []paper.Section{{Title: "ABSTRACT", Start: 2, End: 3}, {Title: "Introduction", Start: 4, End: 4}}, 2, 3},
 		{"headingless", []string{"Date", "Title", "[redacted]", "## 3 [redacted]", "", "We study a new question", "and characterize the solution.", "", "## 1. Introduction", "Body text."}, []paper.Section{{Title: "3 [redacted]", Start: 4, End: 8}, {Title: "1. Introduction", Start: 9, End: 10}}, 6, 7},
+		{"numbered_affiliation", []string{"Title", "1 Department of CS", "", "We prove a sharper bound.", "", "1. Introduction", "Body."}, []paper.Section{{Title: "1 Department of CS", Start: 2, End: 5}, {Title: "1. Introduction", Start: 6, End: 7}}, 4, 4},
 		{"unnumbered", []string{"Title", "[redacted]", "We measure the effect.", "Introduction"}, []paper.Section{{Title: "Introduction", Start: 4, End: 4}}, 3, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

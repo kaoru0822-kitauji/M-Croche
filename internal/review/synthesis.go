@@ -98,18 +98,28 @@ func (a *Artifact) parseSynthesis(content string) (*Synthesis, error) {
 	return &result, nil
 }
 
-var bodyHeading = regexp.MustCompile(`(?i)^(?:introduction\b|\d+(?:\.\d+)*\.?\s+\pL)`)
+var (
+	introHeading = regexp.MustCompile(`(?i)^(?:\d+(?:\.\d+)*\.?\s+)?(?:introduction|background|overview|preliminaries|motivation)\b`)
+	bodyHeading  = regexp.MustCompile(`(?i)^\d+(?:\.\d+)*\.?\s+\pL`)
+)
 
 // Use the same 1-based source lines in the claim index and the final assessment.
 func (s session) abstractRange() (start, end int) {
-	var body int
+	var intro, numbered int
 	for _, sec := range s.p.Sections {
 		if strings.EqualFold(sec.Title, "abstract") {
 			return sec.Start, sec.End
 		}
-		if body == 0 && bodyHeading.MatchString(sec.Title) {
-			body = sec.Start
+		if intro == 0 && introHeading.MatchString(sec.Title) {
+			intro = sec.Start
 		}
+		if numbered == 0 && bodyHeading.MatchString(sec.Title) {
+			numbered = sec.Start
+		}
+	}
+	body := intro
+	if body == 0 {
+		body = numbered
 	}
 	if body == 0 {
 		return 0, 0

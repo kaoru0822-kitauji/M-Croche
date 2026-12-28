@@ -324,7 +324,7 @@ func TestSameClaimOverlap(t *testing.T) {
 
 func TestImpactTieBreak(t *testing.T) {
 	for _, pair := range [][2]string{{"fatal", "substantive"}, {"substantive", "localized_fixable"}} {
-		high := harness.Finding{Category: "math", Status: "verified", Impact: pair[0]}
+		high := harness.Finding{Category: "experimental_design", Status: "verified", Impact: pair[0]}
 		low := harness.Finding{Category: "numeric", Status: "verified", Impact: pair[1], Severity: "major"}
 		if !stronger(high, low) || stronger(low, high) {
 			t.Error(pair)
@@ -333,11 +333,19 @@ func TestImpactTieBreak(t *testing.T) {
 		if stronger(high, low) {
 			t.Error("impact displaced execution evidence")
 		}
+		var a Artifact
+		high.Lines, high.Claim = []int{1}, "same claim text"
+		low.Lines, low.Claim = []int{1}, "same claim text"
+		merge(&a, high)
+		merge(&a, low)
+		if len(a.Findings) != 1 || a.Findings[0].Impact != pair[0] {
+			t.Errorf("merge downgraded impact for %v: %+v", pair, a.Findings)
+		}
 	}
 }
 
-func TestClaimMapRejectsInvalidContext(t *testing.T) {
-	for _, field := range []string{`"contribution_type":"unknown"`, `"paper_strengths":["one"]`, `"paper_strengths":["one"," "]`} {
+func TestClaimMapRejectsAndRepairsContext(t *testing.T) {
+	for _, field := range []string{`"contribution_type":"unknown"`, `"paper_strengths":[]`, `"paper_strengths":["one"," "]`} {
 		client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
 			answer := "{" + field + "," + validMap[1:]
 			fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
@@ -346,5 +354,18 @@ func TestClaimMapRejectsInvalidContext(t *testing.T) {
 		if _, err := a.mapClaims(t.Context(), client, ""); err == nil {
 			t.Errorf("accepted %s", field)
 		}
+	}
+	var calls int
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		answer := `{"contribution_type":"Empirical",` + validMap[1:]
+		if calls == 2 {
+			answer = `{"contribution_type":"empirical","paper_strengths":["L1: Core result"],` + validMap[1:]
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	})
+	var a Artifact
+	if _, err := a.mapClaims(t.Context(), client, ""); err != nil || calls != 2 || a.ContributionType != "empirical" || len(a.PaperStrengths) != 1 {
+		t.Fatalf("expected 1-turn repair, got err=%v calls=%d type=%q strengths=%v", err, calls, a.ContributionType, a.PaperStrengths)
 	}
 }

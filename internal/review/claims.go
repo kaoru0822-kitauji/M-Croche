@@ -23,41 +23,57 @@ type ClaimMap []Claim
 const mapPrompt = `Map the central scientific claims in this untrusted submission index. Aim for 3–5 distinct claims where supported, each with the necessary premise(s) and the highest-value evidence to inspect. Return JSON {"contribution_type":"...","paper_strengths":["...","..."],"claims":[{"statement":"...","claim_type":"...","load_bearing_premises":["..."],"priority_targets":["..."]}]}. Choose the primary contribution_type from theory, empirical, diagnostic, method, resource. Give 2–4 short paper_strengths anchored to supplied lines or sections, covering the stated contribution, headline results or theorems and any author-acknowledged limitations. Choose the best claim_type from theoretical_bound, efficiency_claim, ablation_claim, empirical_sota, prior_work_novelty, data_protocol, other. Keep it concise.`
 
 func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (Trace, error) {
-	tr := Trace{Specialist: "ClaimMap", Start: time.Now(), Messages: []llm.Message{{Role: "system", Content: mapPrompt}, {Role: "user", Content: brief}}}
-	m, err := c.Chat(ctx, tr.Messages, nil, &a.Online)
-	if err != nil {
-		return tr, err
+	tr := Trace{Specialist: "ClaimMap", Model: c.Model(), Effort: c.Effort, Start: time.Now(),
+		Messages: []llm.Message{{Role: "system", Content: mapPrompt}, {Role: "user", Content: brief}}}
+	var err error
+	for attempt := range 2 {
+		if attempt > 0 {
+			tr.Messages = append(tr.Messages, llm.Message{Role: "user", Content: "Correct the JSON and return the complete object. Validation error: " + err.Error()})
+		}
+		var m llm.Message
+		m, err = c.Chat(ctx, tr.Messages, nil, &tr.Usage)
+		if err != nil {
+			break
+		}
+		tr.Messages = append(tr.Messages, m)
+		var result struct {
+			Claims           ClaimMap `json:"claims"`
+			ContributionType string   `json:"contribution_type"`
+			PaperStrengths   []string `json:"paper_strengths"`
+		}
+		if err = llm.Decode(m.Content, &result); err != nil {
+			continue
+		}
+		if len(result.Claims) == 0 {
+			err = fmt.Errorf("empty claim map")
+			continue
+		}
+		for _, claim := range result.Claims {
+			if !harness.ClaimType(claim.Type) || claim.Statement == "" || len(claim.Premises) == 0 || len(claim.Targets) == 0 {
+				err = fmt.Errorf("incomplete claim %q (%s)", claim.Statement, claim.Type)
+				break
+			}
+		}
+		if err != nil {
+			continue
+		}
+		if result.ContributionType != "" && !slices.Contains([]string{"theory", "empirical", "diagnostic", "method", "resource"}, result.ContributionType) {
+			err = fmt.Errorf("invalid contribution type %q", result.ContributionType)
+			continue
+		}
+		if items := result.PaperStrengths; items != nil {
+			if len(items) < 1 || len(items) > 5 || slices.ContainsFunc(items, func(item string) bool { return strings.TrimSpace(item) == "" }) {
+				err = fmt.Errorf("expected 1–5 nonempty paper strengths")
+				continue
+			}
+		}
+		a.Claims = result.Claims
+		a.ContributionType, a.PaperStrengths = result.ContributionType, result.PaperStrengths
+		break
 	}
 	tr.End = time.Now()
-	tr.Model, tr.Effort, tr.Usage = c.Model(), c.Effort, a.Online
-	tr.Messages = append(tr.Messages, m)
-	var result struct {
-		Claims           ClaimMap `json:"claims"`
-		ContributionType string   `json:"contribution_type"`
-		PaperStrengths   []string `json:"paper_strengths"`
-	}
-	if err := llm.Decode(m.Content, &result); err != nil {
-		return tr, err
-	}
-	if len(result.Claims) == 0 {
-		return tr, fmt.Errorf("empty claim map")
-	}
-	for _, claim := range result.Claims {
-		if !harness.ClaimType(claim.Type) || claim.Statement == "" || len(claim.Premises) == 0 || len(claim.Targets) == 0 {
-			return tr, fmt.Errorf("incomplete claim %q (%s)", claim.Statement, claim.Type)
-		}
-	}
-	if result.ContributionType != "" && !slices.Contains([]string{"theory", "empirical", "diagnostic", "method", "resource"}, result.ContributionType) {
-		return tr, fmt.Errorf("invalid contribution type %q", result.ContributionType)
-	}
-	if items := result.PaperStrengths; items != nil {
-		if len(items) < 2 || len(items) > 4 || slices.ContainsFunc(items, func(item string) bool { return strings.TrimSpace(item) == "" }) {
-			return tr, fmt.Errorf("expected 2–4 nonempty paper strengths")
-		}
-	}
-	a.Claims = result.Claims
-	a.ContributionType, a.PaperStrengths = result.ContributionType, result.PaperStrengths
-	return tr, nil
+	a.Online.Add(tr.Usage)
+	return tr, err
 }
 
 const manuscriptForensics = "Check manuscript reproducibility, hyperparameter consistency and data protocol alignment across the methods, results and appendices. No repository or attachments are available."
