@@ -259,3 +259,29 @@ func TestTeXSelectionAndBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedBibTeX(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"paper.json": `{"id":"paper","submission_date":"2024-04-02"}`,
+		"manuscript.tex": `\setlength{\itemsep}{\bibitemsep}
+\cite{first,second}`,
+		"bibliography.bib": `@article{first,
+ title = {{A protected title}},
+ author = {{Research Group} and {Another Author}},
+ year = {{2023}}}
+@book{second, title = {A {Riemannian} metric for {nested {groups}}}, year = 2020}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := p.References
+	if len(r) != 2 || r[0].Title != "A protected title" || r[0].Authors != "Research Group and Another Author" || r[0].Year != "2023" || r[1].Title != "A Riemannian metric for nested groups" || r[1].Year != "2020" {
+		t.Fatal(r)
+	}
+}

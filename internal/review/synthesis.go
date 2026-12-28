@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Mila/Holmes/internal/harness"
 	"github.com/Mila/Holmes/internal/llm"
 )
 
@@ -103,7 +104,7 @@ func (a *Artifact) parseSynthesis(content string) (*Synthesis, error) {
 
 var (
 	introHeading   = regexp.MustCompile(`(?i)^(?:\d+(?:\.\d+)*\.?\s+)?(?:introduction|background|overview|preliminaries|motivation)\b`)
-	closingHeading = regexp.MustCompile(`(?i)^(?:\d+(?:\.\d+)*\.?\s+)?(?:conclusions?|discussion|limitations)\b`)
+	closingHeading = regexp.MustCompile(`(?i)^(?:\d+(?:\.\d+)*\.?\s+)?(?:conclusions?|conclud(?:ing|e)|summary|discussion|limitations)\b`)
 	bodyHeading    = regexp.MustCompile(`(?i)^\d+(?:\.\d+)*\.?\s+\pL`)
 )
 
@@ -150,6 +151,7 @@ type verificationSummary struct {
 	Disproved  int                    `json:"disproved"`
 	Clarity    int                    `json:"clarity"`
 	ByClaim    map[int]map[string]int `json:"by_claim,omitempty"`
+	ByImpact   map[string]int         `json:"by_impact"`
 }
 
 func (a *Artifact) verificationSummary() verificationSummary {
@@ -177,7 +179,40 @@ func (a *Artifact) verificationSummary() verificationSummary {
 	return summary
 }
 
-func (s session) synthesize(ctx context.Context, c *llm.Client, a *Artifact) (Trace, error) {
+type synthesisFinding struct {
+	ID       string  `json:"id"`
+	Category string  `json:"category"`
+	Impact   *string `json:"impact,omitempty"`
+	Core     int     `json:"claim_id"`
+	Claim    string  `json:"claim,omitempty"`
+	Evidence string  `json:"evidence"`
+}
+
+// Field order puts the paper's contribution and triage ahead of individual issues.
+type synthesisInput struct {
+	Title            string              `json:"title"`
+	Venue            string              `json:"venue"`
+	VenueRules       []string            `json:"venue_rules"`
+	ContributionType string              `json:"contribution_type"`
+	Abstract         string              `json:"abstract"`
+	Conclusion       string              `json:"conclusion"`
+	PaperStrengths   []string            `json:"paper_strengths"`
+	Claims           ClaimMap            `json:"claims"`
+	Dossier          string              `json:"dossier"`
+	Comparisons      []Comparison        `json:"comparisons"`
+	Summary          verificationSummary `json:"verification_summary"`
+	Fatal            []synthesisFinding  `json:"fatal_findings"`
+	Substantive      []synthesisFinding  `json:"substantive_findings"`
+	Unresolved       []synthesisFinding  `json:"unresolved_concerns"`
+	Localized        []synthesisFinding  `json:"localized_fixable_findings"`
+	Clarity          []synthesisFinding  `json:"clarity_questions"`
+}
+
+func compactFinding(f harness.Finding, limit int) synthesisFinding {
+	return synthesisFinding{ID: f.ID, Category: f.Category, Core: f.Core, Claim: f.Claim, Evidence: fmt.Sprintf("%.*s", limit, f.Evidence)}
+}
+
+func (s session) synthesisInput(a *Artifact) synthesisInput {
 	var abstract string
 	if start, end := s.abstractRange(); start > 0 {
 		abstract = fmt.Sprintf("%.3000s", strings.Join(s.p.Lines[start-1:end], "\n"))
@@ -188,14 +223,44 @@ func (s session) synthesize(ctx context.Context, c *llm.Client, a *Artifact) (Tr
 			closing = append(closing, s.p.Lines[sec.Start-1:sec.End]...)
 		}
 	}
-	evidence, err := json.Marshal(map[string]any{
-		"title": a.Title, "abstract": abstract, "conclusion": fmt.Sprintf("%.2500s", strings.Join(closing, "\n")),
-		"venue": a.Venue, "venue_rules": a.VenueRules,
-		"contribution_type": a.ContributionType, "paper_strengths": a.PaperStrengths,
-		"verification_summary": a.verificationSummary(),
-		"claims":               a.Claims, "dossier": a.Dossier, "comparisons": a.Comparisons,
-		"findings": a.Findings, "clarity": a.Clarity,
-	})
+	in := synthesisInput{
+		Title: a.Title, Venue: a.Venue, VenueRules: a.VenueRules, ContributionType: a.ContributionType,
+		Abstract: abstract, Conclusion: fmt.Sprintf("%.2500s", strings.Join(closing, "\n")),
+		PaperStrengths: a.PaperStrengths, Claims: a.Claims, Dossier: a.Dossier, Comparisons: a.Comparisons,
+		Summary: a.verificationSummary(),
+		Fatal:   []synthesisFinding{}, Substantive: []synthesisFinding{}, Unresolved: []synthesisFinding{},
+		Localized: []synthesisFinding{}, Clarity: []synthesisFinding{},
+	}
+	for _, f := range a.Findings {
+		if f.Status != "verified" && f.Status != "unresolved" {
+			continue
+		}
+		switch a.Impact(f) {
+		case Breaker:
+			in.Fatal = append(in.Fatal, compactFinding(f, 800))
+		case Concern:
+			in.Substantive = append(in.Substantive, compactFinding(f, 600))
+		case Unresolved:
+			item := compactFinding(f, 400)
+			item.Impact = &f.Impact
+			in.Unresolved = append(in.Unresolved, item)
+		case Minor:
+			in.Localized = append(in.Localized, compactFinding(f, 250))
+		}
+	}
+	for _, q := range a.Clarity {
+		item := compactFinding(q, 250)
+		item.Claim = ""
+		in.Clarity = append(in.Clarity, item)
+	}
+	in.Summary.ByImpact = map[string]int{
+		"fatal": len(in.Fatal), "substantive": len(in.Substantive), "localized_fixable": len(in.Localized),
+	}
+	return in
+}
+
+func (s session) synthesize(ctx context.Context, c *llm.Client, a *Artifact) (Trace, error) {
+	evidence, err := json.Marshal(s.synthesisInput(a))
 	if err != nil {
 		return Trace{}, err
 	}

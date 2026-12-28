@@ -8,10 +8,11 @@ doc = json.load(sys.stdin)
 lines = doc["paper_lines"]
 records = doc.get("references") or []
 findings = []
-keys = set()
-for line in lines:
-    keys.update(re.findall(r"\\bibitem(?:\[[^]]*\])?\{([^}]+)\}|@\w+\{([^,]+),", line))
-keys = {a or b for a, b in keys}
+definitions = re.findall(
+    r"\\bibitem\s*(?:\[[^]]*\]\s*)?\{([^}]+)\}|@\w+\s*\{([^,]+),",
+    "\n".join(lines),
+)
+keys = {(a or b).strip() for a, b in definitions}
 
 
 def words(s):

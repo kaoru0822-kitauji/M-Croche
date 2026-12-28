@@ -11,10 +11,42 @@ var (
 	year     = regexp.MustCompile(`\b(?:19|20)\d\d[a-z]?\b`)
 	doi      = regexp.MustCompile(`(?i)10\.\d{4,9}/[^\s}]+`)
 	arxiv    = regexp.MustCompile(`(?i)arxiv[:/]\s*(\d{4}\.\d{4,5})`)
-	bibField = regexp.MustCompile(`(?i)\b(title|year|author)\s*=\s*(?:\{([^}]*)\}|"([^"]*)"|(\d+))`)
+	bibField = regexp.MustCompile(`(?i)\b(title|year|author)\s*=\s*(\{|"|\d+)`)
 	bibStart = regexp.MustCompile(`^(?:\[\w+\]|\d+\.|\\bibitem(?:\[[^]]*\])?\{[^}]+\})\s*`)
 	sentence = regexp.MustCompile(`\.\s+(\p{Lu}[\pL\d\-]*[\s,:]|[“"])`)
 )
+
+// BibTeX braces group values and protect capitalization. Only the outer
+// delimiter ends the field, even when a title contains nested groups.
+func bibValue(text string) string {
+	var value strings.Builder
+	depth := 0
+	for i := 1; i < len(text); i++ {
+		switch text[i] {
+		case '\\':
+			if i+1 < len(text) {
+				value.WriteString(text[i : i+2])
+				i++
+				continue
+			}
+		case '{':
+			depth++
+			continue
+		case '}':
+			if depth == 0 {
+				return strings.TrimSpace(value.String())
+			}
+			depth--
+			continue
+		case '"':
+			if text[0] == '"' && depth == 0 {
+				return strings.TrimSpace(value.String())
+			}
+		}
+		value.WriteByte(text[i])
+	}
+	return ""
+}
 
 func parseRef(line int, text string) Reference {
 	r := Reference{Line: line, Text: text, DOI: strings.TrimRight(doi.FindString(text), ".,;")}
@@ -25,9 +57,12 @@ func parseRef(line int, text string) Reference {
 		r.Arxiv = m[1]
 	}
 	if strings.HasPrefix(text, "@") {
-		for _, m := range bibField.FindAllStringSubmatch(text, -1) {
-			value := m[2] + m[3] + m[4]
-			switch strings.ToLower(m[1]) {
+		for _, m := range bibField.FindAllStringSubmatchIndex(text, -1) {
+			value := text[m[4]:m[5]]
+			if value == "{" || value == `"` {
+				value = bibValue(text[m[4]:])
+			}
+			switch strings.ToLower(text[m[2]:m[3]]) {
 			case "title":
 				r.Title = value
 			case "author":

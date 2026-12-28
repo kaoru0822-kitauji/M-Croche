@@ -290,13 +290,13 @@ func TestClaimAuditors(t *testing.T) {
 				answer = `{"outcome":"unresolved","reason":"inconclusive"}`
 			}
 		case system == synthesisPrompt:
-			var evidence struct{ Findings []harness.Finding }
+			var evidence synthesisInput
 			if err := json.Unmarshal([]byte(data), &evidence); err != nil {
 				t.Error(err)
 				return
 			}
-			f := evidence.Findings
-			if req.Model != "editor" || len(req.Tools) != 0 || len(f) != 2 || f[0].ID != "F1" || f[0].Core != 2 || f[0].Evidence != "remaining threat" || f[1].ID != "F2" || f[1].Core != 1 || f[1].Status != "unresolved" || strings.Contains(data, "candidate 3") {
+			f, u := evidence.Fatal, evidence.Unresolved
+			if req.Model != "editor" || len(req.Tools) != 0 || len(f) != 1 || f[0].ID != "F1" || f[0].Core != 2 || f[0].Evidence != "remaining threat" || len(u) != 1 || u[0].ID != "F2" || u[0].Core != 1 || strings.Contains(data, "candidate 3") {
 				t.Error("incorrect synthesis input", req.Model, data)
 			}
 			answer = strings.Replace(validSynthesis, "Claim 1", "F1", 1)

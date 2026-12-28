@@ -40,7 +40,10 @@ type Bundle struct {
 	HiddenText   []HiddenSpan `json:"hidden_text,omitempty"`
 }
 
-var validID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+var (
+	validID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+	bibItem = regexp.MustCompile(`\\bibitem\s*(?:\[|\{)`)
+)
 
 func Load(dir string) (Bundle, error) {
 	var p Bundle
@@ -172,7 +175,7 @@ func Load(dir string) (Bundle, error) {
 		if strings.TrimSpace(text) == "" {
 			return p, errors.New("empty manuscript")
 		}
-		if ext == ".tex" && !strings.Contains(text, "\\bibitem") {
+		if ext == ".tex" && !bibItem.MatchString(text) {
 			for _, file := range bib {
 				if filepath.Ext(file) == ".bbl" {
 					bib = []string{file}

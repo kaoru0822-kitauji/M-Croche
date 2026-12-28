@@ -373,3 +373,27 @@ func TestVerifiedImpactMerge(t *testing.T) {
 		t.Fatal(a.Findings)
 	}
 }
+
+func TestVerifierBudgetAndLocalizedSeverity(t *testing.T) {
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Tools json.RawMessage }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(req.Tools) > 0 {
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"read","type":"function","function":{"name":"read_lines","arguments":"{}"}}]}}]}`)
+			return
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, `{"outcome":"verified","reason":"Local typo","impact":"localized_fixable"}`)
+	})
+	s := session{p: paper.Bundle{Lines: []string{"Claim"}}}
+	a := Artifact{Findings: []harness.Finding{{Category: "math", Claim: "Claim", Lines: []int{1}, Severity: "major", Status: "verified"}}}
+	var traces []Trace
+	if err := s.verify(t.Context(), client, &a, &traces, s.brief()); err != nil {
+		t.Fatal(err)
+	}
+	if a.Online.Calls != 11 || len(a.Findings) != 1 || a.Findings[0].Impact != "localized_fixable" || a.Findings[0].Severity != "minor" {
+		t.Fatal(a.Online, a.Findings)
+	}
+}

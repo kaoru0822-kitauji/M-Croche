@@ -215,3 +215,53 @@ func TestScoreAnchors(t *testing.T) {
 		t.Error("conflicting originality guidance")
 	}
 }
+
+func TestTieredSynthesisInput(t *testing.T) {
+	s := session{p: paper.Bundle{Lines: []string{"Concluding remarks", "Scope and limitations."}, Sections: []paper.Section{{Title: "Concluding remarks", Start: 1, End: 2}}}}
+	long := strings.Repeat("界", 801)
+	a := Artifact{Claims: ClaimMap{{Statement: "Claim"}}, Findings: []harness.Finding{
+		{ID: "F1", Status: "verified", Severity: "major", Impact: "localized_fixable"},
+		{ID: "F2", Status: "verified", Severity: "major", Track: L1},
+		{ID: "F3", Status: "verified", Severity: "minor", Track: L2},
+		{ID: "F4", Status: "unresolved", Impact: "fatal"},
+		{ID: "F5", Status: "verified", Severity: "minor", Track: L1},
+	}, Clarity: []harness.Finding{{ID: "Q1", Category: "math", Claim: "omit this", Evidence: long, Core: 1}}}
+	for i := range a.Findings {
+		f := &a.Findings[i]
+		f.Category, f.Claim, f.Evidence, f.Core = "math", "A quote", long, 1
+	}
+	in := s.synthesisInput(&a)
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := string(raw)
+	for _, key := range strings.Fields("title venue venue_rules contribution_type abstract conclusion paper_strengths claims dossier comparisons verification_summary fatal_findings substantive_findings unresolved_concerns localized_fixable_findings clarity_questions") {
+		var found bool
+		_, data, found = strings.Cut(data, `"`+key+`":`)
+		if !found {
+			t.Fatalf("missing or out of order: %s", key)
+		}
+	}
+	if strings.Contains(string(raw), `"severity"`) || strings.Contains(string(raw), "omit this") || !strings.Contains(in.Conclusion, "Scope and limitations.") {
+		t.Fatal("unexpected synthesis fields")
+	}
+	counts := in.Summary.ByImpact
+	if counts["fatal"] != 1 || counts["substantive"] != 1 || counts["localized_fixable"] != 2 {
+		t.Fatal(counts)
+	}
+	for _, tc := range []struct {
+		items []synthesisFinding
+		id    string
+		limit int
+	}{
+		{in.Fatal, "F2", 800}, {in.Substantive, "F3", 600}, {in.Unresolved, "F4", 400}, {in.Localized, "F1", 250}, {in.Clarity, "Q1", 250},
+	} {
+		if len(tc.items) == 0 || tc.items[0].ID != tc.id || tc.items[0].Evidence != strings.Repeat("界", tc.limit) {
+			t.Errorf("wrong tier or clipping for %s", tc.id)
+		}
+	}
+	if strings.Count(string(raw), `"impact":`) != 1 || !strings.Contains(string(raw), `"impact":"fatal"`) {
+		t.Error("expected impact only for the unresolved concern")
+	}
+}

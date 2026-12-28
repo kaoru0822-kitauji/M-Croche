@@ -229,7 +229,7 @@ func TestForensicToolsAndHiddenText(t *testing.T) {
 			return
 		}
 		if req.Messages[0].Content == synthesisPrompt {
-			if !strings.Contains(req.Messages[1].Content, `"check_id":"pdf-hidden-text"`) || strings.Contains(req.Messages[1].Content, "data.xlsx") {
+			if !strings.Contains(req.Messages[1].Content, "Hidden text stripped from PDF") || strings.Contains(req.Messages[1].Content, "data.xlsx") {
 				t.Error("expected the verified check without the attachment inventory")
 			}
 			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, validSynthesis)
@@ -367,5 +367,26 @@ func TestClaimMapRejectsAndRepairsContext(t *testing.T) {
 	var a Artifact
 	if _, err := a.mapClaims(t.Context(), client, ""); err != nil || calls != 2 || a.ContributionType != "empirical" || len(a.PaperStrengths) != 1 {
 		t.Fatalf("expected 1-turn repair, got err=%v calls=%d type=%q strengths=%v", err, calls, a.ContributionType, a.PaperStrengths)
+	}
+}
+
+func TestDistinctAnchorOverlap(t *testing.T) {
+	for _, tc := range []struct {
+		left, right    []int
+		sameCore, want bool
+	}{
+		{[]int{1, 2, 3, 4, 5, 6}, []int{6, 5, 4, 7, 8, 9, 10}, false, true},
+		{[]int{1, 2, 3, 4, 5, 6, 7}, []int{1, 2, 3, 8, 9, 10, 11}, false, false},
+		{[]int{1, 2, 3, 4, 5, 6, 7}, []int{1, 2, 3, 8, 9, 10, 11}, true, true},
+		{[]int{1, 2, 2}, []int{1, 1, 2}, true, false},
+	} {
+		a := harness.Finding{Category: "math", Claim: "The estimate converges", Lines: tc.left}
+		b := harness.Finding{Category: "assumption", Claim: "Sampling is independent", Lines: tc.right}
+		if tc.sameCore {
+			a.Core, b.Core = 1, 1
+		}
+		if duplicate(a, b) != tc.want || duplicate(b, a) != tc.want {
+			t.Errorf("unexpected duplicate decision for %+v", tc)
+		}
 	}
 }
