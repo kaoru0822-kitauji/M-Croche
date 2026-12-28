@@ -874,19 +874,14 @@ func ScanHiddenText(data []byte) []HiddenSpan {
 					if len(nums) >= 1 {
 						st.fontSize = math.Abs(nums[len(nums)-1])
 					}
-				case "rg", "scn", "sc":
-					if len(nums) >= 3 {
-						n := len(nums)
-						st.fillLum = 0.2126*nums[n-3] + 0.7152*nums[n-2] + 0.0722*nums[n-1]
-					}
-				case "g":
-					if len(nums) >= 1 {
-						st.fillLum = nums[len(nums)-1]
-					}
-				case "k":
-					if len(nums) >= 4 {
-						n := len(nums)
-						c, m, y, k := nums[n-4], nums[n-3], nums[n-2], nums[n-1]
+				case "rg", "scn", "sc", "g", "k":
+					switch len(nums) {
+					case 1:
+						st.fillLum = nums[0]
+					case 3:
+						st.fillLum = 0.2126*nums[0] + 0.7152*nums[1] + 0.0722*nums[2]
+					case 4:
+						c, m, y, k := nums[0], nums[1], nums[2], nums[3]
 						r := (1 - c) * (1 - k)
 						g := (1 - m) * (1 - k)
 						b := (1 - y) * (1 - k)
@@ -959,7 +954,11 @@ func (p *Bundle) stripHiddenText() {
 		return
 	}
 	hiddenNorm := make([]string, 0, len(p.HiddenText))
+	var spans []*regexp.Regexp
 	for _, h := range p.HiddenText {
+		if span := strings.TrimSpace(h.Text); len(span) >= 20 {
+			spans = append(spans, regexp.MustCompile("(?i)"+regexp.QuoteMeta(span)))
+		}
 		toks := alphaTokens(h.Text)
 		if len(toks) > 0 {
 			hiddenNorm = append(hiddenNorm, " "+strings.Join(toks, " ")+" ")
@@ -985,14 +984,8 @@ func (p *Bundle) stripHiddenText() {
 		if cleared {
 			continue
 		}
-		for _, h := range p.HiddenText {
-			span := strings.TrimSpace(h.Text)
-			if len(span) >= 20 {
-				idx := strings.Index(strings.ToLower(p.Lines[i]), strings.ToLower(span))
-				if idx >= 0 {
-					p.Lines[i] = strings.TrimSpace(p.Lines[i][:idx] + " " + p.Lines[i][idx+len(span):])
-				}
-			}
+		for _, span := range spans {
+			p.Lines[i] = strings.TrimSpace(span.ReplaceAllString(p.Lines[i], " "))
 		}
 	}
 }

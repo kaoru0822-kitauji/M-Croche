@@ -312,7 +312,7 @@ func TestSameClaimOverlap(t *testing.T) {
 		{2, []int{1}, "reported mean value for all groups", false},
 		{1, []int{1, 2}, "reported mean value for all groups in the final sample", true},
 		{1, []int{1, 1}, "reported mean value for all groups in the final sample", false},
-		{1, []int{1, 2}, "reported median for the other group", false},
+		{1, []int{1, 2}, "reported median for the other group", true},
 		{1, []int{3}, "reported mean value", false},
 	} {
 		right := harness.Finding{Category: "assumption", Core: tc.core, Lines: tc.lines, Claim: tc.quote}
@@ -330,15 +330,15 @@ func TestImpactTieBreak(t *testing.T) {
 			t.Error(pair)
 		}
 		low.EvidenceType = "code_rerun"
-		if stronger(high, low) {
-			t.Error("impact displaced execution evidence")
+		if !stronger(high, low) {
+			t.Error("execution evidence displaced impact")
 		}
 		var a Artifact
 		high.Lines, high.Claim = []int{1}, "same claim text"
 		low.Lines, low.Claim = []int{1}, "same claim text"
 		merge(&a, high)
 		merge(&a, low)
-		if len(a.Findings) != 1 || a.Findings[0].Impact != pair[0] {
+		if len(a.Findings) != 1 || a.Findings[0].Impact != pair[0] || a.Findings[0].Category != high.Category {
 			t.Errorf("merge downgraded impact for %v: %+v", pair, a.Findings)
 		}
 	}
@@ -378,7 +378,7 @@ func TestDistinctAnchorOverlap(t *testing.T) {
 		{[]int{1, 2, 3, 4, 5, 6}, []int{6, 5, 4, 7, 8, 9, 10}, false, true},
 		{[]int{1, 2, 3, 4, 5, 6, 7}, []int{1, 2, 3, 8, 9, 10, 11}, false, false},
 		{[]int{1, 2, 3, 4, 5, 6, 7}, []int{1, 2, 3, 8, 9, 10, 11}, true, true},
-		{[]int{1, 2, 2}, []int{1, 1, 2}, true, false},
+		{[]int{1, 2, 2}, []int{1, 1, 2}, true, true},
 	} {
 		a := harness.Finding{Category: "math", Claim: "The estimate converges", Lines: tc.left}
 		b := harness.Finding{Category: "assumption", Claim: "Sampling is independent", Lines: tc.right}

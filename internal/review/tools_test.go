@@ -182,3 +182,15 @@ func TestFitPNGDownscalesOversizedImage(t *testing.T) {
 		t.Fatalf("unexpected downscaled PNG config: %+v err=%v", cfg, err)
 	}
 }
+
+func TestLongSectionAndExhaustedContext(t *testing.T) {
+	title := strings.Repeat("長", 50)
+	s := session{p: paper.Bundle{Lines: []string{"content"}, Sections: []paper.Section{{Title: title, Start: 1, End: 1}}}}
+	if clip("abc", -1) != "" || !strings.Contains(s.brief(), title) {
+		t.Fatal("wrong clip or incomplete title")
+	}
+	text, _, err := s.tool(t.Context(), toolCall("", "read_section", fmt.Sprintf(`{"title":%q}`, title)))
+	if err != nil || !strings.Contains(text, "content") {
+		t.Fatal(text, err)
+	}
+}

@@ -38,7 +38,7 @@ func Rebuttal(ctx context.Context, c *llm.Client, a Artifact, p paper.Bundle, re
 	if err != nil {
 		return result, err
 	}
-	s.verifier = true
+	s.verifier, s.python = true, true
 	redact := s.redact
 	reply = redact(reply)
 	var spans struct {
@@ -74,7 +74,14 @@ func Rebuttal(ctx context.Context, c *llm.Client, a Artifact, p paper.Bundle, re
 		f := a.Findings[i]
 		panel := s
 		panel.files = maps.Clone(s.files)
-		raw, _ := json.Marshal(f)
+		var claim *Claim
+		if f.Core > 0 && f.Core <= len(a.Claims) {
+			claim = &a.Claims[f.Core-1]
+		}
+		raw, _ := json.Marshal(struct {
+			harness.Finding
+			CoreClaim *Claim `json:"core_claim,omitempty"`
+		}{f, claim})
 		input := fmt.Sprintf("Document A\n%s\nDocument B\n%s", redact(string(raw)), documents)
 		var local Artifact
 		var d Ruling

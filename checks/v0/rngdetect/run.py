@@ -23,6 +23,7 @@ def match(target):
 
 doc = json.load(sys.stdin)
 findings = []
+first = next((i for i, line in enumerate(doc["paper_lines"]) if line.strip()), None)
 for file in doc["attachments"] or []:
     if not file["name"].lower().endswith(".csv"):
         continue
@@ -36,7 +37,9 @@ for file in doc["attachments"] or []:
             continue
         result = target and match(target)
         if result:
-            n = next((i for i,s in enumerate(doc["paper_lines"]) if file["name"] in s),0)
+            if first is None:
+                raise ValueError("no nonempty manuscript line for CSV evidence")
+            n = next((i for i,s in enumerate(doc["paper_lines"]) if file["name"] in s), first)
             findings.append(dict(category="numeric", severity="major", line_refs=[n+1],
                 claim=doc["paper_lines"][n], evidence=f"{file['name']} {name}: first eight values match Python Random seed {result[0]} ({result[1]}) up to location and scale", status="unresolved", impact="substantive"))
 json.dump(dict(triggered=True, findings=findings, error=""), sys.stdout)

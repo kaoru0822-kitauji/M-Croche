@@ -45,6 +45,14 @@ func TestForensicSuites(t *testing.T) {
 					t.Fatal(out, err)
 				}
 			}
+			if c.ID == "paperconan" || c.ID == "rngdetect" {
+				in := c.Tests.Positive
+				in.Lines = []string{"", " ", "Measurements follow."}
+				out, err := c.Run(t.Context(), in)
+				if err != nil || len(out.Findings) == 0 || out.Findings[0].Lines[0] != 3 || out.Findings[0].Claim != in.Lines[2] {
+					t.Fatal(out, err)
+				}
+			}
 			if c.ID == "paperconan" {
 				for _, column := range []string{"same", "scaled", "tails"} {
 					in := c.Tests.Positive

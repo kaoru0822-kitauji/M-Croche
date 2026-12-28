@@ -49,7 +49,7 @@ func htmlText(s string) string {
 
 var (
 	texHead     = regexp.MustCompile(`^\\(?:sub)*section\*?\s*(?:\[[^]]*\])?\s*\{((?:[^{}]|\{[^{}]*\})+)\}`)
-	numbered    = regexp.MustCompile(`^(?:\d{1,2}|[A-Z])(?:\.\d+)*\.? +[A-Z][^;!?]{2,96}$`)
+	numbered    = regexp.MustCompile(`^(?:\d{1,2}|[IVXLCDM]+|[A-Z])(?:\.\d+)*\.? +[A-Z][^;!?]{2,96}$`)
 	headingWord = regexp.MustCompile(`[[:alpha:]]{3}`)
 	caps        = regexp.MustCompile(`^[A-Z][ A-Z-]{5,70}$`)
 	caption     = regexp.MustCompile(`(?i)^(fig(?:ure)?\.?|table)\s+([A-Z]?\d+)[.:]\s+`)
@@ -58,8 +58,9 @@ var (
 )
 
 func heading(line string, following []string, pdf bool) string {
+	line = strings.Trim(line, "*_ ")
 	if !pdf && strings.HasPrefix(line, "#") {
-		return strings.TrimSpace(strings.TrimLeft(line, "#"))
+		return strings.Trim(strings.TrimLeft(line, "#"), "*_ ")
 	}
 	if m := texHead.FindStringSubmatch(line); m != nil {
 		return strings.TrimSpace(m[1])
@@ -101,6 +102,16 @@ func heading(line string, following []string, pdf bool) string {
 	return ""
 }
 
+var smallCaps = regexp.MustCompile(`\b([A-Z]) ([A-Z]{2,})\b`)
+
+// HeadingText joins split small capitals without changing source anchors.
+func HeadingText(title string) string {
+	if strings.ToUpper(title) == title {
+		return smallCaps.ReplaceAllString(title, "$1$2")
+	}
+	return title
+}
+
 func isReferences(title string) bool {
 	title = strings.ToLower(title)
 	return strings.HasSuffix(title, "references") || strings.HasSuffix(title, "bibliography")
@@ -124,8 +135,8 @@ func (p *Bundle) index(text, dir string) error {
 		if i > 0 && strings.HasSuffix(p.Lines[i-1], ",") && numbered.MatchString(line) {
 			title = ""
 		}
-		// Numbered bibliography entries are not section headings.
-		if i := len(p.Sections); i > 0 && isReferences(p.Sections[i-1].Title) && entry.MatchString(line) {
+		// Do not infer headings from numbered entries or wrapped titles in a bibliography.
+		if i := len(p.Sections); i > 0 && isReferences(p.Sections[i-1].Title) && !isReferences(title) && !strings.HasPrefix(line, "#") && !texHead.MatchString(line) && !strings.HasPrefix(strings.ToLower(title), "appendix") {
 			title = ""
 		}
 		if title != "" {

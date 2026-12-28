@@ -98,6 +98,9 @@ func (s session) tools() json.RawMessage {
 }
 
 func clip(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	if len(s) <= n {
 		return s
 	}
@@ -230,9 +233,13 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 			return "", nil, err
 		}
 		stageName := fmt.Sprintf("pdf/page_%d_vectors.json", arg.Page)
-		pv.File = stageName
-		if full, err := json.Marshal(pv); err == nil && len(full) <= 8<<20 {
+		full, err := json.Marshal(pv)
+		if err != nil {
+			return "", nil, err
+		}
+		if len(full) <= 8<<20 {
 			s.files[stageName] = string(full)
+			pv.File = stageName
 		}
 		v = pv.Summary()
 	case "inspect_page":
@@ -360,7 +367,7 @@ func (s session) brief() string {
 			b.WriteString("...\n")
 		}
 		if i < 50 || i >= len(p.Sections)-10 {
-			fmt.Fprintf(&b, "%d-%d %s\n", sec.Start, sec.End, clip(sec.Title, 100))
+			fmt.Fprintf(&b, "%d-%d %s\n", sec.Start, sec.End, sec.Title)
 		}
 	}
 	var files strings.Builder

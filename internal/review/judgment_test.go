@@ -104,9 +104,9 @@ func TestJudgmentIsolation(t *testing.T) {
 
 func TestRankBriefContext(t *testing.T) {
 	a := Artifact{Title: "Hidden title", ContributionType: "method", PaperStrengths: []string{"Hidden title introduces a new estimator."},
-		Findings: []harness.Finding{{Status: "verified", Claim: "verified issue"}, {Status: "unresolved", Claim: "uncertain issue"}}}
+		Findings: []harness.Finding{{Status: "verified", Impact: "substantive", Claim: "verified issue"}, {Status: "unresolved", Claim: "uncertain issue"}}}
 	brief := rankBrief(a)
-	for _, want := range []string{`"ContributionType":"method"`, `"PaperStrengths":["[submission] introduces a new estimator."]`, "verified issue"} {
+	for _, want := range []string{`"ContributionType":"method"`, `"PaperStrengths":["[submission] introduces a new estimator."]`, "verified issue", `"substantive":[`} {
 		if !strings.Contains(brief, want) {
 			t.Errorf("missing %q from %s", want, brief)
 		}
@@ -116,5 +116,38 @@ func TestRankBriefContext(t *testing.T) {
 	}
 	if legacy := rankBrief(Artifact{}); strings.Contains(legacy, "ContributionType") || strings.Contains(legacy, "PaperStrengths") {
 		t.Fatal(legacy)
+	}
+}
+
+func TestRebuttalIsolatesInvalidRuling(t *testing.T) {
+	c := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []llm.Message
+			Tools    json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if !strings.Contains(req.Messages[1].Content, "Effect on accuracy") || !strings.Contains(string(req.Tools), "run_python") {
+			t.Error("missing claim or execution")
+		}
+		if strings.Contains(req.Messages[1].Content, "broken") {
+			http.Error(w, "bad ruling", 400)
+			return
+		}
+		answer := `{"outcome":"retained","reason":"no new evidence"}`
+		if len(req.Messages) > 2 {
+			if !strings.Contains(req.Messages[3].Content, "new_verifiable_evidence") {
+				t.Error(req.Messages)
+			}
+			answer = `{"outcome":"retained","reason":"no new evidence","new_verifiable_evidence":false}`
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
+	})
+	a := Artifact{Claims: ClaimMap{{Statement: "Effect on accuracy"}}, Findings: []harness.Finding{{ID: "broken", Core: 1}, {ID: "ok", Core: 1}}}
+	result, err := Rebuttal(t.Context(), c, a, paper.Bundle{}, "", harness.Version{})
+	if err != nil || !strings.Contains(result.Decisions[0].Error, "bad ruling") || result.Decisions[1].Outcome != "retained" || result.Usage.Calls != 2 {
+		t.Fatal(result, err)
 	}
 }

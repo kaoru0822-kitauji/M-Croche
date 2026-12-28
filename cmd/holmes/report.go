@@ -6,17 +6,15 @@ import (
 	"html"
 	"math/rand"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/Mila/Holmes/internal/harness"
 	"github.com/Mila/Holmes/internal/loop"
+	"github.com/Mila/Holmes/internal/paper"
 	"github.com/Mila/Holmes/internal/review"
 	"github.com/Mila/Holmes/internal/store"
 )
-
-var smallCaps = regexp.MustCompile(`\b([A-Z]) ([A-Z]{2,})\b`)
 
 func render(path, out string) error {
 	if path == "" || out == "" {
@@ -46,7 +44,7 @@ func render(path, out string) error {
 		impacts []review.Impact
 	}{
 		{"Core-Claim Breakers", []review.Impact{review.Breaker}},
-		{"Methodological, Assumption & Field-Positioning Concerns", []review.Impact{review.Concern, review.Unresolved}},
+		{"Substantive Findings & Unresolved Concerns", []review.Impact{review.Concern, review.Unresolved}},
 		{"Clarity & Presentation Questions", []review.Impact{review.Clarity}},
 		{"Minor Technical Issues", []review.Impact{review.Minor}},
 	} {
@@ -69,6 +67,9 @@ func render(path, out string) error {
 			if f.Core > 0 && f.Core <= len(a.Claims) {
 				fmt.Fprintf(&b, "**Claim %d** %s\n\n", f.Core, html.EscapeString(a.Claims[f.Core-1].Statement))
 			}
+			f.Lines = slices.Clone(f.Lines)
+			slices.Sort(f.Lines)
+			f.Lines = slices.Compact(f.Lines)
 			for i := 0; i < len(f.Lines); {
 				first := f.Lines[i]
 				anchor, ok := a.Anchors[first]
@@ -83,11 +84,7 @@ func render(path, out string) error {
 					}
 					end++
 				}
-				section := anchor.Section
-				// PDF small caps often separate the initial capital from the word.
-				if strings.ToUpper(section) == section {
-					section = smallCaps.ReplaceAllString(section, "$1$2")
-				}
+				section := paper.HeadingText(anchor.Section)
 				b.WriteString("**")
 				if section != "" && !strings.ContainsAny(section, "∞√∑") {
 					fmt.Fprintf(&b, "%s ", html.EscapeString(section))

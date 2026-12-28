@@ -326,3 +326,17 @@ func TestFailedTeXUsesCompanionPDF(t *testing.T) {
 		t.Fatal(p.Parser, err)
 	}
 }
+
+func TestWrappedBibliography(t *testing.T) {
+	var p Bundle
+	if err := p.index("**Abstract**\nA study.\n__References__\nA. Vaswani.\nA Unified Method for WMT 2014. Conference, 2017. doi:10.1234/item\")]\nJane Doe. Another Study. Journal, 2018.", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Sections) != 2 || p.Sections[0].Title != "Abstract" || len(p.References) != 2 {
+		t.Fatal(p.Sections, p.References)
+	}
+	r := p.References[0]
+	if r.Title != "A Unified Method for WMT 2014" || r.Year != "2017" || r.DOI != "10.1234/item" || r.Authors != "A. Vaswani" {
+		t.Fatal(r)
+	}
+}

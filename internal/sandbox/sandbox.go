@@ -125,28 +125,61 @@ func Run(ctx context.Context, entry []string, files map[string]string, input []b
 	if err != nil {
 		return nil, err
 	}
+	work := dir
+	// Only host-resolved runtimes use absolute paths. Never expose a user's
+	// home directory just because an executable lives in ~/bin.
+	var toolchain string
+	if exe := entry[0]; filepath.IsAbs(exe) && filepath.Dir(exe) != "/bin" && !strings.HasPrefix(exe, "/usr/") {
+		bin, err := filepath.EvalSymlinks(filepath.Dir(exe))
+		if err != nil {
+			return nil, err
+		}
+		toolchain = bin
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		if prefix := filepath.Dir(bin); filepath.Base(bin) == "bin" && prefix != home {
+			toolchain = prefix
+		}
+		if toolchain == "/" || toolchain == home {
+			return nil, fmt.Errorf("unsafe toolchain directory %s", toolchain)
+		}
+	}
 	switch runtime.GOOS {
 	case "darwin":
 		// Block forks altogether on macOS. Linux reaps descendants with its PID namespace.
 		profile := `(version 1)(allow default)(deny network* process-fork file-write*)
  (deny file-read* (subpath "/Users")(subpath "/private/tmp")(subpath "/private/var/folders"))
  (allow file-read* (subpath (param "WORK")))`
-		entry = append([]string{"/usr/bin/sandbox-exec", "-D", "WORK=" + dir, "-p", profile}, entry...)
+		args := []string{"/usr/bin/sandbox-exec", "-D", "WORK=" + dir}
+		if toolchain != "" {
+			args = append(args, "-D", "TOOLCHAIN="+toolchain)
+			profile += ` (allow file-read* (subpath (param "TOOLCHAIN")))`
+		}
+		entry = append(append(args, "-p", profile), entry...)
 	case "linux":
 		args := []string{"/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr"}
 		for _, path := range []string{"/bin", "/lib", "/lib64"} {
 			args = append(args, "--ro-bind-try", path, path)
 		}
-		args = append(args, "--dev", "/dev", "--proc", "/proc", "--ro-bind", dir, "/work", "--chdir", "/work", "--remount-ro", "/", "--")
+		work = "/work"
+		if toolchain != "" {
+			args = append(args, "--ro-bind", toolchain, toolchain)
+		}
+		args = append(args, "--dev", "/dev", "--proc", "/proc", "--ro-bind", dir, work, "--chdir", work, "--remount-ro", "/", "--")
 		entry = append(args, entry...)
 	default:
 		return nil, errors.New("unsupported sandbox platform")
 	}
-	args := []string{"-c", `ulimit -t 10 && ulimit -n 64 && ulimit -f 0 && exec "$@"`, "sh"}
+	args := []string{"-c", `ulimit -t 10 && ulimit -n 256 && ulimit -f 0 && exec "$@"`, "sh"}
 	cmd := exec.CommandContext(ctx, "/bin/sh", append(args, entry...)...)
 	cmd.Dir = dir
 	cmd.WaitDelay = time.Second
-	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/local/bin", "HOME=" + dir, "TMPDIR=" + dir, "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1"}
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/local/bin", "HOME=" + work, "TMPDIR=" + work, "OMP_NUM_THREADS=1", "OPENBLAS_NUM_THREADS=1", "MKL_NUM_THREADS=1", "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1"}
+	if filepath.Base(toolchain) == ".elan" {
+		cmd.Env = append(cmd.Env, "ELAN_HOME="+toolchain)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	var out, stderr limited

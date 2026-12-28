@@ -74,6 +74,8 @@ func TestSkepticalVerification(t *testing.T) {
 	a.Findings = append(a.Findings, f)
 	f.Evidence = "obscure convention"
 	a.Findings = append(a.Findings, f)
+	f.Impact = "fatal"
+	a.Findings = append(a.Findings, f)
 	f.Claim = "fabricated"
 	a.Findings = append(a.Findings, f)
 	f.Lines = []int{4}
@@ -87,7 +89,7 @@ func TestSkepticalVerification(t *testing.T) {
 	if err := s.verify(t.Context(), client, &a, &traces, a.evidence(s.brief())); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.Findings) != 2 || a.Findings[0].Impact != "" || a.Findings[0].Evidence != "Appendix L3" || a.Findings[0].Status != "unresolved" || a.Findings[1].CheckID != "builtin" || len(a.Clarity) != 1 || a.Clarity[0].Evidence != "Appendix L3" || len(traces) != 3 || a.Online.Calls != 6 || len(a.Verification) != 5 || a.Verification[0].Outcome != "disproved" {
+	if len(a.Findings) != 2 || a.Findings[0].Impact != "" || a.Findings[0].Evidence != "Appendix L3" || a.Findings[0].Status != "unresolved" || a.Findings[1].CheckID != "builtin" || len(a.Clarity) != 1 || a.Clarity[0].Evidence != "Appendix L3" || a.Clarity[0].Impact != "" || len(traces) != 4 || a.Online.Calls != 8 || len(a.Verification) != 6 || a.Verification[0].Outcome != "disproved" {
 		t.Fatal(a, traces)
 	}
 }
@@ -121,10 +123,10 @@ func TestExecutedDiscovery(t *testing.T) {
 			return
 		}
 		if len(req.Messages) == 2 {
-			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"calc","type":"function","function":{"name":"run_python","arguments":"{\"code\":\"print(3+4)\"}"}}]}}]}`)
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"calc","type":"function","function":{"name":"run_python","arguments":"{\"code\":\"assert 3+4==7\"}"}}]}}]}`)
 			return
 		}
-		if req.Messages[3].Content != "7\n" {
+		if req.Messages[3].Content != "" {
 			t.Error("missing computation")
 		}
 		answer := `{"findings":[{"category":"math","line_refs":[1],"claim":"3+4=6","severity":"major","evidence":"sum is seven","evidence_type":"code_rerun","status":"verified"}]}`
@@ -257,6 +259,11 @@ func TestVerificationTracks(t *testing.T) {
 	}
 	d.Outcome = "verified"
 	d.adjudicate(f, claims, 1, true, true, true)
+	if d.Outcome != "verified" {
+		t.Fatal("exploratory Lean run affected non-Lean evidence")
+	}
+	f.EvidenceType = "lean"
+	d.adjudicate(f, claims, 1, true, true, true)
 	if d.Outcome != "unresolved" {
 		t.Fatal("accepted unchecked theorem")
 	}
@@ -265,6 +272,12 @@ func TestVerificationTracks(t *testing.T) {
 	if d.Outcome != "verified" {
 		t.Fatal(d)
 	}
+	d = Decision{Outcome: "verified", Unaddressed: true}
+	d.adjudicate(harness.Finding{Category: "methodology", Core: 1}, claims, 1, true, false, false)
+	if d.Outcome != "verified" || d.Core != 1 {
+		t.Fatal(d)
+	}
+	f.EvidenceType = "quote"
 	f.Category, f.Counterexample = "experimental_design", false
 	for _, test := range []struct {
 		core        int
@@ -369,7 +382,7 @@ func TestVerifiedImpactMerge(t *testing.T) {
 	if len(a.Verification) != 2 || a.Verification[0].Impact != "localized_fixable" || a.Verification[1].Impact != "fatal" || a.Online.Calls != 5 {
 		t.Fatal(a.Verification, a.Online)
 	}
-	if len(a.Findings) != 1 || a.Findings[0].Impact != "fatal" || a.Findings[0].Category != "numeric" || a.Findings[0].Core != 1 {
+	if len(a.Findings) != 1 || a.Findings[0].Impact != "fatal" || a.Findings[0].Severity != "major" || a.Findings[0].Category != "numeric" || a.Findings[0].Core != 1 {
 		t.Fatal(a.Findings)
 	}
 }

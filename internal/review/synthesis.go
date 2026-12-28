@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
 	"regexp"
 	"slices"
 	"strings"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/Mila/Holmes/internal/harness"
 	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/Holmes/internal/paper"
 )
 
 type Synthesis struct {
@@ -99,9 +99,10 @@ func (a *Artifact) parseSynthesis(content string) (*Synthesis, error) {
 }
 
 var (
-	introHeading   = regexp.MustCompile(`(?i)^(?:\d+(?:\.\d+)*\.?\s+)?(?:introduction|background|overview|preliminaries|motivation)\b`)
-	closingHeading = regexp.MustCompile(`(?i)^(?:\d+(?:\.\d+)*\.?\s+)?(?:conclusions?|conclud(?:ing|e)|summary|discussion|limitations)\b`)
-	bodyHeading    = regexp.MustCompile(`(?i)^\d+(?:\.\d+)*\.?\s+\pL`)
+	conclusionHeading = regexp.MustCompile(`(?i)\bconclu(?:sions?|ding|de)\b`)
+	introHeading      = regexp.MustCompile(`(?i)^(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)\.?\s+)?(?:introduction|background|overview|preliminaries|motivation)\b`)
+	closingHeading    = regexp.MustCompile(`(?i)^(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)\.?\s+)?(?:conclusions?|conclud(?:ing|e)|summary|discussion|limitations)\b`)
+	bodyHeading       = regexp.MustCompile(`(?i)^\d+(?:\.\d+)*\.?\s+\pL`)
 )
 
 // Use the same 1-based source lines in the claim index and the final assessment.
@@ -111,7 +112,7 @@ func (s session) abstractRange() (start, end int) {
 		if strings.EqualFold(sec.Title, "abstract") {
 			return sec.Start, sec.End
 		}
-		if intro == 0 && introHeading.MatchString(sec.Title) {
+		if intro == 0 && introHeading.MatchString(paper.HeadingText(sec.Title)) {
 			intro = sec.Start
 		}
 		if numbered == 0 && bodyHeading.MatchString(sec.Title) {
@@ -225,7 +226,11 @@ func (s session) synthesisInput(a *Artifact) synthesisInput {
 	}
 	var closing []string
 	for _, sec := range s.p.Sections {
-		if closingHeading.MatchString(sec.Title) {
+		title := paper.HeadingText(sec.Title)
+		if closingHeading.MatchString(title) {
+			if conclusionHeading.MatchString(title) {
+				closing = nil
+			}
 			closing = append(closing, s.p.Lines[sec.Start-1:sec.End]...)
 		}
 	}

@@ -153,7 +153,7 @@ func TestBalancedSynthesis(t *testing.T) {
 			if !strings.HasPrefix(evidence.Abstract, "We establish") || len([]rune(evidence.Abstract)) != 3000 || strings.Contains(data, "private") {
 				t.Error("wrong abstract or leaked verification notes")
 			}
-			if !strings.HasPrefix(evidence.Conclusion, "Discussion\nScope.\n6. Conclusions\nResult.\nLimitations\n") || len([]rune(evidence.Conclusion)) != 2500 {
+			if !strings.HasPrefix(evidence.Conclusion, "6. Conclusions\nResult.\nLimitations\n") || len([]rune(evidence.Conclusion)) != 2500 {
 				t.Error("missing or unbounded closing sections")
 			}
 			if evidence.ContributionType != "theory" || len(evidence.PaperStrengths) != 2 || evidence.PaperStrengths[1] != "L5: Scope restricted" {
@@ -264,5 +264,13 @@ func TestTieredSynthesisInput(t *testing.T) {
 	}
 	if strings.Contains(string(raw), `"impact":`) || in.Summary.ByClaim[1]["fatal"] != 1 || in.Summary.ByClaim[1]["localized_fixable"] != 2 {
 		t.Error("unverified impact leaked or incorrect per-claim counts")
+	}
+}
+
+func TestRomanSmallCaps(t *testing.T) {
+	s := session{p: paper.Bundle{Lines: []string{"Opening", "I. I NTRODUCTION", strings.Repeat("Summary", 400), "V. C ONCLUSION", "Main result"}, Sections: []paper.Section{{Title: "I. I NTRODUCTION", Start: 2, End: 2}, {Title: "2.1 Summary of Contributions", Start: 3, End: 3}, {Title: "V. C ONCLUSION", Start: 4, End: 5}}}}
+	in := s.synthesisInput(&Artifact{})
+	if in.Abstract != "Opening" || !strings.Contains(in.Conclusion, "Main result") {
+		t.Fatal(in.Abstract, clip(in.Conclusion, 40))
 	}
 }

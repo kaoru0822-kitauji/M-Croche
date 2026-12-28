@@ -165,6 +165,13 @@ func TestScanHiddenText(t *testing.T) {
 		t.Fatalf("expected white_on_white_text finding, got %+v", spans)
 	}
 
+	for _, op := range []string{"sc", "scn"} {
+		dark := buildSyntheticPDF([]string{visible + "\nBT /F1 10 Tf 0 1 1 1 " + op + " (This is dark CMYK text on white paper.) Tj ET"}, nil)
+		if spans := ScanHiddenText(dark); len(spans) != 0 {
+			t.Fatal(spans)
+		}
+	}
+
 	// 3. Micro-font text (<= 1.5pt) alongside normal visible text.
 	micro := buildSyntheticPDF([]string{visible + "\nBT /F1 0.8 Tf 0 0 0 rg (Microscopic hidden instruction embedded in footer margin.) Tj ET"}, nil)
 	spans = ScanHiddenText(micro)
@@ -286,5 +293,13 @@ func TestStripHiddenTextAndJSONAttachments(t *testing.T) {
 	}
 	if !names["metrics.json"] || !names["runs.jsonl"] || names["paper.json"] {
 		t.Fatalf("unexpected attachments: %+v", loaded.Attachments)
+	}
+}
+
+func TestUnicodeHiddenSpan(t *testing.T) {
+	p := Bundle{Lines: []string{"Keep this prefix. hidden words in the middle. Keep this suffix."}, HiddenText: []HiddenSpan{{Text: "Hidden words in the middle."}}}
+	p.stripHiddenText()
+	if strings.Join(strings.Fields(p.Lines[0]), " ") != "Keep this prefix. Keep this suffix." {
+		t.Fatal(p.Lines)
 	}
 }

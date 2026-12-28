@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 
 doc = json.load(sys.stdin)
 findings = []
+first = next((i for i, line in enumerate(doc["paper_lines"]) if line.strip()), None)
 for file in doc["attachments"] or []:
     if not file["name"].lower().endswith(".csv"):
         continue
@@ -37,7 +38,9 @@ for file in doc["attachments"] or []:
         elif len({j-i for i,j in pairs}) == 1:
             evidence.append(f"{b} equals {a} plus {y[0]-x[0]}")
     if evidence:
-        n = next((i for i,s in enumerate(doc["paper_lines"]) if file["name"] in s), 0)
+        if first is None:
+            raise ValueError("no nonempty manuscript line for CSV evidence")
+        n = next((i for i,s in enumerate(doc["paper_lines"]) if file["name"] in s), first)
         findings.append(dict(category="numeric", severity="major", line_refs=[n+1],
             claim=doc["paper_lines"][n], evidence=file["name"] + ": " + "; ".join(evidence), status="unresolved", impact="substantive"))
 json.dump(dict(triggered=True, findings=findings, error=""), sys.stdout)

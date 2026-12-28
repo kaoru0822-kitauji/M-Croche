@@ -20,8 +20,8 @@ func TestRenderSampleAndCompare(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, id := range state.Completed {
-		a := review.Artifact{Dossier: "Sources", Claims: review.ClaimMap{{Statement: "test"}}, Clarity: []harness.Finding{{ID: "Q1", Status: "clarity"}}, ID: id, Title: "Study", Anchors: map[int]review.Anchor{3: {Text: "The mean was five.", Section: "Results"}}, Findings: []harness.Finding{
-			{ID: "F1", Severity: "minor", Category: "numeric", Lines: []int{3}, Status: "unresolved"},
+		a := review.Artifact{Dossier: "Sources", Claims: review.ClaimMap{{Statement: "test"}}, Clarity: []harness.Finding{{ID: "Q1", Status: "clarity"}}, ID: id, Title: "Study", Anchors: map[int]review.Anchor{4: {Text: "Result.", Section: "Results"}, 3: {Text: "The mean was five.", Section: "Results"}}, Findings: []harness.Finding{
+			{ID: "F1", Severity: "minor", Category: "numeric", Lines: []int{4, 3, 3}, Status: "unresolved"},
 			{ID: "F3", Impact: "fatal", Track: review.L2, Severity: "major", Core: 1, Status: "verified"},
 			{ID: "F4", Track: review.L2, Severity: "major", Status: "verified"},
 			{ID: "F5", Track: review.L2, Severity: "major", Status: "unresolved"},
@@ -45,12 +45,12 @@ func TestRenderSampleAndCompare(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := read("report.md")
-	for _, heading := range []string{"Core-Claim Breakers", "Methodological, Assumption & Field-Positioning Concerns", "Clarity & Presentation Questions", "Minor Technical Issues"} {
+	for _, heading := range []string{"Core-Claim Breakers", "Substantive Findings & Unresolved Concerns", "Clarity & Presentation Questions", "Minor Technical Issues"} {
 		if !strings.Contains(report, "## "+heading) {
 			t.Fatal(report)
 		}
 	}
-	if !strings.Contains(report, "> The mean was five.") || !strings.Contains(report, "Results L3") || !strings.Contains(report, "code_rerun") || strings.Index(report, "F2") > strings.Index(report, "F1") {
+	if !strings.Contains(report, "> The mean was five.") || !strings.Contains(report, "Results L3–4") || strings.Count(report, "> Result.") != 1 || !strings.Contains(report, "code_rerun") || strings.Index(report, "F2") > strings.Index(report, "F1") {
 		t.Fatal(report)
 	}
 	groups := strings.Split(report, "\n## ")

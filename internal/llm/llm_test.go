@@ -3,12 +3,14 @@ package llm
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -148,5 +150,36 @@ func TestRateGuard(t *testing.T) {
 	}
 	if d := parseRetryAfter("999", 30*time.Second); d != 30*time.Second {
 		t.Fatal("retry-after cap", d)
+	}
+}
+
+type chatTransport func(*http.Request) (*http.Response, error)
+
+func (f chatTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRetryDeadline(t *testing.T) {
+	previous := transport
+	defer func() { transport = previous }()
+	var deadline time.Time
+	transport = &http.Client{Transport: chatTransport(func(req *http.Request) (*http.Response, error) {
+		end, ok := req.Context().Deadline()
+		if !ok || time.Until(end) > 6*time.Minute {
+			t.Fatal("unbounded chat")
+		}
+		if deadline.IsZero() {
+			deadline = end
+			return nil, syscall.EPIPE
+		}
+		if end != deadline {
+			t.Error("retry extended deadline")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"ok"}}]}`))}, nil
+	})}
+	c, err := connect(endpoint{Base: "https://example.invalid", Model: "test"}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, err := c.Chat(t.Context(), nil, nil, &Usage{}); err != nil || m.Content != "ok" {
+		t.Fatal(m, err)
 	}
 }

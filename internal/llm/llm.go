@@ -134,7 +134,6 @@ var transport = func() *http.Client {
 	t.IdleConnTimeout = 90 * time.Second
 	return &http.Client{
 		Transport:     t,
-		Timeout:       6 * time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }()
@@ -288,11 +287,13 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMes
 	} else {
 		body["response_format"] = map[string]string{"type": "json_object"}
 	}
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+	defer cancel()
+	b, err := json.Marshal(body)
+	if err != nil {
+		return Message{}, err
+	}
 	for attempt := 0; ; attempt++ {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return Message{}, err
-		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.pin.Base+"/chat/completions", bytes.NewReader(b))
 		if err != nil {
 			return Message{}, errors.New("invalid endpoint URL")
@@ -316,6 +317,10 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMes
 		if (status == 400 || status == 422) && body["response_format"] != nil && strings.Contains(err.Error(), "response_format") {
 			log.Printf("JSON mode rejected: %v", err)
 			delete(body, "response_format")
+			b, err = json.Marshal(body)
+			if err != nil {
+				return Message{}, err
+			}
 			continue
 		}
 		var netErr net.Error

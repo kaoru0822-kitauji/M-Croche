@@ -7,12 +7,13 @@ import (
 
 var (
 	entry    = regexp.MustCompile(`^(?:\[\w+\]|\d+\.\s|\\bibitem|@\w+\{)`)
-	surname  = regexp.MustCompile(`^\p{Lu}[\pL'’\-]+,\s+\p{Lu}`)
+	surname  = regexp.MustCompile(`^\p{Lu}(?:[\pL'’\-]+,\s+\p{Lu}|(?:\.|[\pL'’\-]+)\s+\p{Lu}[\pL'’\-]+[.,])`)
 	year     = regexp.MustCompile(`\b(?:19|20)\d\d[a-z]?\b`)
 	doi      = regexp.MustCompile(`(?i)10\.\d{4,9}/[^\s}]+`)
 	arxiv    = regexp.MustCompile(`(?i)arxiv[:/]\s*(\d{4}\.\d{4,5})`)
 	bibField = regexp.MustCompile(`(?i)\b(title|year|author)\s*=\s*(\{|"|\d+)`)
 	bibStart = regexp.MustCompile(`^(?:\[\w+\]|\d+\.|\\bibitem(?:\[[^]]*\])?\{[^}]+\})\s*`)
+	initial  = regexp.MustCompile(`(?:^|\band |\b\p{Lu}\. )\p{Lu}$`)
 	sentence = regexp.MustCompile(`\.\s+(\p{Lu}[\pL\d\-]*[\s,:]|[“"])`)
 )
 
@@ -49,8 +50,8 @@ func bibValue(text string) string {
 }
 
 func parseRef(line int, text string) Reference {
-	r := Reference{Line: line, Text: text, DOI: strings.TrimRight(doi.FindString(text), ".,;")}
-	if y := year.FindString(arxiv.ReplaceAllString(text, "")); len(y) >= 4 {
+	r := Reference{Line: line, Text: text, DOI: strings.TrimRight(doi.FindString(text), ".,;\"'()[]")}
+	for _, y := range year.FindAllString(doi.ReplaceAllString(arxiv.ReplaceAllString(text, ""), ""), -1) {
 		r.Year = y[:4]
 	}
 	if m := arxiv.FindStringSubmatch(text); m != nil {
@@ -79,7 +80,11 @@ func parseRef(line int, text string) Reference {
 		r.Title = strings.TrimSuffix(strings.TrimSpace(blocks[1]), ".")
 		return r
 	}
-	if i := sentence.FindStringIndex(body); i != nil {
+	for _, i := range sentence.FindAllStringIndex(body, -1) {
+		// A leading given-name initial or an initial after a conjunction belongs to the author list.
+		if initial.MatchString(body[:i[0]]) {
+			continue
+		}
 		r.Authors = strings.TrimSpace(body[:i[0]])
 		rest := strings.TrimSpace(body[i[0]+1:])
 		r.Title, _, _ = strings.Cut(rest, ". ")
@@ -87,9 +92,9 @@ func parseRef(line int, text string) Reference {
 			r.Title = r.Title[:i]
 		}
 		r.Title = strings.Trim(r.Title, " “”.\"")
-	} else {
-		r.Title = body
+		return r
 	}
+	r.Title = body
 	return r
 }
 

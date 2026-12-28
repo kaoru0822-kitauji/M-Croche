@@ -113,6 +113,9 @@ func duplicate(old, f harness.Finding) bool {
 		return false
 	}
 	sameClaim := old.Core != 0 && old.Core == f.Core
+	if sameClaim && shared >= 2 && shared == len(left) && shared == len(right) {
+		return true
+	}
 	if shared >= 3 && (sameClaim || 2*shared >= min(len(left), len(right))) {
 		return true
 	}
@@ -137,14 +140,14 @@ func stronger(f, old harness.Finding) bool {
 	if f.Status != old.Status {
 		return f.Status == "verified" || old.Status == "refuted" && f.Status == "unresolved"
 	}
+	if f.Impact != old.Impact {
+		return harness.ImpactRank(f.Impact) > harness.ImpactRank(old.Impact)
+	}
 	if (f.CheckID != "") != (old.CheckID != "") {
 		return f.CheckID != ""
 	}
 	if executionEvidence(f) != executionEvidence(old) {
 		return executionEvidence(f)
-	}
-	if f.Impact != old.Impact {
-		return harness.ImpactRank(f.Impact) > harness.ImpactRank(old.Impact)
 	}
 	if f.Status == "verified" && track(f.Category) != track(old.Category) {
 		return track(f.Category) == L1
@@ -153,7 +156,11 @@ func stronger(f, old harness.Finding) bool {
 }
 
 func merge(a *Artifact, f harness.Finding) {
-	for i, old := range a.Findings {
+	dest := &a.Findings
+	if f.Status == "clarity" {
+		dest = &a.Clarity
+	}
+	for i, old := range *dest {
 		if !duplicate(old, f) {
 			continue
 		}
@@ -163,16 +170,13 @@ func merge(a *Artifact, f harness.Finding) {
 		if stronger(f, old) {
 			old, f = f, old
 		}
-		if old.Core == 0 {
+		if old.Core == 0 && old.CheckID == "" {
 			old.Core = f.Core
 		}
-		if old.Status == f.Status && harness.ImpactRank(f.Impact) > harness.ImpactRank(old.Impact) {
-			old.Impact = f.Impact
-		}
-		a.Findings[i] = old
+		(*dest)[i] = old
 		return
 	}
-	a.Findings = append(a.Findings, f)
+	*dest = append(*dest, f)
 }
 
 func newSession(p paper.Bundle, client *llm.Client, g *graph.Graph) (session, error) {
@@ -355,7 +359,7 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 		return a, nil, fmt.Errorf("literature: %w", err)
 	}
 	for _, n := range input.References {
-		a.Dossier += fmt.Sprintf("\n%s %s %s", n.PubDate, n.Title, n.ID)
+		a.Dossier += fmt.Sprintf("\n%s %s", n.PubDate, n.Title)
 	}
 	index := s.brief()
 	brief := a.evidence(index)
@@ -546,7 +550,7 @@ func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence 
 				if c.Function.Name == "run_lean" {
 					s.leanVerified = true
 				}
-				if c.Function.Name == "run_python" && strings.TrimSpace(content) != "" {
+				if c.Function.Name == "run_python" {
 					executed = true
 				}
 			}
@@ -594,7 +598,7 @@ func (s session) specialist(ctx context.Context, client *llm.Client, system, evi
 	a.Edge = answer.Edge
 	for _, item := range answer.Findings {
 		f := item.Finding
-		f.CheckID = ""
+		f.CheckID, f.Impact = "", ""
 		if f.Validate(len(s.p.Lines)) != nil || !anchored(f, s.p.Lines) {
 			a.Verification = append(a.Verification, Decision{Claim: f.Claim, Outcome: "dropped", Reason: "invalid finding, anchor or quote"})
 			continue
