@@ -38,5 +38,5 @@ for file in doc["attachments"] or []:
         if result:
             n = next((i for i,s in enumerate(doc["paper_lines"]) if file["name"] in s),0)
             findings.append(dict(category="numeric", severity="major", line_refs=[n+1],
-                claim=doc["paper_lines"][n], evidence=f"{file['name']} {name}: first eight values match Python Random seed {result[0]} ({result[1]}) up to location and scale", status="verified"))
+                claim=doc["paper_lines"][n], evidence=f"{file['name']} {name}: first eight values match Python Random seed {result[0]} ({result[1]}) up to location and scale", status="unresolved", impact="substantive"))
 json.dump(dict(triggered=True, findings=findings, error=""), sys.stdout)

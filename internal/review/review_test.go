@@ -181,12 +181,12 @@ func TestImpactBeforeFindingIDs(t *testing.T) {
 		{Status: "verified", Severity: "minor", Track: L1, CheckID: "format"},
 		{Status: "unresolved", Severity: "major", Track: L1},
 		{Status: "verified", Severity: "minor", Track: L2, Core: 1},
-		{Status: "verified", Severity: "major", Track: L2, Core: 1},
+		{Status: "verified", Severity: "major", Track: L2, Core: 1, Impact: "fatal"},
 		{Status: "verified", Severity: "major", Track: L1},
 	}}
 	a.orderFindings()
 	a.indexAnchors(paper.Bundle{})
-	for i, want := range []Impact{Breaker, Breaker, Concern, Unresolved, Minor} {
+	for i, want := range []Impact{Breaker, Concern, Concern, Unresolved, Minor} {
 		if f := a.Findings[i]; a.Impact(f) != want || f.ID != fmt.Sprintf("F%d", i+1) {
 			t.Fatal(a.Findings)
 		}

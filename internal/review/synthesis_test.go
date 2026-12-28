@@ -160,7 +160,7 @@ func TestBalancedSynthesis(t *testing.T) {
 				t.Error("missing positive context")
 			}
 			v := evidence.Summary
-			if v.Verified != 1 || v.Disproved != 2 || v.Unresolved != 1 || v.Clarity != 1 || len(v.ByClaim) != 1 || v.ByClaim[1]["disproved"] != 2 || v.ByClaim[1]["verified"] != 1 || len(v.ByClaim[1]) != 2 {
+			if v.Verified != 1 || v.Disproved != 2 || v.Unresolved != 1 || v.Clarity != 1 || len(v.ByClaim) != 1 || v.ByClaim[1]["disproved"] != 2 || v.ByClaim[1]["substantive"] != 1 || len(v.ByClaim[1]) != 2 {
 				t.Error("unexpected counts", v)
 			}
 			for _, term := range []string{"paper_strengths", "contribution_type", "verification_summary", "root cause", "fatal", "localized_fixable", "lower Confidence", "assess originality from the paper's own conceptual/technical departure"} {
@@ -186,8 +186,8 @@ func TestBalancedSynthesis(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := Artifact{Title: p.Title, Verification: []Decision{
-		{Outcome: "verified", Core: 1}, {Outcome: "disproved", Core: 1, Reason: "private decision"}, {Outcome: "disproved", Core: 1},
+	a := Artifact{Title: p.Title, Findings: []harness.Finding{{Status: "verified", Core: 1, CheckID: "check", Impact: "substantive"}, {Status: "unresolved"}}, Clarity: []harness.Finding{{Status: "clarity"}}, Verification: []Decision{
+		{Outcome: "verified", Core: 1}, {Outcome: "verified", Core: 1}, {Outcome: "disproved", Core: 1, Reason: "private decision"}, {Outcome: "disproved", Core: 1},
 		{Outcome: "unresolved"}, {Outcome: "clarity"}, {Outcome: "dropped", Core: 1},
 	}}
 	if _, err := a.mapClaims(t.Context(), client, s.brief()); err != nil {
@@ -221,7 +221,7 @@ func TestTieredSynthesisInput(t *testing.T) {
 	long := strings.Repeat("界", 801)
 	a := Artifact{Claims: ClaimMap{{Statement: "Claim"}}, Findings: []harness.Finding{
 		{ID: "F1", Status: "verified", Severity: "major", Impact: "localized_fixable"},
-		{ID: "F2", Status: "verified", Severity: "major", Track: L1},
+		{ID: "F2", Status: "verified", Severity: "major", Track: L1, Impact: "fatal"},
 		{ID: "F3", Status: "verified", Severity: "minor", Track: L2},
 		{ID: "F4", Status: "unresolved", Impact: "fatal"},
 		{ID: "F5", Status: "verified", Severity: "minor", Track: L1},
@@ -261,7 +261,7 @@ func TestTieredSynthesisInput(t *testing.T) {
 			t.Errorf("wrong tier or clipping for %s", tc.id)
 		}
 	}
-	if strings.Count(string(raw), `"impact":`) != 1 || !strings.Contains(string(raw), `"impact":"fatal"`) {
-		t.Error("expected impact only for the unresolved concern")
+	if strings.Contains(string(raw), `"impact":`) || in.Summary.ByClaim[1]["fatal"] != 1 || in.Summary.ByClaim[1]["localized_fixable"] != 2 {
+		t.Error("unverified impact leaked or incorrect per-claim counts")
 	}
 }

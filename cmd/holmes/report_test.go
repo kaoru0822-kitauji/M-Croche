@@ -22,7 +22,7 @@ func TestRenderSampleAndCompare(t *testing.T) {
 	for i, id := range state.Completed {
 		a := review.Artifact{Dossier: "Sources", Claims: review.ClaimMap{{Statement: "test"}}, Clarity: []harness.Finding{{ID: "Q1", Status: "clarity"}}, ID: id, Title: "Study", Anchors: map[int]review.Anchor{3: {Text: "The mean was five.", Section: "Results"}}, Findings: []harness.Finding{
 			{ID: "F1", Severity: "minor", Category: "numeric", Lines: []int{3}, Status: "unresolved"},
-			{ID: "F3", Track: review.L2, Severity: "major", Core: 1, Status: "verified"},
+			{ID: "F3", Impact: "fatal", Track: review.L2, Severity: "major", Core: 1, Status: "verified"},
 			{ID: "F4", Track: review.L2, Severity: "major", Status: "verified"},
 			{ID: "F5", Track: review.L2, Severity: "major", Status: "unresolved"},
 			{ID: "F6", Track: review.L1, Severity: "minor", Status: "verified"},

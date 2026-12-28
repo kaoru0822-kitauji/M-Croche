@@ -325,6 +325,7 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 		}
 		merge(&a, harness.Finding{
 			CheckID:      "pdf-hidden-text",
+			Impact:       "substantive",
 			Category:     "methodology",
 			Severity:     "major",
 			Lines:        []int{lineRef},

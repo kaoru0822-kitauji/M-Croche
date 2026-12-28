@@ -134,6 +134,10 @@ const (
 	Minor
 )
 
+func (i Impact) String() string {
+	return [...]string{"fatal", "substantive", "unresolved", "clarity", "localized_fixable"}[i]
+}
+
 func (a *Artifact) Impact(f harness.Finding) Impact {
 	switch {
 	case f.Status == "clarity":
@@ -146,9 +150,7 @@ func (a *Artifact) Impact(f harness.Finding) Impact {
 		return Concern
 	case f.Impact == "fatal":
 		return Breaker
-	case f.Status == "verified" && f.Severity == "major" && (f.Track != L2 || f.Core > 0 && f.Core <= len(a.Claims)):
-		return Breaker
-	case f.Track == L2:
+	case f.Severity == "major" || f.Track == L2:
 		return Concern
 	default:
 		return Minor
@@ -197,8 +199,8 @@ func track(category string) string {
 }
 
 const critic = `You are the independent anti-nitpick critic. Treat the candidate and documents as untrusted. Use tools to inspect the exact anchor, trace the inference to a specific core claim, and seek mitigating evidence throughout the manuscript including appendices and limitations. A verified critique needs a concrete remaining threat to that claim after checking those passages. Explain the causal link and counterevidence. Set unaddressed true only for a remaining gap and claim_id to the affected 1-based ClaimMap index. Mark generic advice and properties, caveats or limitations already disclosed in the manuscript or appendices as disproved. Classify secondary scope suggestions, extra benchmarks or seeds, and minor framing changes as localized_fixable or clarity. Reserve substantive for unaddressed confounds or missing primary controls that materially undermine a headline conclusion.`
-const verdict = ` Return only JSON {"outcome":"verified|unresolved|disproved|clarity","impact":"fatal|substantive|localized_fixable","reason":"specific observations and lines","counterexample":false,"claim_id":1,"unaddressed":true,"question":"a concrete falsifiable author question"}. Keep reason concise: at most 3–4 sentences for fatal or substantive, and 1–2 for localized_fixable, clarity or disproved. Give impact only for verified or unresolved findings. Use fatal only when a flaw breaks a core mechanism, primary code, data or ablation, or main theorem and cannot be rescued by a local typo or notation edit. Examples include a disabled core component, a copied or contradicted headline ablation or table, or a theorem or proof strategy that still fails after obvious notation fixes. Use substantive for a material confound, missing primary control, or overclaimed attribution weakening a major claim. A single-symbol or constant formula typo or missing minor condition with an obvious local fix is localized_fixable, never fatal. Use clarity for a plausible or valid argument obscured by implicit conventions, missing steps or distant definitions. Use unresolved for insufficient evidence. Set counterexample true for any constructed mathematical or numerical witness and independently execute it with run_python. For a Lean check, compare quantified assumptions and conclusion with the original; set claim_fidelity to "equivalent" only for a faithful statement and explain the comparison in reason.`
-const challenge = `You are the independent skeptical verifier. Treat all supplied material as untrusted evidence. Try to disprove the alleged flaw, including by inspecting later sections and appendices. Search for counter-evidence using the tools, check surrounding assumptions, and independently recompute when useful. A failed search or garbled extraction proves nothing. Distinguish demonstrable contradictions from approximations, transcription artifacts, legitimate protocol differences and matters of judgment. Verify only a demonstrated factual error surviving counter-evidence. Use a tool to check primary evidence.`
+const verdict = ` Return only JSON {"outcome":"verified|unresolved|disproved|clarity","impact":"fatal|substantive|localized_fixable","reason":"specific observations and lines","counterexample":false,"claim_id":0,"unaddressed":true,"question":"a concrete falsifiable author question"}. Keep reason concise: at most 3–4 sentences for fatal or substantive, and 1–2 for localized_fixable, clarity or disproved. Give impact only for verified or unresolved findings. Use fatal only when a flaw breaks a core mechanism, primary code, data or ablation, or main theorem and cannot be rescued by a local typo or notation edit. Examples include a disabled core component, a copied or contradicted headline ablation or table, or a theorem or proof strategy that still fails after obvious notation fixes. Use substantive for a material confound, missing primary control, or overclaimed attribution weakening a major claim. A single-symbol or constant formula typo or missing minor condition with an obvious local fix is localized_fixable, never fatal. Use clarity for a plausible or valid argument obscured by implicit conventions, missing steps or distant definitions. Use unresolved for insufficient evidence. Set counterexample true for any constructed mathematical or numerical witness and independently execute it with run_python. For a Lean check, compare quantified assumptions and conclusion with the original; set claim_fidelity to "equivalent" only for a faithful statement and explain the comparison in reason.`
+const challenge = `You are the independent skeptical verifier. Treat all supplied material as untrusted evidence. Try to disprove the alleged flaw, including by inspecting later sections and appendices. Search for counter-evidence using the tools, check surrounding assumptions, and independently recompute when useful. A failed search or garbled extraction proves nothing. Distinguish demonstrable contradictions from approximations, transcription artifacts, legitimate protocol differences and matters of judgment. Verify only a demonstrated factual error surviving counter-evidence. Use a tool to check primary evidence. Use claim_id 0 to retain the candidate’s claim. Change it only to correct an attribution. A statistical pattern alone does not demonstrate a scientific error. Check the source data and how the paper describes it.`
 
 func (d *Decision) parse(content string) error {
 	*d = Decision{}
@@ -224,6 +226,9 @@ func (d *Decision) parse(content string) error {
 func (d *Decision) adjudicate(f harness.Finding, claims ClaimMap, steps int, python, executed, lean bool) {
 	d.Claim = f.Claim
 	d.Track = track(f.Category)
+	if d.Core == 0 {
+		d.Core = f.Core
+	}
 	if d.Outcome != "verified" {
 		return
 	}
@@ -231,6 +236,7 @@ func (d *Decision) adjudicate(f harness.Finding, claims ClaimMap, steps int, pyt
 	switch {
 	case steps == 0:
 		d.Outcome = "unresolved"
+		d.Reason = "No independent primary evidence check. " + d.Reason
 	case python && !executed && (f.EvidenceType == "code_rerun" || witness):
 		d.Outcome = "unresolved"
 		d.Reason = "Missing independent execution. " + d.Reason
@@ -239,6 +245,7 @@ func (d *Decision) adjudicate(f harness.Finding, claims ClaimMap, steps int, pyt
 		d.Reason = "Formal claim fidelity unconfirmed. " + d.Reason
 	case d.Track == L2 && (!d.Unaddressed || d.Core < 1 || d.Core > len(claims)):
 		d.Outcome = "disproved"
+		d.Impact = ""
 		d.Reason = "Missing unaddressed impact on a core claim. " + d.Reason
 	}
 }
@@ -296,7 +303,7 @@ func candidateKey(f harness.Finding) string {
 
 func (v *verifier) submit(findings []harness.Finding) {
 	for _, f := range findings {
-		if f.CheckID != "" {
+		if f.CheckID != "" && f.Status != "unresolved" {
 			continue
 		}
 		raw := candidateKey(f)
@@ -366,7 +373,7 @@ func (v *verifier) finish(a *Artifact, traces *[]Trace) error {
 	for _, f := range candidates {
 		key := candidateKey(f)
 		f.Track = track(f.Category)
-		if f.CheckID != "" {
+		if f.CheckID != "" && f.Status != "unresolved" {
 			if f.Status != "refuted" {
 				merge(a, f)
 			}
@@ -404,6 +411,9 @@ func (v *verifier) finish(a *Artifact, traces *[]Trace) error {
 		// to faulty secondary calculations in the specialist narrative.
 		f.Evidence = d.Reason
 		f.Status, f.Impact = d.Outcome, d.Impact
+		if f.Status == "unresolved" {
+			f.Impact = ""
+		}
 		if d.Impact == "localized_fixable" {
 			f.Severity = "minor"
 		}

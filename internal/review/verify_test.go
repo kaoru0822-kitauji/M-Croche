@@ -87,7 +87,7 @@ func TestSkepticalVerification(t *testing.T) {
 	if err := s.verify(t.Context(), client, &a, &traces, a.evidence(s.brief())); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.Findings) != 2 || a.Findings[0].Impact != "substantive" || a.Findings[0].Status != "unresolved" || a.Findings[1].CheckID != "builtin" || len(a.Clarity) != 1 || a.Clarity[0].Evidence != "Appendix L3" || len(traces) != 3 || a.Online.Calls != 6 || len(a.Verification) != 5 || a.Verification[0].Outcome != "disproved" {
+	if len(a.Findings) != 2 || a.Findings[0].Impact != "" || a.Findings[0].Evidence != "Appendix L3" || a.Findings[0].Status != "unresolved" || a.Findings[1].CheckID != "builtin" || len(a.Clarity) != 1 || a.Clarity[0].Evidence != "Appendix L3" || len(traces) != 3 || a.Online.Calls != 6 || len(a.Verification) != 5 || a.Verification[0].Outcome != "disproved" {
 		t.Fatal(a, traces)
 	}
 }
@@ -395,5 +395,20 @@ func TestVerifierBudgetAndLocalizedSeverity(t *testing.T) {
 	}
 	if a.Online.Calls != 11 || len(a.Findings) != 1 || a.Findings[0].Impact != "localized_fixable" || a.Findings[0].Severity != "minor" {
 		t.Fatal(a.Online, a.Findings)
+	}
+}
+
+func TestPluginAnomalyRequiresVerification(t *testing.T) {
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, `{"outcome":"disproved","impact":"n/a","reason":"Synthetic data as described."}`)
+	})
+	s := session{p: paper.Bundle{Lines: []string{"Simulated draws."}}}
+	a := Artifact{Claims: ClaimMap{{}, {}}, Findings: []harness.Finding{{Category: "numeric", CheckID: "plugin", Core: 2, Claim: "Simulated draws.", Lines: []int{1}, Status: "unresolved", Impact: "substantive"}}}
+	var traces []Trace
+	if err := s.verify(t.Context(), client, &a, &traces, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Findings) != 0 || a.verificationSummary().ByClaim[2]["disproved"] != 1 || a.Verification[0].Impact != "" {
+		t.Fatal(a)
 	}
 }

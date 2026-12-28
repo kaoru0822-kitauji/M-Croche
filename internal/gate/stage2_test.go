@@ -34,8 +34,8 @@ func TestForensicSuites(t *testing.T) {
 				t.Fatal(failures)
 			}
 			if c.ID == "invalid-probability" {
-				out, err := c.Run(t.Context(), harness.Input{Lines: []string{"p = 16 and p = 657.", "Pr(event) = -0.2", "P(event) = 2", "p_val = 4", "Probability = 25%"}})
-				if err != nil || len(out.Findings) != 3 {
+				out, err := c.Run(t.Context(), harness.Input{Lines: []string{"p = 16 and p = 657.", "Pr(event) = -0.2", "P(event) = 2", "p_val = 4", "Probability = 25%", `p-value = 2.3 \times 10^{-5}`, "p-value = 2.3 × 10^-3", `Probability = 50\%`, "p(x) = 2.5", "P(n) = 4", "p-value = 2.3e-5"}})
+				if err != nil || len(out.Findings) != 2 || out.Findings[0].Status != "unresolved" {
 					t.Fatal(out, err)
 				}
 			}
@@ -53,7 +53,7 @@ func TestForensicSuites(t *testing.T) {
 					for i := 1; i <= 8; i++ {
 						switch column {
 						case "same":
-							fmt.Fprintf(&b, "%d,%d\n", i, i)
+							fmt.Fprintf(&b, "%d,%d\n", i*i, i*i)
 						case "scaled":
 							fmt.Fprintf(&b, "%d,%d\n", i, 3*i)
 						case "tails":
@@ -62,7 +62,11 @@ func TestForensicSuites(t *testing.T) {
 					}
 					in.Attachments[0].Text = b.String()
 					result, err := c.Run(t.Context(), in)
-					if err != nil || len(result.Findings) != 1 {
+					want := 1
+					if column == "scaled" {
+						want = 0
+					}
+					if err != nil || len(result.Findings) != want {
 						t.Fatal(column, result, err)
 					}
 				}
