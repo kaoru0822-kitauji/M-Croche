@@ -338,7 +338,9 @@ func (v *verifier) finish(a *Artifact, traces *[]Trace) error {
 		key := candidateKey(f)
 		f.Track = track(f.Category)
 		if f.CheckID != "" {
-			kept = append(kept, f)
+			if f.Status != "refuted" {
+				kept = append(kept, f)
+			}
 			continue
 		}
 		r := v.results[key]

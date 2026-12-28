@@ -77,6 +77,8 @@ func TestSkepticalVerification(t *testing.T) {
 	f.CheckID = "builtin"
 	f.Lines = []int{1}
 	a.Findings = append(a.Findings, f)
+	f.Status = "refuted"
+	a.Findings = append(a.Findings, f)
 	var traces []Trace
 	if err := s.verify(t.Context(), client, &a, &traces, a.evidence(s.brief())); err != nil {
 		t.Fatal(err)

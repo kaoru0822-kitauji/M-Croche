@@ -28,6 +28,19 @@ func render(path, out string) error {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Review of %s\n\n%s · %s\n\n", html.EscapeString(a.Title), a.ID, a.Version)
+	if assessment := a.Synthesis; assessment != nil {
+		b.WriteString("## Overall Assessment & Scores\n\n")
+		fmt.Fprintf(&b, "%s\n\n", html.EscapeString(assessment.Summary))
+		s := assessment.Scores
+		b.WriteString("| Criterion | Rating |\n| --- | ---: |\n")
+		fmt.Fprintf(&b, "| Soundness | %d/4 |\n| Presentation | %d/4 |\n| Originality | %d/4 |\n| Significance | %d/4 |\n", s.Soundness, s.Presentation, s.Originality, s.Significance)
+		fmt.Fprintf(&b, "| Overall | %d/10 |\n| Confidence | %d/5 |\n| Recommendation | %s |\n\n", s.Overall, s.Confidence, html.EscapeString(s.Recommendation))
+		fmt.Fprintf(&b, "### L3 Synthesis\n\n%s\n\n### Rationales\n\n", html.EscapeString(assessment.Taste))
+		for _, r := range assessment.Rationales {
+			fmt.Fprintf(&b, "- %s (%s)\n", html.EscapeString(r.Reason), html.EscapeString(strings.Join(r.CitedIDs, ", ")))
+		}
+		b.WriteByte('\n')
+	}
 	for _, section := range []struct {
 		title   string
 		impacts []review.Impact

@@ -81,3 +81,28 @@ func TestRenderSampleAndCompare(t *testing.T) {
 		t.Fatal(comparison)
 	}
 }
+
+func TestRenderSynthesis(t *testing.T) {
+	dir := t.TempDir()
+	path, out := filepath.Join(dir, "review.json"), filepath.Join(dir, "report.md")
+	a := review.Artifact{Synthesis: &review.Synthesis{
+		Summary: "Contribution & scope", Taste: "A <limited> advance.",
+		Scores:     review.Scores{Soundness: 1, Presentation: 2, Originality: 3, Significance: 4, Overall: 5, Confidence: 3, Recommendation: "Borderline"},
+		Rationales: []review.Rationale{{Reason: "Missing support", CitedIDs: []string{"F1", "Claim 1"}}, {Reason: "Unclear scope", CitedIDs: []string{"Q1"}}},
+	}}
+	if err := store.JSON(path, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := render(path, out); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## Overall Assessment & Scores", "Contribution &amp; scope", "| Soundness | 1/4 |", "| Presentation | 2/4 |", "| Originality | 3/4 |", "| Significance | 4/4 |", "| Overall | 5/10 |", "| Confidence | 3/5 |", "| Recommendation | Borderline |", "A &lt;limited&gt; advance.", "Missing support (F1, Claim 1)", "Unclear scope (Q1)"} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}

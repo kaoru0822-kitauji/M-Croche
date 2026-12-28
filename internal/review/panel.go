@@ -38,6 +38,9 @@ func (p Panel) member(role string, base *llm.Client) *llm.Client {
 	if c := p[role]; c != nil {
 		return c
 	}
+	if role == "Synthesis" {
+		return p.member("Verifier", base)
+	}
 	if role == "ClaimMap" && base.Effort == "high" {
 		c := *base
 		c.Effort = "medium"
@@ -46,7 +49,7 @@ func (p Panel) member(role string, base *llm.Client) *llm.Client {
 	return base
 }
 
-var roleNames = map[string]string{"claimmap": "ClaimMap", "proof": "Proof", "methodology": "Methodology", "code": "Code-Forensics", "literature": "Literature", "verifier": "Verifier"}
+var roleNames = map[string]string{"claimmap": "ClaimMap", "proof": "Proof", "methodology": "Methodology", "code": "Code-Forensics", "literature": "Literature", "verifier": "Verifier", "synthesis": "Synthesis"}
 
 func roleKey(role string) string {
 	for k, v := range roleNames {

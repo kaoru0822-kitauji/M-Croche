@@ -31,11 +31,20 @@ func TestResume(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 6 {
+		if calls.Add(1) == 7 {
 			cancel()
 			return
 		}
-		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"{\"findings\":[],\"claims\":[{\"statement\":\"Claim\",\"claim_type\":\"other\",\"priority_targets\":[\"test\"],\"load_bearing_premises\":[\"premise\"]}]}"}}],"usage":{"prompt_tokens":11}}`)
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		answer := `{"findings":[],"claims":[{"statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}]}`
+		if strings.Contains(req.Messages[0].Content, "cited_ids") {
+			answer = `{"summary":"Review","taste":"Limited support","scores":{"soundness":2,"presentation":3,"originality":2,"significance":2,"overall":4,"confidence":3,"recommendation":"Weak Reject"},"rationales":[{"reason":"Evidence is limited","cited_ids":["Claim 1"]}]}`
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":11}}`, answer)
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
@@ -74,7 +83,7 @@ func TestResume(t *testing.T) {
 	if err := store.Read(path, &after); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != interrupted+5 || after.Online.Prompt != 110 || len(after.Completed) != 2 {
+	if calls.Load() != interrupted+6 || after.Online.Prompt != 132 || len(after.Completed) != 2 {
 		t.Fatalf("replayed work: %d calls %+v", calls.Load(), after)
 	}
 }

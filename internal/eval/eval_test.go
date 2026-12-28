@@ -52,7 +52,7 @@ func TestVenueInvariance(t *testing.T) {
 		a.Venue = []string{"first", "second"}[i]
 		a.VenueRules = []string{a.Venue + " criterion"}
 		path := loop.ReviewPath(root, 0, a.ID)
-		tr := review.Trace{Specialist: "Methodology", Messages: []llm.Message{{Content: review.VenueCriteria(a.Venue, a.VenueRules)}}}
+		tr := review.Trace{Specialist: []string{"Methodology", "Methodology (Claim 1)"}[i], Messages: []llm.Message{{Content: review.VenueCriteria(a.Venue, a.VenueRules)}}}
 		for name, v := range map[string]any{path: a, filepath.Join(root, "state.json"): loop.State{Completed: []string{a.ID}}, filepath.Join(filepath.Dir(path), "trace.jsonl"): tr} {
 			if err := store.JSON(name, v); err != nil {
 				t.Fatal(err)

@@ -38,6 +38,7 @@ type Artifact struct {
 	// Stage proposed discoveries until the skeptical pass confirms them.
 	discoveries map[string]Friction
 
+	Synthesis    *Synthesis        `json:"synthesis,omitempty"`
 	Claims       ClaimMap          `json:"claim_map"`
 	Dossier      string            `json:"dossier"`
 	Clarity      []harness.Finding `json:"clarity_questions,omitempty"`
@@ -330,11 +331,13 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	for _, n := range input.References {
 		a.Dossier += fmt.Sprintf("\n%s %s %s", n.PubDate, n.Title, n.ID)
 	}
-	brief := a.evidence(s.brief())
+	index := s.brief()
+	brief := a.evidence(index)
 	verifier, err := s.newVerifier(ctx, members.member("Verifier", client), a.Claims, brief)
 	if err != nil {
 		return a, nil, err
 	}
+	specialists := a.Claims.specialists()
 	traces := make([]Trace, len(specialists))
 	type report struct {
 		index    int
@@ -355,39 +358,50 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 				role.task = manuscriptForensics
 			}
 			tr := Trace{Specialist: role.name, Start: time.Now()}
-			system := fmt.Sprintf("%s reviewer. Assigned categories: %s. %s\n%s\nYou have up to %d tool rounds and a final answer.", role.name, role.categories, role.task, v.Instructions(input, roleKey(role.name)), panel.rounds)
-			if role.name == "Methodology" {
-				system += VenueCriteria(p.Venue, p.Rules)
+			in, evidence := input, brief
+			if role.claimID != 0 {
+				claim := a.Claims[role.claimID-1]
+				tr.Specialist = fmt.Sprintf("Methodology (Claim %d)", role.claimID)
+				panel.rounds = compactRounds
+				in = harness.Input{Venue: p.Venue, ClaimTypes: []string{claim.Type}}
+				role.task += VenueCriteria(p.Venue, p.Rules)
+				raw, _ := json.Marshal(claim)
+				evidence = fmt.Sprintf("%s\nAssigned Claim %d: %s\nDomain & Baseline Dossier: %s\n", index, role.claimID, raw, a.Dossier)
 			}
-			r, msgs, err := panel.specialist(verifier.pool.ctx, member, system, brief)
+			system := fmt.Sprintf("%s reviewer. Assigned categories: %s. %s\n%s\nYou have up to %d tool rounds and a final answer.", role.name, role.categories, role.task, v.Instructions(in, roleKey(role.name)), panel.rounds)
+			r, msgs, err := panel.specialist(verifier.pool.ctx, member, system, evidence)
 			tr.Messages = msgs
 			tr.Model, tr.Effort, tr.Usage = member.Model(), member.Effort, r.Online
 			tr.End = time.Now()
 			if err != nil {
-				verifier.pool.cancel(fmt.Errorf("%s: %w", role.name, err))
+				verifier.pool.cancel(fmt.Errorf("%s: %w", tr.Specialist, err))
 			} else {
-				log.Printf("%s done (%d candidates, %s)", role.name, len(r.Findings), tr.End.Sub(tr.Start).Round(time.Millisecond))
+				log.Printf("%s done (%d candidates, %s)", tr.Specialist, len(r.Findings), tr.End.Sub(tr.Start).Round(time.Millisecond))
 			}
 			completed <- report{i, r, tr}
 		}()
 	}
 
-	// Only the collector merges findings. Replay completed batches in panel
-	// order so ties never depend on the timing of a specialist or verifier.
+	// Stream exact candidates as they arrive. Resolve ties once in panel and claim order.
 	partial := make([]Artifact, len(specialists))
-	base := a
 	for range specialists {
 		done := <-completed
 		partial[done.index], traces[done.index] = done.artifact, done.trace
-		a = base.withSpecialists(partial)
-		verifier.submit(a.Findings)
+		verifier.submit(done.artifact.Findings)
 	}
+	a = a.withSpecialists(partial)
 	traces = slices.Concat([]Trace{mapping}, literature, traces)
 	if err := verifier.finish(&a, &traces); err != nil {
 		return a, nil, err
 	}
 	a.orderFindings()
 	a.indexAnchors(p)
+	synthesis, err := s.synthesize(ctx, members.member("Synthesis", client), &a)
+	if err != nil {
+		return a, nil, fmt.Errorf("synthesis: %w", err)
+	}
+	traces = append(traces, synthesis)
+	log.Printf("synthesis done (%s)", synthesis.End.Sub(synthesis.Start).Round(time.Millisecond))
 	a.Elapsed = time.Since(start).Seconds()
 	return a, traces, nil
 }

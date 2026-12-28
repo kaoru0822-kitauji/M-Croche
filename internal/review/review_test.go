@@ -65,6 +65,13 @@ func TestSpecialistToolTurns(t *testing.T) {
 			t.Error(err)
 			return
 		}
+		if req.Messages[0].Content == synthesisPrompt {
+			if len(req.Tools) > 0 || strings.Contains(req.Messages[1].Content, "possible gap") || strings.Contains(req.Messages[1].Content, "late evidence") {
+				t.Error("synthesis received tools or excluded evidence")
+			}
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, validSynthesis)
+			return
+		}
 		if req.Messages[0].Content == mapPrompt {
 			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, `{"claims":[{"statement":"Claim","claim_type":"other","priority_targets":["evidence"],"load_bearing_premises":["one","two"]}]}`)
 			return
@@ -75,6 +82,9 @@ func TestSpecialistToolTurns(t *testing.T) {
 		}
 		n := len(req.Messages)
 		rounds := SpecialistRounds
+		if strings.HasPrefix(req.Messages[0].Content, "Methodology reviewer") {
+			rounds = 10
+		}
 		if strings.HasPrefix(req.Messages[0].Content, "Code-Forensics reviewer") {
 			rounds = 10
 			if !strings.Contains(req.Messages[0].Content, "hyperparameter") {
@@ -116,7 +126,7 @@ func TestSpecialistToolTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: lines}, version, nil, members)
-	if err != nil || len(traces) != 6 || len(a.Claims) != 1 || traces[4].Specialist != "Methodology" || !strings.Contains(traces[4].Messages[1].Content, `"load_bearing_premises":["one","two"]`) || len(a.Friction) != 0 {
+	if err != nil || len(traces) != 7 || len(a.Claims) != 1 || !strings.Contains(traces[4].Messages[1].Content, `"load_bearing_premises":["one","two"]`) || len(a.Friction) != 0 {
 		t.Fatal(err, a)
 	}
 	if a.Stats["matched-rule"].Triggers != 1 || a.Stats["matched-rule"].Skipped != 0 || a.Stats["skipped-rule"].Triggers != 0 || a.Stats["skipped-rule"].Skipped != 1 {
@@ -128,12 +138,15 @@ func TestSpecialistToolTurns(t *testing.T) {
 	if tr := traces[5]; tr.Specialist != "Verifier" || tr.Model != "judge" || tr.Effort != "high" {
 		t.Fatal("verifier routing", tr.Model, tr.Effort)
 	}
+	if tr := traces[6]; tr.Specialist != "Synthesis" || tr.Model != "judge" || tr.Effort != "high" {
+		t.Fatal("synthesis should inherit verifier", tr.Model, tr.Effort)
+	}
 	for i, tr := range traces[1:5] {
-		if tr.Specialist != []string{"Literature", "Proof", "Code-Forensics", "Methodology"}[i] || strings.Contains(tr.Messages[1].Content, "late evidence") {
+		if tr.Specialist != []string{"Literature", "Proof", "Code-Forensics", "Methodology (Claim 1)"}[i] || strings.Contains(tr.Messages[1].Content, "late evidence") {
 			t.Fatal("unexpected role or full text in prompt", tr.Specialist)
 		}
 		rounds := SpecialistRounds
-		if tr.Specialist == "Code-Forensics" {
+		if tr.Specialist == "Code-Forensics" || tr.Specialist == "Methodology (Claim 1)" {
 			rounds = 10
 		}
 		if len(tr.Messages) != 2*rounds+4 || tr.Messages[3].Role != "tool" || tr.Messages[5].Content != "1: Claim\n2: \n3: \n" {
@@ -192,6 +205,13 @@ func TestForensicToolsAndHiddenText(t *testing.T) {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
+			return
+		}
+		if req.Messages[0].Content == synthesisPrompt {
+			if !strings.Contains(req.Messages[1].Content, `"check_id":"pdf-hidden-text"`) || strings.Contains(req.Messages[1].Content, "data.xlsx") {
+				t.Error("expected the verified check without the attachment inventory")
+			}
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, validSynthesis)
 			return
 		}
 		if req.Messages[0].Content == mapPrompt {

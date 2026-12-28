@@ -49,13 +49,21 @@ func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (
 
 const manuscriptForensics = "Check manuscript reproducibility, hyperparameter consistency and data protocol alignment across the methods, results and appendices. No repository or attachments are available."
 
-type specialty struct{ name, categories, task string }
+type specialty struct {
+	name, categories, task string
+	claimID                int
+}
 
-var specialists = []specialty{
-	{"Literature", "citation, novelty", "Compare the submission’s citations, novelty claims and characterization of prior work with dated sources. Each finding needs a specific prior work and the conflicting attribution or overlap. Use the dossier, bibliography and available prior text. A missing search result is inconclusive."},
-	{"Proof", "math, numeric", "Audit mathematical deductions and numerical consistency. Reproduce suspected counterexamples with run_python."},
-	{"Code-Forensics", "code_align, data_split", "Read relevant repository modules from the inventory, verify implementations, supporting data and reproducibility. Compare executable behavior with stated methods."},
-	{"Methodology", "methodology, experimental_design, assumption", "Audit all claims and their load-bearing premises in the ClaimMap. Inspect mechanisms, assumptions, costs, proxy objectives and experimental controls. Seek mitigating evidence in appendices and limitations. For each material design threat, identify the affected claim, consequence and discriminating test."},
+func (claims ClaimMap) specialists() []specialty {
+	roles := []specialty{
+		{"Literature", "citation, novelty", "Compare the submission’s citations, novelty claims and characterization of prior work with dated sources. Each finding needs a specific prior work and the conflicting attribution or overlap. Use the dossier, bibliography and available prior text. A missing search result is inconclusive.", 0},
+		{"Proof", "math, numeric", "Audit mathematical deductions and numerical consistency. Reproduce suspected counterexamples with run_python.", 0},
+		{"Code-Forensics", "code_align, data_split", "Read relevant repository modules from the inventory, verify implementations, supporting data and reproducibility. Compare executable behavior with stated methods.", 0},
+	}
+	for i := range claims {
+		roles = append(roles, specialty{"Methodology", "methodology, experimental_design, assumption", "Audit only the assigned claim and its load-bearing premises. Start with its priority targets. Inspect mechanisms, assumptions and controls. Check appendices and limitations for mitigating evidence. For each remaining threat, explain its consequence and a discriminating test. Use the assigned claim_id.", i + 1})
+	}
+	return roles
 }
 
 func (a *Artifact) evidence(brief string) string {
