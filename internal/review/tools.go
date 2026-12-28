@@ -272,7 +272,11 @@ func (s session) brief() string {
 	fmt.Fprintf(&b, "Files\n%s", clip(files.String(), 3000))
 	var figures strings.Builder
 	for _, f := range slices.Concat(p.Figures, p.Tables) {
-		fmt.Fprintf(&figures, "%s L%d %s\n", f.ID, f.Line, clip(f.Caption, 120))
+		if f.Page > 0 {
+			fmt.Fprintf(&figures, "%s L%d p.%d %s\n", f.ID, f.Line, f.Page, clip(f.Caption, 120))
+		} else {
+			fmt.Fprintf(&figures, "%s L%d %s\n", f.ID, f.Line, clip(f.Caption, 120))
+		}
 	}
 	fmt.Fprintf(&b, "Figures and tables\n%s", clip(figures.String(), 2500))
 	checks, _ := json.Marshal(s.results)

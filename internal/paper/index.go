@@ -20,6 +20,7 @@ type Figure struct {
 	Path    string `json:"path"`
 	Caption string `json:"caption"`
 	Line    int    `json:"line_ref"`
+	Page    int    `json:"page,omitempty"`
 }
 type Reference struct {
 	Line    int    `json:"line_ref"`
@@ -169,6 +170,9 @@ func (p *Bundle) index(text, dir string) error {
 		}
 		seen[id] = true
 		f := Figure{ID: id, Caption: line, Line: n}
+		if p.Parser == "pdftotext" {
+			f.Page = page + 1
+		}
 		if n-imgLine <= 5 && filepath.IsLocal(img) {
 			path := filepath.Join(dir, img)
 			// The code subtree may contain links skipped by paper.Load.
