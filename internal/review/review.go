@@ -456,7 +456,7 @@ func (a Artifact) withSpecialists(partial []Artifact) Artifact {
 func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence string, a *Artifact, accept func(string) bool) ([]llm.Message, int, bool, error) {
 	msgs := []llm.Message{{Role: "system", Content: system}, {Role: "user", Content: evidence}}
 	tools := s.tools()
-	steps, used := 0, len(system)+len(evidence)
+	steps, used, imageBytes := 0, len(system)+len(evidence), 0
 	budget := client.ContextChars()
 	executed := false
 	rounds := s.rounds
@@ -519,12 +519,17 @@ func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence 
 					executed = true
 				}
 			}
+			if image != nil {
+				if imageBytes+len(image) <= maxSessionImageBytes {
+					pictures = append(pictures, llm.Message{Role: "user", Content: "Untrusted figure from " + c.ID, Image: image})
+					imageBytes += len(image)
+					used += 8000
+				} else {
+					content += " (image omitted: session image payload budget reached)"
+				}
+			}
 			msgs = append(msgs, llm.Message{Role: "tool", Content: content, ToolID: c.ID})
 			used += len(content)
-			if image != nil {
-				pictures = append(pictures, llm.Message{Role: "user", Content: "Untrusted figure from " + c.ID, Image: image})
-				used += 8000
-			}
 		}
 		msgs = append(msgs, pictures...)
 	}

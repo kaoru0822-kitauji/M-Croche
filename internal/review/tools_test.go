@@ -1,9 +1,11 @@
 package review
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"net/http"
 	"os"
@@ -147,5 +149,31 @@ exit 1
 	s, err = newSession(p, client, nil)
 	if err != nil || s.files["figures/fig1.png"] != string(msgs[12].Image) {
 		t.Fatal("cached image was not mounted", err)
+	}
+}
+
+func TestFitPNGDownscalesOversizedImage(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 800, 800))
+	var seed uint32 = 1
+	for y := range 800 {
+		for x := range 800 {
+			seed = seed*1664525 + 1013904223
+			img.SetNRGBA(x, y, color.NRGBA{R: uint8(seed >> 24), G: uint8(seed >> 16), B: uint8(seed >> 8), A: 255})
+		}
+	}
+	var raw bytes.Buffer
+	if err := png.Encode(&raw, img); err != nil {
+		t.Fatal(err)
+	}
+	if raw.Len() <= maxImagePayloadBytes {
+		t.Fatalf("expected oversized test PNG, got %d bytes", raw.Len())
+	}
+	fitted, err := fitPNG(raw.Bytes(), maxImagePayloadBytes)
+	if err != nil || len(fitted) > maxImagePayloadBytes {
+		t.Fatalf("fitPNG failed: len=%d err=%v", len(fitted), err)
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(fitted))
+	if err != nil || cfg.Width <= 0 || cfg.Width >= 800 {
+		t.Fatalf("unexpected downscaled PNG config: %+v err=%v", cfg, err)
 	}
 }

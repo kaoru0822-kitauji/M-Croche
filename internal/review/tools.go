@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
 	"image/png"
 	"maps"
 	"os"
@@ -263,16 +265,76 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 	return clip(string(b), 8000), nil, err
 }
 
+const (
+	maxImageFileBytes    = 16 << 20
+	maxImagePayloadBytes = 1 << 20
+	maxSessionImageBytes = 3 << 20
+)
+
+func shrinkHalf(src image.Image) *image.NRGBA {
+	b := src.Bounds()
+	w, h := max(1, b.Dx()/2), max(1, b.Dy()/2)
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		sy := b.Min.Y + y*2
+		sy1 := min(sy+1, b.Max.Y-1)
+		for x := range w {
+			sx := b.Min.X + x*2
+			sx1 := min(sx+1, b.Max.X-1)
+			var r, g, bl, a uint32
+			for _, p := range [4][2]int{{sx, sy}, {sx1, sy}, {sx, sy1}, {sx1, sy1}} {
+				c := color.NRGBAModel.Convert(src.At(p[0], p[1])).(color.NRGBA)
+				r += uint32(c.R)
+				g += uint32(c.G)
+				bl += uint32(c.B)
+				a += uint32(c.A)
+			}
+			dst.SetNRGBA(x, y, color.NRGBA{R: uint8(r / 4), G: uint8(g / 4), B: uint8(bl / 4), A: uint8(a / 4)})
+		}
+	}
+	return dst
+}
+
+func fitPNG(b []byte, limit int) ([]byte, error) {
+	if _, err := png.DecodeConfig(bytes.NewReader(b)); err != nil {
+		return nil, err
+	}
+	if len(b) <= limit {
+		return b, nil
+	}
+	img, err := png.Decode(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	enc := png.Encoder{CompressionLevel: png.BestCompression}
+	for range 4 {
+		img = shrinkHalf(img)
+		var buf bytes.Buffer
+		if err := enc.Encode(&buf, img); err != nil {
+			return nil, err
+		}
+		if buf.Len() <= limit {
+			return buf.Bytes(), nil
+		}
+		b := img.Bounds()
+		if b.Dx() <= 256 || b.Dy() <= 256 {
+			break
+		}
+	}
+	return nil, errors.New("PNG exceeds payload limit")
+}
+
 func inspectPNG(path, caption string) (string, []byte, error) {
 	info, err := os.Stat(path)
-	if err != nil || info.Size() > 6<<20 {
+	if err != nil || info.Size() > maxImageFileBytes {
 		return "", nil, errors.New("PNG unavailable")
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return "", nil, err
 	}
-	if _, err := png.DecodeConfig(bytes.NewReader(b)); err != nil {
+	b, err = fitPNG(b, maxImagePayloadBytes)
+	if err != nil {
 		return "", nil, errors.New("PNG unavailable")
 	}
 	return caption, b, nil

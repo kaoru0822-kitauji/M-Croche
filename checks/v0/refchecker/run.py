@@ -33,9 +33,9 @@ def author_conflict(authors, names):
     return not any(a in b or b in a for a in cited for b in known)
 
 
-def report(n, problems, severity="major"):
+def report(n, problems, severity="major", impact="localized_fixable"):
     if problems:
-        findings.append(dict(category="citation", severity=severity, line_refs=[n],
+        findings.append(dict(category="citation", severity=severity, impact=impact, line_refs=[n],
                              claim=lines[n-1], evidence="; ".join(problems), status="verified"))
 
 
@@ -79,6 +79,7 @@ for ref in doc.get("bibliography") or []:
     if all(author_conflict(ref["authors"], r.get("authors") or []) for r in matches):
         problems.append("No matching author in provider record")
     if problems:
-        report(ref["line_ref"], problems + [r["source_url"] + " " + r["title"] for r in matches])
+        impact = "substantive" if any(r.get("retracted") for r in matches) else "localized_fixable"
+        report(ref["line_ref"], problems + [r["source_url"] + " " + r["title"] for r in matches], impact=impact)
 
 json.dump(dict(triggered=True, findings=findings, error=""), sys.stdout)
