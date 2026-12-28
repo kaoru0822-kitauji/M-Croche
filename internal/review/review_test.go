@@ -36,11 +36,12 @@ func TestMergeAcrossCategories(t *testing.T) {
 		merge           bool
 	}{
 		{"code_align", "the reported estimate differs", []int{2}, []int{2}, true},
-		{"numeric", "different calculation", []int{2, 3, 4}, []int{4, 2}, true},
+		{"numeric", "different calculation", []int{2, 3, 4}, []int{4, 2}, false},
+		{"numeric", "reported estimate differs after adjustment", []int{2, 3, 4}, []int{4, 2}, true},
 		{"numeric", "different calculation", []int{2}, []int{2}, false},
-		{"numeric", "different calculation", []int{2, 3}, []int{2, 2}, false},
+		{"numeric", "reported estimate differs after adjustment", []int{2, 3}, []int{2, 2}, false},
 		{"numeric", "reported estimate differs", []int{2}, []int{7}, false},
-		{"methodology", "reported estimate differs", []int{2, 3}, []int{2, 3}, false},
+		{"methodology", "reported estimate differs", []int{2, 3}, []int{3, 4}, true},
 	} {
 		weak := harness.Finding{Category: "math", Claim: "reported estimate differs", Lines: tc.left, Status: "verified"}
 		strong := harness.Finding{Category: tc.category, Claim: tc.claim, Lines: tc.right, Status: "verified", EvidenceType: "code_rerun"}
@@ -52,6 +53,26 @@ func TestMergeAcrossCategories(t *testing.T) {
 				t.Fatal(tc, a.Findings)
 			}
 		}
+	}
+}
+
+func TestMergeAcrossTracks(t *testing.T) {
+	l1 := harness.Finding{Category: "code_align", Claim: "The reported estimate uses all observations", Lines: []int{4, 5}, Status: "verified"}
+	design, assumption := l1, l1
+	design.Category, design.Core = "experimental_design", 2
+	assumption.Category = "assumption"
+	for _, order := range [][]harness.Finding{{l1, design, assumption}, {assumption, design, l1}} {
+		var a Artifact
+		for _, f := range order {
+			merge(&a, f)
+		}
+		if len(a.Findings) != 1 || a.Findings[0].Category != l1.Category || a.Findings[0].Core != 2 {
+			t.Fatal(a.Findings)
+		}
+	}
+	design.Claim, design.Lines = "The median excludes incomplete observations", []int{5}
+	if duplicate(l1, design) {
+		t.Fatal("merged distinct claims sharing a table line")
 	}
 }
 

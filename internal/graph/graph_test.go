@@ -105,6 +105,47 @@ func TestSearchTemporalCache(t *testing.T) {
 	}
 }
 
+func TestProviderCredentialsAndCache(t *testing.T) {
+	const mail = "reader+reviews@example.org"
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		q := r.URL.Query()
+		agent, address, key := "Holmes/1.0", "", ""
+		if q.Get("search") == "configured" || q.Get("query.bibliographic") == "configured" {
+			agent, address = "Holmes/1.0 (mailto:"+mail+")", mail
+			if r.URL.Path == "/openalex" {
+				key = "test-key"
+			}
+		}
+		if r.UserAgent() != agent || q.Get("mailto") != address || q.Get("api_key") != key {
+			t.Errorf("unexpected provider request %q %s", r.UserAgent(), r.URL)
+		}
+		fmt.Fprint(w, `{"message":{"items":[{"DOI":"one","title":["First"],"published":{"date-parts":[[2020]]}}]},"results":[{"id":"two","title":"Second","publication_year":2020}]}`)
+	}))
+	defer srv.Close()
+	g, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.providerBase = map[string]string{"crossref": srv.URL + "/crossref", "openalex": srv.URL + "/openalex"}
+	search := func(query, address, key string) {
+		t.Helper()
+		t.Setenv("HOLMES_LITERATURE_MAILTO", address)
+		t.Setenv("HOLMES_OPENALEX_API_KEY", key)
+		if rows, err := g.Search(t.Context(), "2021-01-01", query); err != nil || len(rows) != 2 {
+			t.Fatal(rows, err)
+		}
+	}
+	search("anonymous", "", "")
+	search("anonymous", mail, "test-key")
+	search("configured", mail, "test-key")
+	search("configured", "other@example.org", "changed-key")
+	if calls.Load() != 4 {
+		t.Fatalf("expected one live request per provider and query, got %d", calls.Load())
+	}
+}
+
 func TestOpenAlexCutoff(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"results":[

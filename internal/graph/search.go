@@ -318,14 +318,28 @@ func (s *SearchSession) provider(ctx context.Context, name, base, date, q string
 }
 
 func fetchWorks(ctx context.Context, name, target, date, file string) ([]Node, error) {
-	deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
+	deadline, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(deadline, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
 	}
+	// Keep the cache URL independent of the credentials used on the wire.
+	params := req.URL.Query()
+	agent := "Holmes/1.0"
+	if mail := os.Getenv("HOLMES_LITERATURE_MAILTO"); mail != "" {
+		agent += " (mailto:" + mail + ")"
+		params.Set("mailto", mail)
+	}
+	if key := os.Getenv("HOLMES_OPENALEX_API_KEY"); name == "openalex" && key != "" {
+		params.Set("api_key", key)
+	}
+	req.Header.Set("User-Agent", agent)
+	req.URL.RawQuery = params.Encode()
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
+		// Client.Do includes the request URL in errors logged by Search.
+		err.(*url.Error).URL = target
 		return nil, err
 	}
 	defer res.Body.Close()

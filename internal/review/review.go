@@ -95,22 +95,22 @@ func duplicate(old, f harness.Finding) bool {
 		return strings.EqualFold(strings.TrimSpace(f.Claim), strings.TrimSpace(old.Claim)) ||
 			slices.ContainsFunc(f.Lines, func(l int) bool { return slices.Contains(old.Lines, l) })
 	}
-	if track(old.Category) != L1 || track(f.Category) != L1 {
-		return false
-	}
-	shared := 0
+	// Two distinct shared anchors allow a less exact quote, but anchors
+	// alone cannot distinguish different claims in the same passage.
+	first := 0
+	threshold := 0.70
 	for _, line := range f.Lines {
-		if line != shared && slices.Contains(old.Lines, line) {
-			if shared != 0 {
-				return true
+		if line != first && slices.Contains(old.Lines, line) {
+			if first != 0 {
+				threshold = 0.50
+				break
 			}
-			shared = line
+			first = line
 		}
 	}
-	if shared == 0 || len(old.Lines) != 1 || len(f.Lines) != 1 {
+	if first == 0 {
 		return false
 	}
-	// Require at least 75% Jaccard similarity of the quoted words.
 	x, y := wordSet(old.Claim), wordSet(f.Claim)
 	common := 0
 	for w := range x {
@@ -118,18 +118,21 @@ func duplicate(old, f harness.Finding) bool {
 			common++
 		}
 	}
-	return common > 0 && 4*common >= 3*(len(x)+len(y)-common)
+	return common > 0 && float64(common) >= threshold*float64(len(x)+len(y)-common)
 }
 
 func stronger(f, old harness.Finding) bool {
 	if f.Status != old.Status {
 		return f.Status == "verified" || old.Status == "refuted" && f.Status == "unresolved"
 	}
-	if f.CheckID != "" || old.CheckID != "" {
-		return old.CheckID == ""
+	if (f.CheckID != "") != (old.CheckID != "") {
+		return f.CheckID != ""
 	}
 	if executionEvidence(f) != executionEvidence(old) {
 		return executionEvidence(f)
+	}
+	if f.Status == "verified" && track(f.Category) != track(old.Category) {
+		return track(f.Category) == L1
 	}
 	return f.Severity == "major" && old.Severity != "major"
 }
@@ -143,8 +146,12 @@ func merge(a *Artifact, f harness.Finding) {
 			a.Friction = append(a.Friction, Friction{"panel_disagreement", old.Category, "conflicting verification of the same claim", 0})
 		}
 		if stronger(f, old) {
-			a.Findings[i] = f
+			old, f = f, old
 		}
+		if old.Core == 0 {
+			old.Core = f.Core
+		}
+		a.Findings[i] = old
 		return
 	}
 	a.Findings = append(a.Findings, f)

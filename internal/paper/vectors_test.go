@@ -185,6 +185,69 @@ func TestScanHiddenText(t *testing.T) {
 	}
 }
 
+func TestRenderedFontSize(t *testing.T) {
+	const visible = "BT /F1 10 Tf (Ordinary visible text provides context for the text that follows.) Tj ET "
+	const label = "(A sufficiently long label for the rendered size check.) Tj ET"
+	for _, tc := range []struct {
+		name, ops string
+		micro     bool
+	}{
+		{"scaled text", "BT /F1 1 Tf 10 0 0 10 12 24 Tm", false},
+		{"scaled space", "10 0 0 10 12 24 cm BT /F1 1 Tf", false},
+		{"rotated height", "8 0 0 1 0 0 cm BT /F1 1 Tf 0 1 -1 0 0 0 Tm", false},
+		{"small font", "BT /F1 0.5 Tf", true},
+		{"small space", "0.1 0 0 0.1 0 0 cm BT /F1 10 Tf", true},
+		{"small text", "BT /F1 10 Tf 0.1 0 0 0.1 12 24 Tm", true},
+		{"restore CTM", "q 10 0 0 10 0 0 cm Q BT /F1 1.5 Tf", true},
+		{"reset text", "BT 10 0 0 10 0 0 Tm ET BT /F1 1 Tf", true},
+		{"zero height", "BT /F1 1 Tf 1 0 0 0 0 0 Tm", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spans := ScanHiddenText(buildSyntheticPDF([]string{visible + tc.ops + " " + label}, nil))
+			if tc.micro {
+				if len(spans) != 1 || spans[0].Reason != "micro_font_text" {
+					t.Fatal(spans)
+				}
+			} else if len(spans) != 0 {
+				t.Fatal(spans)
+			}
+		})
+	}
+}
+
+func TestFormFontSizeAtEachInvocation(t *testing.T) {
+	// The first invocation spans two content streams. Both the page CTM
+	// and the inner Form matrix are needed to exceed 1.5 points.
+	const pdf = `%%PDF-1.4
+1 0 obj << /Type /Page /Contents [2 0 R 3 0 R] /Resources 4 0 R >> endobj
+2 0 obj << >> stream
+BT /F1 10 Tf (Ordinary visible text provides context for the text that follows.) Tj ET
+q 1.25 0 0 1.25 0 0 cm
+endstream
+endobj
+3 0 obj << >> stream
+/Outer Do Q %s
+endstream
+endobj
+4 0 obj << /XObject << /Outer 5 0 R >> >> endobj
+5 0 obj << /Subtype /Form /Resources << /XObject << /Inner 6 0 R >> >> >> stream
+/Inner Do
+endstream
+endobj
+6 0 obj << /Subtype /Form /Matrix [1.25 0 0 1.25 0 0] /Resources << /XObject << /Self 6 0 R >> >> >> stream
+/Self Do
+BT /F1 1 Tf (A label inside the inner form.) Tj ET
+endstream
+endobj`
+	if spans := ScanHiddenText([]byte(fmt.Sprintf(pdf, ""))); len(spans) != 0 {
+		t.Fatal(spans)
+	}
+	spans := ScanHiddenText([]byte(fmt.Sprintf(pdf, "/Outer Do")))
+	if len(spans) != 1 || spans[0].Reason != "micro_font_text" || spans[0].Text != "A label inside the inner form." {
+		t.Fatal(spans)
+	}
+}
+
 func TestStripHiddenTextAndJSONAttachments(t *testing.T) {
 	b := Bundle{
 		Lines: []string{
