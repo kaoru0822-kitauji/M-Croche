@@ -215,7 +215,10 @@ func TestClaimAuditors(t *testing.T) {
 	}
 	inactive := v.Checks[0]
 	inactive.ID, inactive.Status, inactive.Instruction = "inactive", "retired", "inactive principle"
-	v.Checks = append(v.Checks, inactive)
+	v.Checks = append(v.Checks, inactive, harness.Check{CheckManifest: harness.CheckManifest{
+		ID: "anchor-rule", Kind: "llm_rule", Status: "active",
+		Trigger: harness.Trigger{Pattern: "(?i)anchor"}, Instruction: "check textual anchor rule",
+	}})
 	mapping, _ := json.Marshal(map[string]ClaimMap{"claims": claims})
 	var entered, checked atomic.Int32
 	ready, streaming := make(chan struct{}), make(chan struct{})
@@ -235,7 +238,7 @@ func TestClaimAuditors(t *testing.T) {
 		case system == mapPrompt:
 			answer = string(mapping)
 		case strings.HasPrefix(system, "Methodology reviewer"):
-			if req.Model != "auditor" || !strings.Contains(system, VenueCriteria(p.Venue, p.Rules)) || !strings.Contains(system, "methodology, experimental_design, assumption") || strings.Contains(system, "inactive principle") {
+			if req.Model != "auditor" || !strings.Contains(system, VenueCriteria(p.Venue, p.Rules)) || !strings.Contains(system, "methodology, experimental_design, assumption") || strings.Contains(system, "inactive principle") || !strings.Contains(system, "check textual anchor rule") {
 				t.Error("incorrect auditor routing", req.Model, system)
 			}
 			var id int

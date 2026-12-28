@@ -363,7 +363,7 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 				claim := a.Claims[role.claimID-1]
 				tr.Specialist = fmt.Sprintf("Methodology (Claim %d)", role.claimID)
 				panel.rounds = compactRounds
-				in = harness.Input{Venue: p.Venue, ClaimTypes: []string{claim.Type}}
+				in.ClaimTypes = []string{claim.Type}
 				role.task += VenueCriteria(p.Venue, p.Rules)
 				raw, _ := json.Marshal(claim)
 				evidence = fmt.Sprintf("%s\nAssigned Claim %d: %s\nDomain & Baseline Dossier: %s\n", index, role.claimID, raw, a.Dossier)
@@ -382,14 +382,16 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 		}()
 	}
 
-	// Stream exact candidates as they arrive. Resolve ties once in panel and claim order.
+	// Only the collector merges findings. Replay completed batches in panel
+	// and claim order so duplicates are skipped before verification when possible.
 	partial := make([]Artifact, len(specialists))
+	base := a
 	for range specialists {
 		done := <-completed
 		partial[done.index], traces[done.index] = done.artifact, done.trace
-		verifier.submit(done.artifact.Findings)
+		a = base.withSpecialists(partial)
+		verifier.submit(a.Findings)
 	}
-	a = a.withSpecialists(partial)
 	traces = slices.Concat([]Trace{mapping}, literature, traces)
 	if err := verifier.finish(&a, &traces); err != nil {
 		return a, nil, err

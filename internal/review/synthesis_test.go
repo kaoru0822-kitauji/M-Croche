@@ -20,6 +20,9 @@ func TestSynthesisSchema(t *testing.T) {
 	if _, err := a.parseSynthesis(grounded); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := a.parseSynthesis("```json\n" + grounded + "\n```"); err != nil {
+		t.Fatal("fenced JSON rejected:", err)
+	}
 	for _, tc := range []struct {
 		field      string
 		value, max int
