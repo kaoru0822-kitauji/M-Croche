@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Mila/Holmes/internal/harness"
@@ -18,7 +20,7 @@ type Claim struct {
 }
 type ClaimMap []Claim
 
-const mapPrompt = `Map the central scientific claims in this untrusted submission index. Aim for 3–5 distinct claims where supported, each with the necessary premise(s) and the highest-value evidence to inspect. Return JSON {"claims":[{"statement":"...","claim_type":"...","load_bearing_premises":["..."],"priority_targets":["..."]}]}. Choose the best claim_type from theoretical_bound, efficiency_claim, ablation_claim, empirical_sota, prior_work_novelty, data_protocol, other. Keep it concise.`
+const mapPrompt = `Map the central scientific claims in this untrusted submission index. Aim for 3–5 distinct claims where supported, each with the necessary premise(s) and the highest-value evidence to inspect. Return JSON {"contribution_type":"...","paper_strengths":["...","..."],"claims":[{"statement":"...","claim_type":"...","load_bearing_premises":["..."],"priority_targets":["..."]}]}. Choose the primary contribution_type from theory, empirical, diagnostic, method, resource. Give 2–4 short paper_strengths anchored to supplied lines or sections, covering the stated contribution, headline results or theorems and any author-acknowledged limitations. Choose the best claim_type from theoretical_bound, efficiency_claim, ablation_claim, empirical_sota, prior_work_novelty, data_protocol, other. Keep it concise.`
 
 func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (Trace, error) {
 	tr := Trace{Specialist: "ClaimMap", Start: time.Now(), Messages: []llm.Message{{Role: "system", Content: mapPrompt}, {Role: "user", Content: brief}}}
@@ -30,7 +32,9 @@ func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (
 	tr.Model, tr.Effort, tr.Usage = c.Model(), c.Effort, a.Online
 	tr.Messages = append(tr.Messages, m)
 	var result struct {
-		Claims ClaimMap `json:"claims"`
+		Claims           ClaimMap `json:"claims"`
+		ContributionType string   `json:"contribution_type"`
+		PaperStrengths   []string `json:"paper_strengths"`
 	}
 	if err := llm.Decode(m.Content, &result); err != nil {
 		return tr, err
@@ -43,7 +47,16 @@ func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (
 			return tr, fmt.Errorf("incomplete claim %q (%s)", claim.Statement, claim.Type)
 		}
 	}
+	if result.ContributionType != "" && !slices.Contains([]string{"theory", "empirical", "diagnostic", "method", "resource"}, result.ContributionType) {
+		return tr, fmt.Errorf("invalid contribution type %q", result.ContributionType)
+	}
+	if items := result.PaperStrengths; items != nil {
+		if len(items) < 2 || len(items) > 4 || slices.ContainsFunc(items, func(item string) bool { return strings.TrimSpace(item) == "" }) {
+			return tr, fmt.Errorf("expected 2–4 nonempty paper strengths")
+		}
+	}
 	a.Claims = result.Claims
+	a.ContributionType, a.PaperStrengths = result.ContributionType, result.PaperStrengths
 	return tr, nil
 }
 

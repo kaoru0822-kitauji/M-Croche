@@ -299,3 +299,52 @@ func TestForensicToolsAndHiddenText(t *testing.T) {
 		t.Fatalf("expected pdf-hidden-text hit stat, got %+v", a.Stats)
 	}
 }
+
+func TestSameClaimOverlap(t *testing.T) {
+	left := harness.Finding{Category: "math", Core: 1, Lines: []int{1, 2}, Claim: "reported mean value"}
+	for _, tc := range []struct {
+		core  int
+		lines []int
+		quote string
+		want  bool
+	}{
+		{1, []int{1}, "reported mean value for all groups", true},
+		{2, []int{1}, "reported mean value for all groups", false},
+		{1, []int{1, 2}, "reported mean value for all groups in the final sample", true},
+		{1, []int{1, 1}, "reported mean value for all groups in the final sample", false},
+		{1, []int{1, 2}, "reported median for the other group", false},
+		{1, []int{3}, "reported mean value", false},
+	} {
+		right := harness.Finding{Category: "assumption", Core: tc.core, Lines: tc.lines, Claim: tc.quote}
+		if duplicate(left, right) != tc.want || duplicate(right, left) != tc.want {
+			t.Errorf("unexpected merge for %+v", tc)
+		}
+	}
+}
+
+func TestImpactTieBreak(t *testing.T) {
+	for _, pair := range [][2]string{{"fatal", "substantive"}, {"substantive", "localized_fixable"}} {
+		high := harness.Finding{Category: "math", Status: "verified", Impact: pair[0]}
+		low := harness.Finding{Category: "numeric", Status: "verified", Impact: pair[1], Severity: "major"}
+		if !stronger(high, low) || stronger(low, high) {
+			t.Error(pair)
+		}
+		low.EvidenceType = "code_rerun"
+		if stronger(high, low) {
+			t.Error("impact displaced execution evidence")
+		}
+	}
+}
+
+func TestClaimMapRejectsInvalidContext(t *testing.T) {
+	for _, field := range []string{`"contribution_type":"unknown"`, `"paper_strengths":["one"]`, `"paper_strengths":["one"," "]`} {
+		client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+			answer := "{" + field + "," + validMap[1:]
+			fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+		})
+		var a Artifact
+		if _, err := a.mapClaims(t.Context(), client, ""); err == nil {
+			t.Errorf("accepted %s", field)
+		}
+	}
+}

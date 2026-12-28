@@ -26,7 +26,9 @@ func TestRenderSampleAndCompare(t *testing.T) {
 			{ID: "F4", Track: review.L2, Severity: "major", Status: "verified"},
 			{ID: "F5", Track: review.L2, Severity: "major", Status: "unresolved"},
 			{ID: "F6", Track: review.L1, Severity: "minor", Status: "verified"},
-			{ID: "F2", Severity: "major", Category: "math", Lines: []int{3}, EvidenceType: "code_rerun", Status: "verified"},
+			{ID: "F7", Track: review.L2, Severity: "major", Category: "assumption", Core: 1, Status: "verified", Impact: "localized_fixable"},
+			{ID: "F8", Track: review.L1, Severity: "major", Category: "code_align", Status: "verified", Impact: "substantive"},
+			{ID: "F2", Severity: "major", Impact: "fatal", Category: "math", Lines: []int{3}, EvidenceType: "code_rerun", Status: "verified"},
 		}}
 		if err := store.JSON(loop.ReviewPath(root, i, id), a); err != nil {
 			t.Fatal(err)
@@ -52,7 +54,7 @@ func TestRenderSampleAndCompare(t *testing.T) {
 		t.Fatal(report)
 	}
 	groups := strings.Split(report, "\n## ")
-	for i, items := range [][]string{{"### F2", "### F3"}, {"### Domain & Baseline Dossier", "### F1 · numeric · unresolved", "### F4", "### F5"}, {"### Q1"}, {"### F6"}} {
+	for i, items := range [][]string{{"### F2 · math · verified · fatal", "### F3"}, {"### Domain & Baseline Dossier", "### F1 · numeric · unresolved", "### F4", "### F5", "### F8 · code_align · verified · substantive"}, {"### Q1"}, {"### F6", "### F7 · assumption · verified · localized_fixable"}} {
 		for _, item := range items {
 			if !strings.Contains(groups[i+1], item) {
 				t.Fatal(report)

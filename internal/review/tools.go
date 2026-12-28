@@ -286,12 +286,9 @@ func (s session) brief() string {
 	} else {
 		fmt.Fprintf(&b, "%s (%s). %d lines, %d references.\n", p.Title, p.Date, len(p.Lines), len(p.References))
 	}
-	start, end := 1, 12
-	for _, sec := range p.Sections {
-		if strings.EqualFold(sec.Title, "abstract") {
-			start, end = sec.Start, sec.End
-			break
-		}
+	start, end := s.abstractRange()
+	if start == 0 {
+		start, end = 1, 12
 	}
 	abstract, _ := s.lines("", "", start, end, nil, 2200)
 	b.WriteString(abstract)

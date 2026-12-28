@@ -53,7 +53,11 @@ func TestSkepticalVerification(t *testing.T) {
 		if strings.Contains(req.Messages[1].Content, "obscure convention") {
 			outcome = "clarity"
 		}
-		answer := fmt.Sprintf(`{"outcome":%q,"reason":"Appendix L3"}`, outcome)
+		impact := ""
+		if outcome == "unresolved" {
+			impact = "substantive"
+		}
+		answer := fmt.Sprintf(`{"outcome":%q,"impact":%q,"reason":"Appendix L3"}`, outcome, impact)
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	}))
 	defer srv.Close()
@@ -75,7 +79,7 @@ func TestSkepticalVerification(t *testing.T) {
 	f.Lines = []int{4}
 	a.Findings = append(a.Findings, f)
 	f.CheckID = "builtin"
-	f.Lines = []int{1}
+	f.Claim, f.Lines = "Appendix", []int{2}
 	a.Findings = append(a.Findings, f)
 	f.Status = "refuted"
 	a.Findings = append(a.Findings, f)
@@ -83,7 +87,7 @@ func TestSkepticalVerification(t *testing.T) {
 	if err := s.verify(t.Context(), client, &a, &traces, a.evidence(s.brief())); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.Findings) != 2 || a.Findings[0].Status != "unresolved" || a.Findings[1].CheckID != "builtin" || len(a.Clarity) != 1 || a.Clarity[0].Evidence != "Appendix L3" || len(traces) != 3 || a.Online.Calls != 6 || len(a.Verification) != 5 || a.Verification[0].Outcome != "disproved" {
+	if len(a.Findings) != 2 || a.Findings[0].Impact != "substantive" || a.Findings[0].Status != "unresolved" || a.Findings[1].CheckID != "builtin" || len(a.Clarity) != 1 || a.Clarity[0].Evidence != "Appendix L3" || len(traces) != 3 || a.Online.Calls != 6 || len(a.Verification) != 5 || a.Verification[0].Outcome != "disproved" {
 		t.Fatal(a, traces)
 	}
 }
@@ -329,5 +333,43 @@ func TestIndependentConfirmation(t *testing.T) {
 				t.Fatal(tc, d)
 			}
 		}
+	}
+}
+
+func TestVerifiedImpactMerge(t *testing.T) {
+	s := session{p: paper.Bundle{Lines: []string{"The estimate uses all observations."}}}
+	a := Artifact{Claims: ClaimMap{{Statement: "Estimate"}}, Findings: []harness.Finding{
+		{Category: "math", Claim: "estimate uses all", Lines: []int{1}},
+		{Category: "numeric", Claim: "uses all observations", Lines: []int{1}},
+	}}
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(req.Messages) == 2 {
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"read","type":"function","function":{"name":"read_lines","arguments":"{}"}}]}}]}`)
+			return
+		}
+		impact := "localized_fixable"
+		if strings.Contains(req.Messages[1].Content, `"category":"numeric"`) {
+			impact = "fatal"
+			if len(req.Messages) == 4 {
+				impact = "unknown"
+			}
+		}
+		answer := fmt.Sprintf(`{"outcome":"verified","reason":"checked","claim_id":1,"impact":%q}`, impact)
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
+	})
+	var traces []Trace
+	if err := s.verify(t.Context(), client, &a, &traces, s.brief()); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Verification) != 2 || a.Verification[0].Impact != "localized_fixable" || a.Verification[1].Impact != "fatal" || a.Online.Calls != 5 {
+		t.Fatal(a.Verification, a.Online)
+	}
+	if len(a.Findings) != 1 || a.Findings[0].Impact != "fatal" || a.Findings[0].Category != "numeric" || a.Findings[0].Core != 1 {
+		t.Fatal(a.Findings)
 	}
 }

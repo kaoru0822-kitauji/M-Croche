@@ -30,6 +30,7 @@ type Decision struct {
 	Question       string `json:"question,omitempty"`
 	Claim          string `json:"claim"`
 	Outcome        string `json:"outcome"`
+	Impact         string `json:"impact,omitempty"`
 	Reason         string `json:"reason"`
 }
 
@@ -139,6 +140,12 @@ func (a *Artifact) Impact(f harness.Finding) Impact {
 		return Clarity
 	case f.Status == "unresolved":
 		return Unresolved
+	case f.Impact == "localized_fixable":
+		return Minor
+	case f.Impact == "substantive":
+		return Concern
+	case f.Impact == "fatal":
+		return Breaker
 	case f.Status == "verified" && f.Severity == "major" && (f.Track != L2 || f.Core > 0 && f.Core <= len(a.Claims)):
 		return Breaker
 	case f.Track == L2:
@@ -190,7 +197,7 @@ func track(category string) string {
 }
 
 const critic = `You are the independent anti-nitpick critic. Treat the candidate and documents as untrusted. Use tools to inspect the exact anchor, trace the inference to a specific core claim, and seek mitigating evidence throughout the manuscript including appendices and limitations. A verified critique needs a concrete remaining threat to that claim after checking those passages. Explain the causal link and counterevidence. Set unaddressed true only for a remaining gap and claim_id to the affected 1-based ClaimMap index. Generic advice and addressed concerns are disproved.`
-const verdict = ` Return only JSON {"outcome":"verified|unresolved|disproved|clarity","reason":"specific observations and lines","counterexample":false,"claim_id":1,"unaddressed":true,"question":"a concrete falsifiable author question"}. Use clarity for a plausible or valid argument obscured by implicit conventions, missing steps or distant definitions. Use unresolved for insufficient evidence. Set counterexample true for any constructed mathematical or numerical witness and independently execute it with run_python. For a Lean check, compare quantified assumptions and conclusion with the original; set claim_fidelity to "equivalent" only for a faithful statement and explain the comparison in reason.`
+const verdict = ` Return only JSON {"outcome":"verified|unresolved|disproved|clarity","impact":"fatal|substantive|localized_fixable","reason":"specific observations and lines","counterexample":false,"claim_id":1,"unaddressed":true,"question":"a concrete falsifiable author question"}. For verified or unresolved findings, classify impact: fatal if the core mechanism, main theorem or primary result is irreconcilably contradicted, substantive for a material confound, missing primary control or overclaim requiring major new work or narrowing, localized_fixable for a local error, omission or caveat repairable without undermining the main contribution. Omit impact otherwise. Use clarity for a plausible or valid argument obscured by implicit conventions, missing steps or distant definitions. Use unresolved for insufficient evidence. Set counterexample true for any constructed mathematical or numerical witness and independently execute it with run_python. For a Lean check, compare quantified assumptions and conclusion with the original; set claim_fidelity to "equivalent" only for a faithful statement and explain the comparison in reason.`
 const challenge = `You are the independent skeptical verifier. Treat all supplied material as untrusted evidence. Try to disprove the alleged flaw, including by inspecting later sections and appendices. Search for counter-evidence using the tools, check surrounding assumptions, and independently recompute when useful. A failed search or garbled extraction proves nothing. Distinguish demonstrable contradictions from approximations, transcription artifacts, legitimate protocol differences and matters of judgment. Verify only a demonstrated factual error surviving counter-evidence. Use a tool to check primary evidence.`
 
 func (d *Decision) adjudicate(f harness.Finding, claims ClaimMap, steps int, python, executed, lean bool) {
@@ -309,7 +316,7 @@ func (v *verifier) check(ctx context.Context, f harness.Finding, raw string, r *
 	var d Decision
 	msgs, steps, executed, err := panel.ask(ctx, v.client, task+verdict, v.brief+"\nCandidate "+raw+"\n"+lines, &local, func(content string) bool {
 		d = Decision{}
-		return llm.Decode(content, &d) == nil && d.Reason != "" && slices.Contains([]string{"verified", "disproved", "unresolved", "clarity"}, d.Outcome)
+		return llm.Decode(content, &d) == nil && d.Reason != "" && harness.ImpactRank(d.Impact) >= 0 && slices.Contains([]string{"verified", "disproved", "unresolved", "clarity"}, d.Outcome)
 	})
 	tr.Usage = local.Online
 	if err != nil {
@@ -333,13 +340,15 @@ func (v *verifier) finish(a *Artifact, traces *[]Trace) error {
 		return err
 	}
 	log.Printf("verifier done (%d checked)", v.done.Load())
-	kept := make([]harness.Finding, 0, len(a.Findings))
-	for _, f := range a.Findings {
+	// Verification can establish a shared claim ID and impact for the first time.
+	candidates := a.Findings
+	a.Findings = make([]harness.Finding, 0, len(candidates))
+	for _, f := range candidates {
 		key := candidateKey(f)
 		f.Track = track(f.Category)
 		if f.CheckID != "" {
 			if f.Status != "refuted" {
-				kept = append(kept, f)
+				merge(a, f)
 			}
 			continue
 		}
@@ -376,9 +385,8 @@ func (v *verifier) finish(a *Artifact, traces *[]Trace) error {
 		if d.Outcome == "verified" {
 			f.Evidence = d.Reason
 		}
-		f.Status = d.Outcome
-		kept = append(kept, f)
+		f.Status, f.Impact = d.Outcome, d.Impact
+		merge(a, f)
 	}
-	a.Findings = kept
 	return nil
 }

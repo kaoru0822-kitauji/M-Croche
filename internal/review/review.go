@@ -38,14 +38,16 @@ type Artifact struct {
 	// Stage proposed discoveries until the skeptical pass confirms them.
 	discoveries map[string]Friction
 
-	Synthesis    *Synthesis        `json:"synthesis,omitempty"`
-	Claims       ClaimMap          `json:"claim_map"`
-	Dossier      string            `json:"dossier"`
-	Clarity      []harness.Finding `json:"clarity_questions,omitempty"`
-	Title        string            `json:"title"`
-	Anchors      map[int]Anchor    `json:"anchors"`
-	Verification []Decision        `json:"verification,omitempty"`
-	Grounding    Grounding         `json:"grounding"`
+	Synthesis        *Synthesis        `json:"synthesis,omitempty"`
+	Claims           ClaimMap          `json:"claim_map"`
+	ContributionType string            `json:"contribution_type,omitempty"`
+	PaperStrengths   []string          `json:"paper_strengths,omitempty"`
+	Dossier          string            `json:"dossier"`
+	Clarity          []harness.Finding `json:"clarity_questions,omitempty"`
+	Title            string            `json:"title"`
+	Anchors          map[int]Anchor    `json:"anchors"`
+	Verification     []Decision        `json:"verification,omitempty"`
+	Grounding        Grounding         `json:"grounding"`
 
 	ID       string                   `json:"paper_id"`
 	Version  string                   `json:"version"`
@@ -98,11 +100,14 @@ func duplicate(old, f harness.Finding) bool {
 	// Two distinct shared anchors allow a less exact quote, but anchors
 	// alone cannot distinguish different claims in the same passage.
 	first := 0
-	threshold := 0.70
+	threshold, multi := 0.70, 0.50
+	if old.Core != 0 && old.Core == f.Core {
+		threshold, multi = 0.50, 0.30
+	}
 	for _, line := range f.Lines {
 		if line != first && slices.Contains(old.Lines, line) {
 			if first != 0 {
-				threshold = 0.50
+				threshold = multi
 				break
 			}
 			first = line
@@ -133,6 +138,9 @@ func stronger(f, old harness.Finding) bool {
 	}
 	if f.Status == "verified" && track(f.Category) != track(old.Category) {
 		return track(f.Category) == L1
+	}
+	if track(f.Category) == track(old.Category) && f.Impact != old.Impact {
+		return harness.ImpactRank(f.Impact) > harness.ImpactRank(old.Impact)
 	}
 	return f.Severity == "major" && old.Severity != "major"
 }

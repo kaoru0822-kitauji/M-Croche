@@ -101,3 +101,87 @@ func TestSynthesisRepair(t *testing.T) {
 		})
 	}
 }
+
+func TestAbstractRange(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		lines      []string
+		sections   []paper.Section
+		start, end int
+	}{
+		{"explicit", []string{"Title", "ABSTRACT", "First result.", "Introduction"}, []paper.Section{{Title: "ABSTRACT", Start: 2, End: 3}, {Title: "Introduction", Start: 4, End: 4}}, 2, 3},
+		{"headingless", []string{"Date", "Title", "[redacted]", "## 3 [redacted]", "", "We study a new question", "and characterize the solution.", "", "## 1. Introduction", "Body text."}, []paper.Section{{Title: "3 [redacted]", Start: 4, End: 8}, {Title: "1. Introduction", Start: 9, End: 10}}, 6, 7},
+		{"unnumbered", []string{"Title", "[redacted]", "We measure the effect.", "Introduction"}, []paper.Section{{Title: "Introduction", Start: 4, End: 4}}, 3, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := session{p: paper.Bundle{Title: "Title", Lines: tc.lines, Sections: tc.sections}}
+			start, end := s.abstractRange()
+			if start != tc.start || end != tc.end {
+				t.Fatalf("got lines %d–%d", start, end)
+			}
+		})
+	}
+}
+
+func TestBalancedSynthesis(t *testing.T) {
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		system, data := req.Messages[0].Content, req.Messages[1].Content
+		answer := validSynthesis
+		if system == mapPrompt {
+			if !strings.Contains(data, "4: We establish") {
+				t.Error("missing abstract in claim map")
+			}
+			answer = strings.Replace(validMap, `{"claims"`, `{"contribution_type":"theory","paper_strengths":["L4: Bound established","L5: Scope restricted"],"claims"`, 1)
+		} else {
+			var evidence struct {
+				Abstract         string
+				ContributionType string              `json:"contribution_type"`
+				PaperStrengths   []string            `json:"paper_strengths"`
+				Summary          verificationSummary `json:"verification_summary"`
+			}
+			if err := json.Unmarshal([]byte(data), &evidence); err != nil {
+				t.Error(err)
+				return
+			}
+			if !strings.HasPrefix(evidence.Abstract, "We establish") || len([]rune(evidence.Abstract)) != 3000 || strings.Contains(data, "private") {
+				t.Error("wrong abstract or leaked verification notes")
+			}
+			if evidence.ContributionType != "theory" || len(evidence.PaperStrengths) != 2 || evidence.PaperStrengths[1] != "L5: Scope restricted" {
+				t.Error("missing positive context")
+			}
+			v := evidence.Summary
+			if v.Verified != 1 || v.Disproved != 2 || v.Unresolved != 1 || v.Clarity != 1 || len(v.ByClaim) != 1 || v.ByClaim[1]["disproved"] != 2 || v.ByClaim[1]["verified"] != 1 || len(v.ByClaim[1]) != 2 {
+				t.Error("unexpected counts", v)
+			}
+			for _, term := range []string{"paper_strengths", "contribution_type", "verification_summary", "root cause", "fatal", "localized_fixable", "lower Confidence", "Originality"} {
+				if !strings.Contains(system, term) {
+					t.Error("missing calibration", term)
+				}
+			}
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
+	})
+	p := paper.Bundle{Title: "Title", Lines: []string{"Title", "private metadata", "", "We establish a bound.", "It holds under restrictions. " + strings.Repeat("α", 3000), "1. Background", "private body"}, Sections: []paper.Section{{Title: "1. Background", Start: 6, End: 7}}}
+	s, err := newSession(p, client, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := Artifact{Title: p.Title, Verification: []Decision{
+		{Outcome: "verified", Core: 1}, {Outcome: "disproved", Core: 1, Reason: "private decision"}, {Outcome: "disproved", Core: 1},
+		{Outcome: "unresolved"}, {Outcome: "clarity"}, {Outcome: "dropped", Core: 1},
+	}}
+	if _, err := a.mapClaims(t.Context(), client, s.brief()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.synthesize(t.Context(), client, &a); err != nil {
+		t.Fatal(err)
+	}
+	if a.Online.Calls != 2 {
+		t.Fatal(a.Online)
+	}
+}

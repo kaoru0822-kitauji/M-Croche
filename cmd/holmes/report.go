@@ -61,7 +61,11 @@ func render(path, out string) error {
 				continue
 			}
 			count++
-			fmt.Fprintf(&b, "### %s · %s · %s\n\n", f.ID, f.Category, f.Status)
+			fmt.Fprintf(&b, "### %s · %s · %s", f.ID, f.Category, f.Status)
+			if f.Impact != "" {
+				fmt.Fprintf(&b, " · %s", f.Impact)
+			}
+			b.WriteString("\n\n")
 			if f.Core > 0 && f.Core <= len(a.Claims) {
 				fmt.Fprintf(&b, "**Claim %d** %s\n\n", f.Core, html.EscapeString(a.Claims[f.Core-1].Statement))
 			}
