@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -71,6 +72,7 @@ func Rebuttal(ctx context.Context, c *llm.Client, a Artifact, p paper.Bundle, re
 	err = judgeAll(ctx, len(a.Findings), &result.Usage, func(ctx context.Context, i int, meter *llm.Usage) error {
 		f := a.Findings[i]
 		panel := s
+		panel.files = maps.Clone(s.files)
 		raw, _ := json.Marshal(f)
 		input := fmt.Sprintf("Document A\n%s\nDocument B\n%s", redact(string(raw)), documents)
 		var local Artifact

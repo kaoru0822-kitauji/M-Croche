@@ -267,6 +267,9 @@ func TestAnchoredForwardSpan(t *testing.T) {
 	if !anchored(f, lines) {
 		t.Fatal("elided hyphen in source")
 	}
+	if !anchored(harness.Finding{Claim: "optimization", Lines: []int{1}}, []string{"opti\u00admization"}) {
+		t.Fatal("soft hyphen should be ignored during anchoring")
+	}
 	for _, bad := range []string{strings.ReplaceAll(claim, "4.5", "45"), strings.ReplaceAll(claim, "paired", "independent"), strings.ReplaceAll(claim, "sensor3", "sensor"), "group38B was 4.5 units."} {
 		f.Claim = bad
 		if anchored(f, lines) {

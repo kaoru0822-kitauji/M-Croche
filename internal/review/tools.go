@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -40,6 +41,12 @@ func (s session) allowed(name string) bool {
 		return s.python
 	case "inspect_figure":
 		return s.vision && len(s.p.Figures)+len(s.p.Tables) > 0
+	case "inspect_page":
+		return s.vision && s.p.PDFDir != "" && s.p.PageCount > 0
+	case "inspect_pdf_vectors":
+		return s.p.PDFDir != "" && s.p.PageCount > 0 && (s.python || s.verifier)
+	case "inspect_git_history":
+		return sandbox.HasGit(s.p.CodeDir) && (s.python || s.verifier)
 	case "read_section", "read_lines", "search_text":
 		return true
 	case "fetch_prior_work":
@@ -59,7 +66,7 @@ func (s session) tools() json.RawMessage {
 		props := map[string]any{}
 		for _, f := range strings.Fields(fields) {
 			kind := "string"
-			if f == "start" || f == "end" || f == "timeout_sec" {
+			if f == "start" || f == "end" || f == "timeout_sec" || f == "page" {
 				kind = "integer"
 			}
 			props[f] = map[string]string{"type": kind}
@@ -74,8 +81,11 @@ func (s session) tools() json.RawMessage {
 	add("read_lines", "Read numbered lines inclusive. Omit file for manuscript or use inventory path.", "file start end")
 	add("search_text", "Find literal text. Omit file for manuscript. Optional start line.", "q file start", "q")
 	add("inspect_figure", "Inspect the PNG for a figure or table by inventory ID.", "id", "id")
+	add("inspect_page", "Render and inspect a 1-based PDF page as PNG for garbled formulas, proofs, or uncaptioned figures/tables.", "page", "page")
+	add("inspect_pdf_vectors", "Extract vector plot curves, RGB colors, and axis gridlines from a 1-based PDF page. Stages full coordinates at pdf/page_<N>_vectors.json for run_python and returns a compact summary.", "page", "page")
+	add("inspect_git_history", "Inspect read-only git history of the attached code repository. action: log, deleted, or show (with commit and optional path).", "action commit path", "action")
 	add("run_lean", "Check Lean source in isolation. Compare the statement and assumptions with the original in claim_fidelity.", "code", "code")
-	add("run_python", "Python 3 stdlib and host SymPy when installed, read-only files as listed, no network. Print reproducible checks. Timeout 1-10 seconds.", "code timeout_sec", "code")
+	add("run_python", "Python 3 stdlib and host packages (e.g., SymPy/NumPy) when installed, read-only staged files (attachments, figures/*.png, code/*, and any pdf/page_*_vectors.json from inspect_pdf_vectors), no network. Print reproducible checks. Timeout 1-10 seconds.", "code timeout_sec", "code")
 	add("query_graph", "Search available prior work.", "q", "q")
 	add("fetch_prior_work", "Read prior text by dossier source id. Optional start, end and literal q.", "id start end q", "id")
 	add("run_check", "Read the result of a listed automated check.", "id", "id")
@@ -117,7 +127,8 @@ func (s session) lines(file, q string, start, end int) (string, error) {
 func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 	var arg struct {
 		ID, Title, File, Q, Code string
-		Start, End               int
+		Action, Commit, Path     string
+		Start, End, Page         int
 		Timeout                  int `json:"timeout_sec"`
 	}
 	name := c.Function.Name
@@ -162,6 +173,43 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 	case "run_python":
 		b, err := sandbox.RunPython(ctx, s.files, arg.Code, arg.Timeout)
 		return clip(string(b), 8000), nil, err
+	case "inspect_git_history":
+		out, err := sandbox.GitHistory(ctx, s.p.CodeDir, arg.Action, arg.Commit, arg.Path)
+		return clip(out, 8000), nil, err
+	case "inspect_pdf_vectors":
+		if arg.Page < 1 || arg.Page > s.p.PageCount {
+			return "", nil, fmt.Errorf("page must be between 1 and %d", s.p.PageCount)
+		}
+		pv, err := paper.ExtractPageVectors(filepath.Join(s.p.PDFDir, "input.pdf"), arg.Page)
+		if err != nil {
+			return "", nil, err
+		}
+		stageName := fmt.Sprintf("pdf/page_%d_vectors.json", arg.Page)
+		pv.File = stageName
+		if full, err := json.Marshal(pv); err == nil && len(full) <= 8<<20 {
+			s.files[stageName] = string(full)
+		}
+		v = pv.Summary()
+	case "inspect_page":
+		if arg.Page < 1 || arg.Page > s.p.PageCount {
+			return "", nil, fmt.Errorf("page must be between 1 and %d", s.p.PageCount)
+		}
+		path, err := paper.PagePNG(s.p.PDFDir, arg.Page)
+		if err != nil {
+			return "", nil, err
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.Size() > 6<<20 {
+			return "", nil, errors.New("PNG unavailable")
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return "", nil, err
+		}
+		if _, err := png.DecodeConfig(bytes.NewReader(b)); err != nil {
+			return "", nil, errors.New("PNG unavailable")
+		}
+		return fmt.Sprintf("Page %d of %d", arg.Page, s.p.PageCount), b, nil
 	case "inspect_figure":
 		for _, f := range slices.Concat(s.p.Figures, s.p.Tables) {
 			if f.ID != arg.ID || f.Path == "" {
@@ -189,7 +237,11 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 func (s session) brief() string {
 	var b strings.Builder
 	p := s.p
-	fmt.Fprintf(&b, "%s (%s). %d lines, %d references.\n", p.Title, p.Date, len(p.Lines), len(p.References))
+	if p.PageCount > 0 {
+		fmt.Fprintf(&b, "%s (%s). %d pages, %d lines, %d references.\n", p.Title, p.Date, p.PageCount, len(p.Lines), len(p.References))
+	} else {
+		fmt.Fprintf(&b, "%s (%s). %d lines, %d references.\n", p.Title, p.Date, len(p.Lines), len(p.References))
+	}
 	start, end := 1, 12
 	for _, sec := range p.Sections {
 		if strings.EqualFold(sec.Title, "abstract") {
@@ -211,7 +263,11 @@ func (s session) brief() string {
 	var files strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(s.files)) {
 		data := s.files[name]
-		fmt.Fprintf(&files, "%s (%d bytes, %d lines)\n", name, len(data), len(strings.Split(strings.TrimSuffix(data, "\n"), "\n")))
+		if !utf8.ValidString(data) {
+			fmt.Fprintf(&files, "%s (%d bytes, binary; readable in run_python)\n", name, len(data))
+		} else {
+			fmt.Fprintf(&files, "%s (%d bytes, %d lines)\n", name, len(data), len(strings.Split(strings.TrimSuffix(data, "\n"), "\n")))
+		}
 	}
 	fmt.Fprintf(&b, "Files\n%s", clip(files.String(), 3000))
 	var figures strings.Builder

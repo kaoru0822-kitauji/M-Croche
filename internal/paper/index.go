@@ -192,6 +192,9 @@ func (p *Bundle) index(text, dir string) error {
 			p.Figures = append(p.Figures, f)
 		}
 	}
+	if p.PageCount == 0 && p.Parser == "pdftotext" {
+		p.PageCount = page + 1
+	}
 	if len(p.Sections) == 0 {
 		p.Sections = []Section{{Title: "Document", Start: 1}}
 	}

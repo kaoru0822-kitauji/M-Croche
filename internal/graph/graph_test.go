@@ -1,8 +1,10 @@
 package graph
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -195,5 +197,32 @@ func TestContentRetrieval(t *testing.T) {
 	hits := g.Query("2024-01-01", "DRIFT: oscillations, currents-tides.")
 	if len(hits.Nodes) != 3 || hits.Nodes[0].ID != "b" || hits.Nodes[1].ID != "a" {
 		t.Fatal(hits)
+	}
+}
+
+func TestSearchTransientDegradation(t *testing.T) {
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer failSrv.Close()
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"results":[{"id":"A","title":"Prior Work","publication_date":"2023-05-01"}]}`)
+	}))
+	defer okSrv.Close()
+
+	g, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.providerBase = map[string]string{"crossref": failSrv.URL, "openalex": okSrv.URL}
+	rows, err := g.Search(t.Context(), "2024-01-01", "Prior Work")
+	if err != nil || len(rows) != 1 || rows[0].ID != "A" {
+		t.Fatalf("expected graceful fallback to healthy provider, got rows=%+v err=%v", rows, err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := g.Search(ctx, "2024-01-01", "cancelled query"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }

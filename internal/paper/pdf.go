@@ -136,6 +136,14 @@ func rebaseImages(markdown, prefix string) string {
 	})
 }
 
+// PagePNG renders a 1-based PDF page as PNG inside the parser cache directory.
+func PagePNG(dir string, page int) (string, error) {
+	if dir == "" || page < 1 {
+		return "", errors.New("invalid page or PDF cache directory")
+	}
+	return pagePNG(dir, page)
+}
+
 // Render the caption page for vector plots and tables that have no embedded bitmap.
 func pagePNG(dir string, page int) (string, error) {
 	prefix := filepath.Join(dir, "figures", fmt.Sprintf("page-%d", page))
