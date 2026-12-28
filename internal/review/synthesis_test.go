@@ -141,6 +141,7 @@ func TestBalancedSynthesis(t *testing.T) {
 		} else {
 			var evidence struct {
 				Abstract         string
+				Conclusion       string
 				ContributionType string              `json:"contribution_type"`
 				PaperStrengths   []string            `json:"paper_strengths"`
 				Summary          verificationSummary `json:"verification_summary"`
@@ -152,6 +153,9 @@ func TestBalancedSynthesis(t *testing.T) {
 			if !strings.HasPrefix(evidence.Abstract, "We establish") || len([]rune(evidence.Abstract)) != 3000 || strings.Contains(data, "private") {
 				t.Error("wrong abstract or leaked verification notes")
 			}
+			if !strings.HasPrefix(evidence.Conclusion, "Discussion\nScope.\n6. Conclusions\nResult.\nLimitations\n") || len([]rune(evidence.Conclusion)) != 2500 {
+				t.Error("missing or unbounded closing sections")
+			}
 			if evidence.ContributionType != "theory" || len(evidence.PaperStrengths) != 2 || evidence.PaperStrengths[1] != "L5: Scope restricted" {
 				t.Error("missing positive context")
 			}
@@ -159,7 +163,7 @@ func TestBalancedSynthesis(t *testing.T) {
 			if v.Verified != 1 || v.Disproved != 2 || v.Unresolved != 1 || v.Clarity != 1 || len(v.ByClaim) != 1 || v.ByClaim[1]["disproved"] != 2 || v.ByClaim[1]["verified"] != 1 || len(v.ByClaim[1]) != 2 {
 				t.Error("unexpected counts", v)
 			}
-			for _, term := range []string{"paper_strengths", "contribution_type", "verification_summary", "root cause", "fatal", "localized_fixable", "lower Confidence", "Originality"} {
+			for _, term := range []string{"paper_strengths", "contribution_type", "verification_summary", "root cause", "fatal", "localized_fixable", "lower Confidence", "assess originality from the paper's own conceptual/technical departure"} {
 				if !strings.Contains(system, term) {
 					t.Error("missing calibration", term)
 				}
@@ -167,7 +171,17 @@ func TestBalancedSynthesis(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
 	})
-	p := paper.Bundle{Title: "Title", Lines: []string{"Title", "private metadata", "", "We establish a bound.", "It holds under restrictions. " + strings.Repeat("α", 3000), "1. Background", "private body"}, Sections: []paper.Section{{Title: "1. Background", Start: 6, End: 7}}}
+	p := paper.Bundle{
+		Title: "Title",
+		Lines: []string{"Title", "private metadata", "", "We establish a bound.", "It holds under restrictions. " + strings.Repeat("α", 3000), "1. Background", "private body",
+			"Discussion", "Scope.", "6. Conclusions", "Result.", "Limitations", strings.Repeat("β", 2500)},
+		Sections: []paper.Section{
+			{Title: "1. Background", Start: 6, End: 7},
+			{Title: "Discussion", Start: 8, End: 9},
+			{Title: "6. Conclusions", Start: 10, End: 11},
+			{Title: "Limitations", Start: 12, End: 13},
+		},
+	}
 	s, err := newSession(p, client, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -184,5 +198,20 @@ func TestBalancedSynthesis(t *testing.T) {
 	}
 	if a.Online.Calls != 2 {
 		t.Fatal(a.Online)
+	}
+}
+
+func TestScoreAnchors(t *testing.T) {
+	for _, anchor := range []string{
+		"1 critical flaws invalidate core claims", "3 solid core", "4 rigorous and well-supported",
+		"2 narrow or incremental", "3 solid sub-area advance", "4 field-shifting insight",
+		"1–2 Strong Reject", "3 Reject", "4 Weak Reject", "5 Borderline", "6 Weak Accept", "7–8 Accept", "9–10 Strong Accept",
+	} {
+		if !strings.Contains(synthesisPrompt, anchor) {
+			t.Errorf("missing score anchor %q", anchor)
+		}
+	}
+	if strings.Contains(synthesisPrompt, "Do not infer originality from missing prior work.") {
+		t.Error("conflicting originality guidance")
 	}
 }

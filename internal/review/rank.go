@@ -58,9 +58,11 @@ func rankBrief(a Artifact) string {
 		}
 	}
 	b, _ := json.Marshal(struct {
-		Claims   ClaimMap
-		Verified []harness.Finding
-	}{a.Claims, findings})
+		Claims           ClaimMap
+		Verified         []harness.Finding
+		ContributionType string   `json:",omitempty"`
+		PaperStrengths   []string `json:",omitempty"`
+	}{a.Claims, findings, a.ContributionType, a.PaperStrengths})
 	if a.Title == "" {
 		return string(b)
 	}

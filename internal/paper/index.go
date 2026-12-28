@@ -48,7 +48,7 @@ func htmlText(s string) string {
 }
 
 var (
-	texHead     = regexp.MustCompile(`^\\(?:sub)*section\*?\{(.+)\}`)
+	texHead     = regexp.MustCompile(`^\\(?:sub)*section\*?\s*(?:\[[^]]*\])?\s*\{((?:[^{}]|\{[^{}]*\})+)\}`)
 	numbered    = regexp.MustCompile(`^(?:\d{1,2}|[A-Z])(?:\.\d+)*\.? +[A-Z][^;!?]{2,96}$`)
 	headingWord = regexp.MustCompile(`[[:alpha:]]{3}`)
 	caps        = regexp.MustCompile(`^[A-Z][ A-Z-]{5,70}$`)
@@ -62,16 +62,18 @@ func heading(line string, following []string, pdf bool) string {
 		return strings.TrimSpace(strings.TrimLeft(line, "#"))
 	}
 	if m := texHead.FindStringSubmatch(line); m != nil {
-		return m[1]
+		return strings.TrimSpace(m[1])
 	}
-	switch strings.ToLower(strings.ReplaceAll(line, " ", "")) {
-	case "abstract", "\\begin{abstract}":
+	compact := strings.ToLower(strings.ReplaceAll(line, " ", ""))
+	if compact == "abstract" || strings.HasPrefix(compact, `\begin{abstract}`) {
 		return "Abstract"
+	}
+	switch compact {
 	case "references", "bibliography":
 		return "References"
 	case "appendix", "\\appendix":
 		return "Appendix"
-	case "introduction", "conclusion", "methods", "results", "discussion", "acknowledgments":
+	case "introduction", "conclusion", "conclusions", "limitations", "methods", "results", "discussion", "acknowledgments":
 		return line
 	}
 	if strings.HasPrefix(line, `\begin{thebibliography}`) {
@@ -127,13 +129,16 @@ func (p *Bundle) index(text, dir string) error {
 			title = ""
 		}
 		if title != "" {
-			if i := len(p.Sections); i > 0 {
+			if i := len(p.Sections); i > 0 && p.Sections[i-1].End == 0 {
 				p.Sections[i-1].End = n - 1
 			}
 			p.Sections = append(p.Sections, Section{Title: title, Start: n})
 			if p.Parser == "pdftotext" {
 				line = "## " + line
 			}
+		}
+		if p.Parser == "tex" && strings.Contains(line, `\end{abstract}`) && len(p.Sections) > 0 {
+			p.Sections[len(p.Sections)-1].End = n
 		}
 		p.Lines = append(p.Lines, line)
 		if strings.HasPrefix(line, `\begin{table`) {
@@ -195,7 +200,9 @@ func (p *Bundle) index(text, dir string) error {
 	if len(p.Sections) == 0 {
 		p.Sections = []Section{{Title: "Document", Start: 1}}
 	}
-	p.Sections[len(p.Sections)-1].End = len(p.Lines)
+	if last := &p.Sections[len(p.Sections)-1]; last.End == 0 {
+		last.End = len(p.Lines)
+	}
 	for _, sec := range p.Sections {
 		if isReferences(sec.Title) {
 			p.references(sec)

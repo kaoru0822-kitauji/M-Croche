@@ -43,6 +43,8 @@ func TestPaperBoundaries(t *testing.T) {
 }
 
 func TestStructuredSources(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	root := t.TempDir()
 	write := func(name, text string) {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0600); err != nil {
@@ -110,7 +112,7 @@ func TestFullPDF(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	if cfg, err := png.DecodeConfig(file); err != nil || max(cfg.Width, cfg.Height) != 1024 {
+	if cfg, err := png.DecodeConfig(file); err != nil || max(cfg.Width, cfg.Height) != 1600 {
 		t.Fatal(cfg, err)
 	}
 }
@@ -134,7 +136,7 @@ func TestEmbeddedFormFeedNotPageBreak(t *testing.T) {
 	if err := os.MkdirAll(figDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(figDir, "page-2.png")
+	want := pagePath(dir, 2)
 	if err := os.WriteFile(want, []byte("png"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +146,7 @@ func TestEmbeddedFormFeedNotPageBreak(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(p.Figures) != 1 || p.Figures[0].Page != 2 || p.Figures[0].PNGPath(dir) != want {
-		t.Fatalf("expected page-2.png, got %+v", p.Figures)
+		t.Fatalf("expected page 2, got %+v", p.Figures)
 	}
 }
 
@@ -166,5 +168,94 @@ func TestUppercaseTableRows(t *testing.T) {
 	}
 	if len(p.Sections) != 2 || p.Sections[0].End != 12 || p.Sections[1].Title != "ERROR ANALYSIS" {
 		t.Fatal(p.Sections)
+	}
+}
+
+func TestMultiFileTeXWithPDF(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "tex", "parts"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	pdf := buildSyntheticPDF([]string{`BT /F1 10 Tf (Ordinary visible text in the companion document for this example.) Tj ET
+BT 3 Tr (This is an invisible passage in the companion document.) Tj ET`}, nil)
+	for name, text := range map[string]string{
+		"paper.json":     `{"id":"paper","submission_date":"2024-04-02"}`,
+		"manuscript.pdf": string(pdf),
+		"manuscript.md":  "Lower priority",
+		"fragment.tex":   `% \documentclass{article}`,
+		"tex/main.tex": `\documentclass{article}
+\begin{document}
+\begin{abstract}A result at 95\% confidence.\end{abstract}
+\maketitle
+\input{parts/first} % \input{missing}
+\end{document}`,
+		"tex/parts/first.tex": `\section*{Methods}\label{sec:methods}
+\include{details.tex}
+\input{parts/more}`,
+		"tex/parts/more.tex": "More results.",
+		"tex/parts/details.tex": `\subsection*{Analysis}
+$\sum_{i=1}^n x_i^2$ % discard
+row \\% discard`,
+		"tex/data.csv":        "private",
+		"tex/parts/data.json": "{}",
+		"tex/refs.bib":        `@article{study, title={Earlier work}, year={2022}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Parser != "tex" || len(p.Attachments) != 0 || len(p.References) != 1 || p.References[0].Title != "Earlier work" {
+		t.Fatal(p.Parser, p.Attachments, p.References)
+	}
+	for i, want := range []string{"Abstract", "Methods", "Analysis"} {
+		if len(p.Sections) <= i || p.Sections[i].Title != want {
+			t.Fatal(p.Sections)
+		}
+	}
+	if p.Sections[0].End != 3 || p.Lines[2] != `\begin{abstract}A result at 95\% confidence.\end{abstract}` || p.Lines[6] != `$\sum_{i=1}^n x_i^2$` || p.Lines[7] != `row \\` || p.Lines[8] != "More results." {
+		t.Fatal(p.Lines)
+	}
+	if p.PDFDir == "" || p.PageCount != 1 || len(p.HiddenText) != 1 || p.HiddenText[0].Reason != "invisible_render_mode" {
+		t.Fatal(p.PDFDir, p.PageCount, p.HiddenText)
+	}
+	if staged, err := os.ReadFile(filepath.Join(p.PDFDir, "input.pdf")); err != nil || string(staged) != string(pdf) {
+		t.Fatal("companion PDF not staged", err)
+	}
+}
+
+func TestTeXSelectionAndBoundaries(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "paper")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("paper.json", `{"id":"paper","submission_date":"2024-04-02"}`)
+	write("a.tex", `\begin{document}
+\input{part}
+\input{part}`)
+	write("b.tex", `\documentclass{article}`)
+	write("part.tex", "Reusable.")
+	p, err := Load(dir)
+	if err != nil || len(p.Lines) != 3 || p.Lines[1] != "Reusable." || p.Lines[2] != "Reusable." {
+		t.Fatal(p.Lines, err)
+	}
+	write("../outside.tex", "Outside.")
+	write("part.tex", `\input{manuscript.tex}`)
+	for _, input := range []string{"../outside", "part"} {
+		write("manuscript.tex", `\input{`+input+`}`)
+		if _, err := Load(dir); err == nil {
+			t.Error("accepted", input)
+		}
 	}
 }

@@ -101,3 +101,20 @@ func TestJudgmentIsolation(t *testing.T) {
 		t.Fatal(ranks, err)
 	}
 }
+
+func TestRankBriefContext(t *testing.T) {
+	a := Artifact{Title: "Hidden title", ContributionType: "method", PaperStrengths: []string{"Hidden title introduces a new estimator."},
+		Findings: []harness.Finding{{Status: "verified", Claim: "verified issue"}, {Status: "unresolved", Claim: "uncertain issue"}}}
+	brief := rankBrief(a)
+	for _, want := range []string{`"ContributionType":"method"`, `"PaperStrengths":["[submission] introduces a new estimator."]`, "verified issue"} {
+		if !strings.Contains(brief, want) {
+			t.Errorf("missing %q from %s", want, brief)
+		}
+	}
+	if strings.Contains(brief, "uncertain issue") || strings.Contains(brief, a.Title) {
+		t.Fatal(brief)
+	}
+	if legacy := rankBrief(Artifact{}); strings.Contains(legacy, "ContributionType") || strings.Contains(legacy, "PaperStrengths") {
+		t.Fatal(legacy)
+	}
+}
