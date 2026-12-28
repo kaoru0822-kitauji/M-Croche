@@ -15,6 +15,7 @@ import (
 )
 
 type Ruling struct {
+	Error       string `json:"error,omitempty"`
 	ID          string `json:"finding_id"`
 	Outcome     string `json:"outcome"`
 	NewEvidence bool   `json:"new_verifiable_evidence"`
@@ -77,19 +78,26 @@ func Rebuttal(ctx context.Context, c *llm.Client, a Artifact, p paper.Bundle, re
 		input := fmt.Sprintf("Document A\n%s\nDocument B\n%s", redact(string(raw)), documents)
 		var local Artifact
 		var d Ruling
-		var parseErr error
-		_, steps, _, err := panel.ask(ctx, c, criteria, input, &local, func(content string) bool { parseErr = llm.Decode(content, &d); return true })
+		_, steps, _, err := panel.ask(ctx, c, criteria, input, &local, func(content string) error {
+			var answer struct {
+				Outcome  string
+				Reason   string
+				Evidence *bool `json:"new_verifiable_evidence"`
+			}
+			if err := llm.Decode(content, &answer); err != nil {
+				return err
+			}
+			if strings.TrimSpace(answer.Reason) == "" || answer.Evidence == nil || !slices.Contains([]string{"retained", "updated", "resolved"}, answer.Outcome) {
+				return errors.New("require reason, boolean new_verifiable_evidence and outcome retained, updated or resolved")
+			}
+			d = Ruling{ID: f.ID, Outcome: answer.Outcome, NewEvidence: *answer.Evidence, Reason: answer.Reason}
+			return nil
+		})
 		meter.Add(local.Online)
 		if err != nil {
-			return err
+			result.Decisions[i] = Ruling{ID: f.ID, Error: err.Error()}
+			return nil
 		}
-		if parseErr != nil {
-			return parseErr
-		}
-		if d.Reason == "" || !slices.Contains([]string{"retained", "updated", "resolved"}, d.Outcome) {
-			return errors.New("invalid rebuttal decision")
-		}
-		d.ID = f.ID
 		if len(spans.Evidence) == 0 || steps == 0 {
 			d.NewEvidence = false
 		}

@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -14,8 +15,7 @@ const verifierConcurrency = 12
 
 type judgmentPool struct {
 	ctx       context.Context
-	cancel    context.CancelCauseFunc
-	jobs      chan func(context.Context) error
+	jobs      chan func(context.Context)
 	remaining int
 	wg        sync.WaitGroup
 }
@@ -29,12 +29,12 @@ func newJudgmentPool(ctx context.Context) (*judgmentPool, error) {
 			return nil, fmt.Errorf("HOLMES_VERIFIER_CONCURRENCY must be a positive integer")
 		}
 	}
-	ctx, cancel := context.WithCancelCause(ctx)
-	return &judgmentPool{ctx: ctx, cancel: cancel, jobs: make(chan func(context.Context) error), remaining: limit}, nil
+
+	return &judgmentPool{ctx: ctx, jobs: make(chan func(context.Context)), remaining: limit}, nil
 }
 
 // A single producer starts at most one worker per submitted job.
-func (p *judgmentPool) submit(job func(context.Context) error) {
+func (p *judgmentPool) submit(job func(context.Context)) {
 	if p.remaining > 0 {
 		p.remaining--
 		p.wg.Add(1)
@@ -44,10 +44,7 @@ func (p *judgmentPool) submit(job func(context.Context) error) {
 				if p.ctx.Err() != nil {
 					return
 				}
-				if err := job(p.ctx); err != nil {
-					p.cancel(err)
-					return
-				}
+				job(p.ctx)
 			}
 		}()
 	}
@@ -60,7 +57,7 @@ func (p *judgmentPool) submit(job func(context.Context) error) {
 func (p *judgmentPool) wait() error {
 	close(p.jobs)
 	p.wg.Wait()
-	defer p.cancel(nil)
+
 	return context.Cause(p.ctx)
 }
 
@@ -72,14 +69,15 @@ func judgeAll(ctx context.Context, n int, total *llm.Usage, run func(context.Con
 		return err
 	}
 	meters := make([]llm.Usage, n)
+	errs := make([]error, n)
 	for i := range n {
-		pool.submit(func(ctx context.Context) error {
-			return run(ctx, i, &meters[i])
+		pool.submit(func(ctx context.Context) {
+			errs[i] = run(ctx, i, &meters[i])
 		})
 	}
 	err = pool.wait()
 	for _, meter := range meters {
 		total.Add(meter)
 	}
-	return err
+	return errors.Join(append(errs, err)...)
 }

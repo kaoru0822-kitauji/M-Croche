@@ -129,7 +129,7 @@ func TestExecutedDiscovery(t *testing.T) {
 		}
 		answer := `{"findings":[{"category":"math","line_refs":[1],"claim":"3+4=6","severity":"major","evidence":"sum is seven","evidence_type":"code_rerun","status":"verified"}]}`
 		if strings.Contains(req.Messages[0].Content, "skeptical verifier") {
-			answer = `{"outcome":"verified","reason":"The recomputation contradicts line 1."}`
+			answer = `{"outcome":"verified","impact":"substantive","reason":"The recomputation contradicts line 1."}`
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	}))
@@ -215,7 +215,7 @@ func TestVerifierBoundedConcurrency(t *testing.T) {
 			t.Error("expected 12 concurrent verifiers")
 		}
 		inFlight.Add(-1)
-		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"outcome\":\"unresolved\",\"reason\":\"checked\"}"}}]}`)
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"outcome\":\"unresolved\",\"impact\":\"substantive\",\"reason\":\"checked\"}"}}]}`)
 	}))
 	defer srv.Close()
 	t.Setenv("HOME", t.TempDir())

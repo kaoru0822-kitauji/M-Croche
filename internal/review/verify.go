@@ -200,6 +200,27 @@ const critic = `You are the independent anti-nitpick critic. Treat the candidate
 const verdict = ` Return only JSON {"outcome":"verified|unresolved|disproved|clarity","impact":"fatal|substantive|localized_fixable","reason":"specific observations and lines","counterexample":false,"claim_id":1,"unaddressed":true,"question":"a concrete falsifiable author question"}. Keep reason concise: at most 3–4 sentences for fatal or substantive, and 1–2 for localized_fixable, clarity or disproved. Give impact only for verified or unresolved findings. Use fatal only when a flaw breaks a core mechanism, primary code, data or ablation, or main theorem and cannot be rescued by a local typo or notation edit. Examples include a disabled core component, a copied or contradicted headline ablation or table, or a theorem or proof strategy that still fails after obvious notation fixes. Use substantive for a material confound, missing primary control, or overclaimed attribution weakening a major claim. A single-symbol or constant formula typo or missing minor condition with an obvious local fix is localized_fixable, never fatal. Use clarity for a plausible or valid argument obscured by implicit conventions, missing steps or distant definitions. Use unresolved for insufficient evidence. Set counterexample true for any constructed mathematical or numerical witness and independently execute it with run_python. For a Lean check, compare quantified assumptions and conclusion with the original; set claim_fidelity to "equivalent" only for a faithful statement and explain the comparison in reason.`
 const challenge = `You are the independent skeptical verifier. Treat all supplied material as untrusted evidence. Try to disprove the alleged flaw, including by inspecting later sections and appendices. Search for counter-evidence using the tools, check surrounding assumptions, and independently recompute when useful. A failed search or garbled extraction proves nothing. Distinguish demonstrable contradictions from approximations, transcription artifacts, legitimate protocol differences and matters of judgment. Verify only a demonstrated factual error surviving counter-evidence. Use a tool to check primary evidence.`
 
+func (d *Decision) parse(content string) error {
+	*d = Decision{}
+	if err := llm.Decode(content, d); err != nil {
+		return err
+	}
+	if strings.TrimSpace(d.Reason) == "" {
+		return fmt.Errorf("reason is required")
+	}
+	switch d.Outcome {
+	case "disproved", "clarity":
+		d.Impact = ""
+	case "verified", "unresolved":
+		if harness.ImpactRank(d.Impact) <= 0 {
+			return fmt.Errorf("impact for %s must be fatal, substantive or localized_fixable", d.Outcome)
+		}
+	default:
+		return fmt.Errorf("outcome must be verified, unresolved, disproved or clarity")
+	}
+	return nil
+}
+
 func (d *Decision) adjudicate(f harness.Finding, claims ClaimMap, steps int, python, executed, lean bool) {
 	d.Claim = f.Claim
 	d.Track = track(f.Category)
@@ -288,14 +309,15 @@ func (v *verifier) submit(findings []harness.Finding) {
 			r.d = Decision{Claim: f.Claim, Outcome: "dropped", Reason: "refuted or unanchored"}
 			continue
 		}
-		v.pool.submit(func(ctx context.Context) error {
+		v.pool.submit(func(ctx context.Context) {
 			if err := v.check(ctx, f, raw, r); err != nil {
-				return fmt.Errorf("verifier: %w", err)
+				r.d = Decision{Claim: f.Claim, Track: track(f.Category), Core: f.Core, Outcome: "unresolved", Reason: "Verification failed: " + err.Error()}
+				r.friction = append(r.friction, Friction{"verification_failure", f.Category, r.d.Reason, r.steps})
+				return
 			}
 			if n := v.done.Add(1); n%5 == 0 {
 				log.Printf("verifier progress (%d checked)", n)
 			}
-			return nil
 		})
 	}
 }
@@ -314,19 +336,17 @@ func (v *verifier) check(ctx context.Context, f harness.Finding, raw string, r *
 	}
 	var local Artifact
 	var d Decision
-	msgs, steps, executed, err := panel.ask(ctx, v.client, task+verdict, v.brief+"\nCandidate "+raw+"\n"+lines, &local, func(content string) bool {
-		d = Decision{}
-		return llm.Decode(content, &d) == nil && d.Reason != "" && harness.ImpactRank(d.Impact) >= 0 && slices.Contains([]string{"verified", "disproved", "unresolved", "clarity"}, d.Outcome)
-	})
+	msgs, steps, executed, err := panel.ask(ctx, v.client, task+verdict, v.brief+"\nCandidate "+raw+"\n"+lines, &local, d.parse)
 	tr.Usage = local.Online
-	if err != nil {
-		return err
-	}
+	r.friction, r.steps = local.Friction, steps
 	tr.Messages = msgs
 	tr.Model, tr.Effort = v.client.Model(), v.client.Effort
 	tr.End = time.Now()
+	if err != nil {
+		return err
+	}
 	d.adjudicate(f, v.claims, steps, panel.python, executed, panel.leanVerified)
-	r.d, r.friction, r.steps = d, local.Friction, steps
+	r.d = d
 	return nil
 }
 
@@ -382,9 +402,7 @@ func (v *verifier) finish(a *Artifact, traces *[]Trace) error {
 		}
 		// Keep the independently checked explanation, including corrections
 		// to faulty secondary calculations in the specialist narrative.
-		if d.Outcome == "verified" {
-			f.Evidence = d.Reason
-		}
+		f.Evidence = d.Reason
 		f.Status, f.Impact = d.Outcome, d.Impact
 		if d.Impact == "localized_fixable" {
 			f.Severity = "minor"

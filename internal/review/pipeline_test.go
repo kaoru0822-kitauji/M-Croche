@@ -80,7 +80,7 @@ func TestStreamingPanelOrder(t *testing.T) {
 				if f.Claim == lines[1] || f.Claim == lines[3] {
 					outcome = "clarity"
 				}
-				answer = fmt.Sprintf(`{"outcome":%q,"reason":%q}`, outcome, f.Claim)
+				answer = fmt.Sprintf(`{"outcome":%q,"impact":"substantive","reason":%q}`, outcome, f.Claim)
 			} else {
 				i := 0
 				for j, role := range roles {
@@ -285,9 +285,9 @@ func TestClaimAuditors(t *testing.T) {
 			case strings.Contains(data, "candidate 3"):
 				answer = `{"outcome":"disproved","reason":"addressed"}`
 			case strings.Contains(data, "candidate 2"):
-				answer = `{"outcome":"verified","reason":"remaining threat","claim_id":2,"unaddressed":true}`
+				answer = `{"outcome":"verified","impact":"fatal","reason":"remaining threat","claim_id":2,"unaddressed":true}`
 			default:
-				answer = `{"outcome":"unresolved","reason":"inconclusive"}`
+				answer = `{"outcome":"unresolved","impact":"substantive","reason":"inconclusive"}`
 			}
 		case system == synthesisPrompt:
 			var evidence synthesisInput
@@ -321,5 +321,62 @@ func TestClaimAuditors(t *testing.T) {
 	}
 	if tr := traces[len(traces)-1]; tr.Specialist != "Synthesis" || tr.Model != "editor" || tr.Effort != "high" || tr.Usage.Calls != 1 {
 		t.Fatal("synthesis routing", tr)
+	}
+}
+
+func TestPartialPanelFailure(t *testing.T) {
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		system := req.Messages[0].Content
+		answer := `{"findings":[]}`
+		switch {
+		case system == mapPrompt:
+			answer = validMap
+		case system == synthesisPrompt:
+			answer = validSynthesis
+		case strings.HasPrefix(system, "Proof reviewer"):
+			answer = `{"findings":[{"claim":"anchor","severity":"major","line_refs":[1],"category":"math","evidence_type":"quote","status":"verified","evidence":"unchecked"}]}`
+		case strings.HasPrefix(system, "Code-Forensics reviewer"), strings.HasPrefix(system, challenge):
+			http.Error(w, "bad request", 400)
+			return
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	})
+	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"anchor"}}, harness.Version{}, nil, nil)
+	if err != nil || len(traces) != 7 || len(a.Findings) != 1 || a.Findings[0].Status != "unresolved" || !strings.Contains(a.Findings[0].Evidence, "bad request") || a.Friction[0].Kind != "specialist_failure" || a.Friction[1].Kind != "verification_failure" {
+		t.Fatal(err, a.Friction, a.Findings, len(traces))
+	}
+}
+
+func TestRepairFinalToolCall(t *testing.T) {
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		switch len(req.Messages) {
+		case 2:
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, `{"reason":"test","outcome":"verified"}`)
+		case 4:
+			if !strings.Contains(req.Messages[3].Content, "impact") || !strings.Contains(req.Messages[3].Content, "Finish now") {
+				t.Error(req.Messages)
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"late"}]}}]}`)
+		case 6:
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, `{"reason":"cleared","outcome":"disproved","impact":"none"}`)
+		default:
+			t.Error(req.Messages)
+		}
+	})
+	s := session{rounds: 1}
+	var d Decision
+	_, steps, _, err := s.ask(t.Context(), client, "review", "input", &Artifact{}, d.parse)
+	if err != nil || steps != 0 || d.Outcome != "disproved" || d.Impact != "" {
+		t.Fatal(err, d)
 	}
 }

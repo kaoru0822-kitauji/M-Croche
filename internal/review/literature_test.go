@@ -32,7 +32,7 @@ func TestPriorWorkSelection(t *testing.T) {
 		if strings.Contains(req.Messages[1].Content, "body outside index") {
 			t.Error("historian received full text")
 		}
-		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, `{"timeline":"prior study","baseline_audit":"difference","comparisons":[{"source":"earlier","relation":"baseline_discrepancy","prior_line":2,"claim_id":1,"reason":"measured 12 vs 8","quote":"fabrication"}]}`)
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, `{"timeline":"prior study","baseline_audit":"difference","characterization":"related","comparisons":[{"source":"earlier","relation":"baseline_discrepancy","prior_line":2,"claim_id":1,"reason":"measured 12 vs 8","quote":"fabrication"}]}`)
 	}))
 	defer srv.Close()
 	t.Setenv("HOME", t.TempDir())

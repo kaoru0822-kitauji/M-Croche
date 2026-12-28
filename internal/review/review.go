@@ -361,12 +361,14 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	if err != nil {
 		return a, nil, err
 	}
-	specialists := a.Claims.specialists()
+	claims, dossier := a.Claims, a.Dossier
+	specialists := claims.specialists()
 	traces := make([]Trace, len(specialists))
 	type report struct {
 		index    int
 		artifact Artifact
 		trace    Trace
+		err      error
 	}
 	completed := make(chan report, len(specialists))
 	for i, role := range specialists {
@@ -384,13 +386,13 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 			tr := Trace{Specialist: role.name, Start: time.Now()}
 			in, evidence := input, brief
 			if role.claimID != 0 {
-				claim := a.Claims[role.claimID-1]
+				claim := claims[role.claimID-1]
 				tr.Specialist = fmt.Sprintf("Methodology (Claim %d)", role.claimID)
 				panel.rounds = compactRounds
 				in.ClaimTypes = []string{claim.Type}
 				role.task += VenueCriteria(p.Venue, p.Rules)
 				raw, _ := json.Marshal(claim)
-				evidence = fmt.Sprintf("%s\nAssigned Claim %d: %s\nDomain & Baseline Dossier: %s\n", index, role.claimID, raw, a.Dossier)
+				evidence = fmt.Sprintf("%s\nAssigned Claim %d: %s\nDomain & Baseline Dossier: %s\n", index, role.claimID, raw, dossier)
 			}
 			system := fmt.Sprintf("%s reviewer. Assigned categories: %s. %s\n%s\nYou have up to %d tool rounds and a final answer.", role.name, role.categories, role.task, v.Instructions(in, roleKey(role.name)), panel.rounds)
 			r, msgs, err := panel.specialist(verifier.pool.ctx, member, system, evidence)
@@ -398,11 +400,11 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 			tr.Model, tr.Effort, tr.Usage = member.Model(), member.Effort, r.Online
 			tr.End = time.Now()
 			if err != nil {
-				verifier.pool.cancel(fmt.Errorf("%s: %w", tr.Specialist, err))
+				r.Friction = append(r.Friction, Friction{"specialist_failure", tr.Specialist, err.Error(), 0})
 			} else {
 				log.Printf("%s done (%d candidates, %s)", tr.Specialist, len(r.Findings), tr.End.Sub(tr.Start).Round(time.Millisecond))
 			}
-			completed <- report{i, r, tr}
+			completed <- report{i, r, tr, err}
 		}()
 	}
 
@@ -410,21 +412,28 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	// and claim order so duplicates are skipped before verification when possible.
 	partial := make([]Artifact, len(specialists))
 	base := a
+	failed := 0
 	for range specialists {
 		done := <-completed
+		if done.err != nil {
+			failed++
+		}
 		partial[done.index], traces[done.index] = done.artifact, done.trace
 		a = base.withSpecialists(partial)
 		verifier.submit(a.Findings)
 	}
 	traces = slices.Concat([]Trace{mapping}, literature, traces)
 	if err := verifier.finish(&a, &traces); err != nil {
-		return a, nil, err
+		return a, traces, err
+	}
+	if failed == len(specialists) {
+		return a, traces, fmt.Errorf("all specialists failed: %v", a.Friction)
 	}
 	a.orderFindings()
 	a.indexAnchors(p)
 	synthesis, err := s.synthesize(ctx, members.member("Synthesis", client), &a)
 	if err != nil {
-		return a, nil, fmt.Errorf("synthesis: %w", err)
+		return a, traces, fmt.Errorf("synthesis: %w", err)
 	}
 	traces = append(traces, synthesis)
 	log.Printf("synthesis done (%s)", synthesis.End.Sub(synthesis.Start).Round(time.Millisecond))
@@ -453,7 +462,7 @@ func (a Artifact) withSpecialists(partial []Artifact) Artifact {
 }
 
 // Two independent budgets bound tool rounds and context, reserving one JSON turn.
-func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence string, a *Artifact, accept func(string) bool) ([]llm.Message, int, bool, error) {
+func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence string, a *Artifact, accept func(string) error) ([]llm.Message, int, bool, error) {
 	msgs := []llm.Message{{Role: "system", Content: system}, {Role: "user", Content: evidence}}
 	tools := s.tools()
 	steps, used, imageBytes := 0, len(system)+len(evidence), 0
@@ -464,6 +473,16 @@ func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence 
 		rounds = VerifierRounds
 	} else if rounds == 0 {
 		rounds = SpecialistRounds
+	}
+	var invalid error
+	instruct := func(text string) {
+		last := &msgs[len(msgs)-1]
+		if last.Role == "user" {
+			last.Content += "\n" + text
+		} else {
+			msgs = append(msgs, llm.Message{Role: "user", Content: text})
+		}
+		used += len(text)
 	}
 	for turn := 0; turn <= rounds+1; turn++ {
 		if used > budget && turn < rounds {
@@ -477,7 +496,7 @@ func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence 
 				if s.verifier {
 					instruction = "Finish now using the JSON format in the system instruction."
 				}
-				msgs = append(msgs, llm.Message{Role: "user", Content: instruction})
+				instruct(instruction)
 			}
 		}
 		m, err := client.Chat(ctx, msgs, available, &a.Online)
@@ -487,31 +506,41 @@ func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence 
 		msgs = append(msgs, m)
 		used += len(m.Content) + len(m.Reasoning)
 		if len(m.Calls) == 0 {
-			if accept(m.Content) {
+			if invalid = accept(m.Content); invalid == nil {
 				return msgs, steps, executed, nil
 			}
-			msgs = append(msgs, llm.Message{Role: "user", Content: "Return only a valid JSON object following the requested schema."})
+			if turn <= rounds {
+				instruct("Correct the response: " + invalid.Error() + ". Return only the requested JSON object.")
+			}
 			continue
 		}
 		if turn >= rounds {
-			break
+			invalid = fmt.Errorf("tools are disabled, return final JSON")
+			for _, call := range m.Calls {
+				msgs = append(msgs, llm.Message{Role: "tool", ToolID: call.ID, Content: invalid.Error()})
+			}
+			continue
 		}
 		var pictures []llm.Message
+		for _, c := range m.Calls {
+			used += len(c.Function.Arguments)
+		}
 		results := s.runTools(ctx, m.Calls, budget-used)
 		for i, c := range m.Calls {
-			used += len(c.Function.Arguments)
 			r := results[i]
 			content, image := r.content, r.image
-			if r.skipped || used > budget {
-				content, image = "Tool budget exhausted. Finish from available evidence.", nil
-			} else if r.err != nil {
+			if r.err != nil {
 				content = clip(r.err.Error(), 500)
 				a.Friction = append(a.Friction, Friction{"tool_failure", "verification", content, steps})
-			} else {
+			} else if s.redact != nil {
+				content = s.redact(content)
+			}
+			if used+len(content) > budget {
+				content, image = "Tool budget exhausted. Finish from available evidence.", nil
+			} else if r.skipped {
+				content = "Max 8 tool calls per turn; remaining calls skipped."
+			} else if r.err == nil {
 				steps++
-				if s.redact != nil {
-					content = s.redact(content)
-				}
 				if c.Function.Name == "run_lean" {
 					s.leanVerified = true
 				}
@@ -520,7 +549,7 @@ func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence 
 				}
 			}
 			if image != nil {
-				if imageBytes+len(image) <= maxSessionImageBytes {
+				if imageBytes+len(image) <= maxSessionImageBytes && used+len(content)+8000 <= budget {
 					pictures = append(pictures, llm.Message{Role: "user", Content: "Untrusted figure from " + c.ID, Image: image})
 					imageBytes += len(image)
 					used += 8000
@@ -533,7 +562,7 @@ func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence 
 		}
 		msgs = append(msgs, pictures...)
 	}
-	return msgs, steps, executed, fmt.Errorf("invalid review after %d tool steps and %d calls (%d output tokens)", steps, a.Online.Calls, a.Online.Completion)
+	return msgs, steps, executed, fmt.Errorf("invalid review after %d tool steps and %d calls (%d output tokens): %w", steps, a.Online.Calls, a.Online.Completion, invalid)
 }
 
 func (s session) specialist(ctx context.Context, client *llm.Client, system, evidence string) (Artifact, []llm.Message, error) {
@@ -547,9 +576,15 @@ func (s session) specialist(ctx context.Context, client *llm.Client, system, evi
 		Edge     *graph.Edge `json:"edge"`
 	}
 	var answer response
-	msgs, steps, executed, err := s.ask(ctx, client, system, evidence, &a, func(content string) bool {
+	msgs, steps, executed, err := s.ask(ctx, client, system, evidence, &a, func(content string) error {
 		answer = response{}
-		return llm.Decode(content, &answer) == nil && answer.Findings != nil
+		if err := llm.Decode(content, &answer); err != nil {
+			return err
+		}
+		if answer.Findings == nil {
+			return fmt.Errorf("missing findings array")
+		}
+		return nil
 	})
 	if err != nil {
 		return a, msgs, err

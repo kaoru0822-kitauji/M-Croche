@@ -245,7 +245,7 @@ func TestContentRetrieval(t *testing.T) {
 
 func TestSearchTransientDegradation(t *testing.T) {
 	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusTooManyRequests)
+		w.WriteHeader(http.StatusBadRequest)
 	}))
 	defer failSrv.Close()
 	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

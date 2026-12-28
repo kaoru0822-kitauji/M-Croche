@@ -271,7 +271,8 @@ func (s *SearchSession) Search(ctx context.Context, date, q string) ([]Node, err
 			return nil, ctx.Err()
 		}
 		if err != nil {
-			if transientProviderErr(ctx, err) {
+			var status httpStatusError
+			if errors.As(err, &status) || transientProviderErr(ctx, err) {
 				log.Printf("literature %s query skipped: %v", provider, err)
 				continue
 			}

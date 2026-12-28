@@ -403,7 +403,6 @@ func (s session) runTools(ctx context.Context, calls []llm.Call, budget int) []t
 		r.content, r.image, r.err = s.tool(ctx, calls[i])
 	}
 	for i, c := range calls {
-		budget -= len(c.Function.Arguments)
 		if i >= 8 || budget < 0 {
 			results[i].skipped = true
 		} else if c.Function.Name == "inspect_pdf_vectors" {

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+
 	"regexp"
 	"slices"
 	"strings"
@@ -50,19 +50,15 @@ Explain the assessment, scores and recommendation in grounded rationales. Each r
 Return only a JSON object with nonempty summary and taste strings, a scores object, and a nonempty rationales array of {"reason":"...","cited_ids":["..."]}. In scores use integers (higher is better): soundness, presentation, originality and significance each 1–4, overall 1–10, confidence 1–5 (certainty of assessment). Set scores.recommendation to exactly one of: ` + strings.Join(recommendations, ", ") + "."
 
 func (a *Artifact) parseSynthesis(content string) (*Synthesis, error) {
-	raw := strings.TrimSpace(content)
-	if start, end := strings.IndexByte(raw, '{'), strings.LastIndexByte(raw, '}'); start >= 0 && end >= start &&
-		!strings.ContainsAny(raw[:start], "[]}") && !strings.ContainsAny(raw[end+1:], "[]{") {
-		raw = raw[start : end+1]
+	raw, err := llm.Object(content)
+	if err != nil {
+		return nil, err
 	}
 	var result Synthesis
 	d := json.NewDecoder(strings.NewReader(raw))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&result); err != nil {
 		return nil, err
-	}
-	if d.Decode(new(any)) != io.EOF {
-		return nil, errors.New("expected a single JSON object")
 	}
 	if strings.TrimSpace(result.Summary) == "" || strings.TrimSpace(result.Taste) == "" || len(result.Rationales) == 0 {
 		return nil, errors.New("summary, taste and rationales are required")

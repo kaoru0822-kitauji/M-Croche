@@ -130,21 +130,27 @@ func (s *session) literature(ctx context.Context, c *llm.Client, a *Artifact) ([
 		fmt.Fprintf(&b, "Prior %s\n%s\n", metadata, clip(text, limit))
 	}
 	tr := Trace{Specialist: "Historian & Baseline Scout", Start: time.Now()}
-	var d struct {
+	type dossier struct {
 		Timeline         string       `json:"timeline"`
 		Audit            string       `json:"baseline_audit"`
 		Characterization string       `json:"characterization"`
 		Comparisons      []Comparison `json:"comparisons"`
 	}
-	var decodeErr error
+	var d dossier
 	panel := *s
 	panel.files = maps.Clone(s.files)
 	panel.verifier = true
 	panel.vision = c.Vision()
 	var local Artifact
-	tr.Messages, _, _, err = panel.ask(ctx, c, historian, b.String()+"\nSummarize the timeline, baseline audit, characterization and anchored comparisons in compact JSON.", &local, func(content string) bool {
-		decodeErr = llm.Decode(content, &d)
-		return true
+	tr.Messages, _, _, err = panel.ask(ctx, c, historian, b.String()+"\nSummarize the timeline, baseline audit, characterization and anchored comparisons in compact JSON.", &local, func(content string) error {
+		d = dossier{}
+		if err := llm.Decode(content, &d); err != nil {
+			return err
+		}
+		if strings.TrimSpace(d.Timeline) == "" || strings.TrimSpace(d.Audit) == "" || strings.TrimSpace(d.Characterization) == "" || d.Comparisons == nil {
+			return errors.New("timeline, baseline_audit, characterization and comparisons array are required")
+		}
+		return nil
 	})
 	tr.End = time.Now()
 	tr.Model, tr.Effort, tr.Usage = c.Model(), c.Effort, local.Online
@@ -152,12 +158,6 @@ func (s *session) literature(ctx context.Context, c *llm.Client, a *Artifact) ([
 	a.Friction = append(a.Friction, local.Friction...)
 	if err != nil {
 		return nil, err
-	}
-	if decodeErr != nil {
-		return nil, decodeErr
-	}
-	if d.Timeline == "" || d.Audit == "" {
-		return nil, errors.New("missing literature synthesis")
 	}
 	a.Dossier = fmt.Sprintf("Timeline: %s\nBaseline audit: %s\nCharacterization: %s", d.Timeline, d.Audit, d.Characterization)
 	for _, v := range d.Comparisons {

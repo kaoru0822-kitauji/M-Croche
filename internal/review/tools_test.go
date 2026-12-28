@@ -129,7 +129,12 @@ exit 1
 		t.Fatal(err, s.files)
 	}
 	var a Artifact
-	msgs, steps, executed, err := s.ask(t.Context(), client, "review", "", &a, func(answer string) bool { return answer == "done" })
+	msgs, steps, executed, err := s.ask(t.Context(), client, "review", "", &a, func(answer string) error {
+		if answer != "done" {
+			return fmt.Errorf("unexpected answer")
+		}
+		return nil
+	})
 	if err != nil || steps != 7 || executed || len(a.Friction) != 1 || a.Friction[0].Steps != 3 || len(msgs) != 16 {
 		t.Fatal(err, steps, executed, a.Friction, len(msgs))
 	}
@@ -138,7 +143,7 @@ exit 1
 			t.Fatal(i, msgs[3+i])
 		}
 	}
-	if msgs[10].Content != "1: Text\n" || !strings.Contains(msgs[11].Content, "budget exhausted") {
+	if msgs[10].Content != "1: Text\n" || !strings.Contains(msgs[11].Content, "8 tool calls per turn") {
 		t.Fatal("tool cap")
 	}
 	for i, c := range calls[:3] {

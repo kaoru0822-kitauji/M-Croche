@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -181,15 +183,26 @@ func (c *Client) ContextChars() int {
 
 // Keep image bytes out of durable conversation traces.
 func payload(messages []Message) []any {
-	out := make([]any, len(messages))
-	for i, m := range messages {
-		out[i] = m
-		if len(m.Image) > 0 {
-			out[i] = map[string]any{"role": m.Role, "content": []any{
-				map[string]string{"type": "text", "text": m.Content},
-				map[string]any{"type": "image_url", "image_url": map[string]string{"url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(m.Image)}},
-			}}
+	out := make([]any, 0, len(messages))
+	for i := 0; i < len(messages); i++ {
+		m := messages[i]
+		if m.Role != "user" || (len(m.Image) == 0 && (i+1 == len(messages) || messages[i+1].Role != "user")) {
+			out = append(out, m)
+			continue
 		}
+		var parts []any
+		for {
+			m = messages[i]
+			parts = append(parts, map[string]string{"type": "text", "text": m.Content})
+			if len(m.Image) > 0 {
+				parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]string{"url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(m.Image)}})
+			}
+			if i+1 == len(messages) || messages[i+1].Role != "user" {
+				break
+			}
+			i++
+		}
+		out = append(out, map[string]any{"role": "user", "content": parts})
 	}
 	return out
 }
@@ -300,17 +313,18 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMes
 		if ctx.Err() != nil {
 			return Message{}, ctx.Err()
 		}
-		if (status == 400 || status == 422) && body["response_format"] != nil {
+		if (status == 400 || status == 422) && body["response_format"] != nil && strings.Contains(err.Error(), "response_format") {
+			log.Printf("JSON mode rejected: %v", err)
 			delete(body, "response_format")
 			continue
 		}
 		var netErr net.Error
-		transient := status == 429 || status >= 500 || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.As(err, &netErr) && netErr.Timeout()
+		transient := status == 408 || errors.Is(err, errEmptyChoices) || errors.Is(err, syscall.EPIPE) || status == 429 || status >= 500 || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.As(err, &netErr) && netErr.Timeout()
 		if attempt >= 4 || !transient {
 			if status != 0 && status != 200 {
-				return Message{}, fmt.Errorf("chat HTTP %d", status)
+				return Message{}, fmt.Errorf("chat HTTP %d: %w", status, err)
 			}
-			return Message{}, fmt.Errorf("chat request or response failed (%T)", err)
+			return Message{}, fmt.Errorf("chat request or response failed: %w", err)
 		}
 		delay := max(retryAfter, time.Second<<attempt) + rand.N(500*time.Millisecond)
 		if status == 429 {
@@ -326,6 +340,8 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMes
 	}
 }
 
+var errEmptyChoices = errors.New("no chat choices")
+
 func (c *Client) send(req *http.Request) (Message, Usage, int, time.Duration, error) {
 	res, err := transport.Do(req)
 	if err != nil {
@@ -337,7 +353,11 @@ func (c *Client) send(req *http.Request) (Message, Usage, int, time.Duration, er
 		if res.StatusCode == http.StatusTooManyRequests {
 			ra = parseRetryAfter(res.Header.Get("Retry-After"), 30*time.Second)
 		}
-		return Message{}, Usage{}, res.StatusCode, ra, errors.New("chat request rejected")
+		snippet, err := io.ReadAll(io.LimitReader(res.Body, 512))
+		if err == nil {
+			_, err = io.Copy(io.Discard, res.Body)
+		}
+		return Message{}, Usage{}, res.StatusCode, ra, errors.Join(fmt.Errorf("request rejected: %s", strings.TrimSpace(string(snippet))), err)
 	}
 	var reply struct {
 		Choices []struct {
@@ -358,7 +378,7 @@ func (c *Client) send(req *http.Request) (Message, Usage, int, time.Duration, er
 		return Message{}, Usage{}, 200, 0, err
 	}
 	if len(reply.Choices) == 0 {
-		return Message{}, Usage{}, 200, 0, errors.New("no chat choices")
+		return Message{}, Usage{}, 200, 0, errEmptyChoices
 	}
 	u := reply.Usage.Usage
 	u.Cached = max(u.Cached, reply.Usage.PromptDetails.Cached)
@@ -371,15 +391,36 @@ func (c *Client) send(req *http.Request) (Message, Usage, int, time.Duration, er
 	return reply.Choices[0].Message, u, 200, 0, nil
 }
 
-func Decode(content string, dst any) error {
+var objectStart = regexp.MustCompile(`\{\s*["}]`)
+
+// Object extracts one JSON object without accepting arrays or concatenated answers.
+func Object(content string) (string, error) {
 	s := strings.TrimSpace(content)
-	// Decode the entire object, including nested braces. Multiple objects
-	// and malformed payloads must still fail as a unit.
-	start, end := strings.IndexByte(s, '{'), strings.LastIndexByte(s, '}')
-	if start >= 0 && end >= start && !strings.ContainsAny(s[:start], "[]}") && !strings.ContainsAny(s[end+1:], "[]{") {
-		s = s[start : end+1]
+	start := objectStart.FindStringIndex(s)
+	if start == nil {
+		return "", errors.New("expected a JSON object")
 	}
-	return json.Unmarshal([]byte(s), dst)
+	if strings.HasPrefix(s, "[") && json.Valid([]byte(s)) {
+		return "", errors.New("expected an object, got an array")
+	}
+	s = s[start[0]:]
+	dec := json.NewDecoder(strings.NewReader(s))
+	var raw json.RawMessage
+	if err := dec.Decode(&raw); err != nil {
+		return "", err
+	}
+	if objectStart.MatchString(s[dec.InputOffset():]) {
+		return "", errors.New("expected a single JSON object")
+	}
+	return string(raw), nil
+}
+
+func Decode(content string, dst any) error {
+	raw, err := Object(content)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(raw), dst)
 }
 
 func (c *Client) Model() string { return c.pin.Model }

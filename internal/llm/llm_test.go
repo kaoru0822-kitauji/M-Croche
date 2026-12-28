@@ -15,7 +15,7 @@ import (
 
 func TestChat(t *testing.T) {
 	t.Setenv("HOLMES_REASONING_EFFORT", "low")
-	for _, status := range []int{401, 403, 404, 429, 503, 400, 0} {
+	for _, status := range []int{401, 403, 404, 408, 200, 429, 503, 400, 0} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			var calls atomic.Int32
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +33,11 @@ func TestChat(t *testing.T) {
 					if status == 0 {
 						return
 					} // empty response (EOF)
-					http.Error(w, "private response", status)
+					if status == 200 {
+						fmt.Fprint(w, `{"choices":[]}`)
+						return
+					}
+					http.Error(w, "unsupported response_format "+strings.Repeat("x", 512)+"tail", status)
 					return
 				}
 				if status == 400 && body["response_format"] != nil {
@@ -48,11 +52,11 @@ func TestChat(t *testing.T) {
 			}
 			var usage Usage
 			m, err := c.Chat(t.Context(), nil, nil, &usage)
-			if status == 429 || status >= 500 || status == 0 || status == 400 {
+			if status == 408 || status == 200 || status == 429 || status >= 500 || status == 0 || status == 400 {
 				if err != nil || calls.Load() != 2 || m.Reasoning != "logic" || len(m.Calls) != 1 || usage.Cached != 5 || usage.Reasoning != 2 || usage.Calls != 1 || usage.USD != 0.0042 {
 					t.Fatalf("%v %+v %+v", err, m, usage)
 				}
-			} else if err == nil || strings.Contains(err.Error(), "private") || calls.Load() != 1 {
+			} else if err == nil || !strings.Contains(err.Error(), "unsupported") || strings.Contains(err.Error(), "tail") || calls.Load() != 1 {
 				t.Fatal("permanent failure mishandled")
 			}
 		})
@@ -61,8 +65,8 @@ func TestChat(t *testing.T) {
 
 func TestImagePayload(t *testing.T) {
 	msg := Message{Role: "user", Content: "figure", Image: []byte("png")}
-	b, err := json.Marshal(payload([]Message{msg}))
-	if err != nil || !strings.Contains(string(b), `"image_url":{"url":"data:image/png;base64,cG5n"}`) || !strings.Contains(string(b), `"text":"figure"`) {
+	b, err := json.Marshal(payload([]Message{msg, msg, {Role: "user", Content: "finish"}}))
+	if err != nil || !strings.Contains(string(b), `"image_url":{"url":"data:image/png;base64,cG5n"}`) || strings.Count(string(b), `"role":"user"`) != 1 || strings.Count(string(b), `"text":"figure"`) != 2 || !strings.Contains(string(b), "finish") {
 		t.Fatal(err, string(b))
 	}
 	trace, _ := json.Marshal(msg)
@@ -100,7 +104,7 @@ func TestReviewerVisionPrecedence(t *testing.T) {
 }
 
 func TestDecodeSingleObject(t *testing.T) {
-	for _, s := range []string{"```\n{\"n\":3}\n```", "```json\n{\"n\":3}\n```", "Result: {\"n\":3,\"text\":\"}\"} done."} {
+	for _, s := range []string{"```\n{\"n\":3}\n```", "```json\n{\"n\":3}\n```", "[1] {math} Result: {\"n\":3,\"text\":\"}\"} done."} {
 		var v struct{ N int }
 		if err := Decode(s, &v); err != nil || v.N != 3 {
 			t.Fatal(s, err)
