@@ -4,8 +4,30 @@ set -euo pipefail
 # Launch 3 parallel Holmes arms (frozen, gated, ungated) in tmux with automatic
 # checkpoint resume on transient upstream errors (e.g., HTTP 503).
 
-PAPERS_DIR="${1:?usage: run_3arms.sh <papers_dir> <out_root> [model] [block_size] [session]}"
-OUT_ROOT="${2:?usage: run_3arms.sh <papers_dir> <out_root> [model] [block_size] [session]}"
+EFFORT=high
+OFFLINE=""
+positionals=()
+while (( $# )); do
+  case "$1" in
+    --reasoning-effort) EFFORT="${2:?missing effort}"; shift ;;
+    --reasoning-effort=*) EFFORT="${1#*=}" ;;
+    --offline) OFFLINE=--offline ;;
+    --*) echo "unknown flag $1" >&2; exit 2 ;;
+    *) positionals+=("$1") ;;
+  esac
+  shift
+done
+case "$EFFORT" in
+  low|medium|high) ;;
+  *) echo "expected low, medium or high effort" >&2; exit 2 ;;
+esac
+set -- "${positionals[@]}"
+if (( $# < 2 || $# > 5 )); then
+  echo "usage: run_3arms.sh <papers_dir> <out_root> [model] [block_size] [session] [--reasoning-effort low|medium|high] [--offline]" >&2
+  exit 2
+fi
+PAPERS_DIR="$1"
+OUT_ROOT="$2"
 MODEL="${3:-minimax-m4}"
 BLOCK_SIZE="${4:-5}"
 SESSION="${5:-holmes-flaws-100}"
@@ -42,7 +64,7 @@ while (( ATTEMPT < MAX_RETRIES )); do
     --reviewer-model "${MODEL}" \\
     --evolver-model "${MODEL}" \\
     --block-size "${BLOCK_SIZE}" \\
-    --vision=auto \\
+    --vision=auto --reasoning-effort "${EFFORT}" ${OFFLINE} \\
     ${extra_flags} 2>&1 | tee -a "\${LOG}"
   RC=\${PIPESTATUS[0]}
   if [[ "\${RC}" -eq 0 ]]; then

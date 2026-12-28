@@ -18,21 +18,6 @@ import (
 
 var smallCaps = regexp.MustCompile(`\b([A-Z]) ([A-Z]{2,})\b`)
 
-func impact(f harness.Finding, claims review.ClaimMap) int {
-	switch {
-	case f.Status == "clarity":
-		return 2
-	case f.Status == "unresolved":
-		return 1
-	case f.Status == "verified" && f.Severity == "major" && (f.Track != review.L2 || f.Core > 0 && f.Core <= len(claims)):
-		return 0
-	case f.Track == review.L2:
-		return 1
-	default:
-		return 3
-	}
-}
-
 func render(path, out string) error {
 	if path == "" || out == "" {
 		return errors.New("--review and --out required")
@@ -43,15 +28,23 @@ func render(path, out string) error {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Review of %s\n\n%s · %s\n\n", html.EscapeString(a.Title), a.ID, a.Version)
-	for index, group := range []string{"Core-Claim Breakers", "Methodological, Assumption & Field-Positioning Concerns", "Clarity & Presentation Questions", "Minor Technical Issues"} {
-		fmt.Fprintf(&b, "## %s\n\n", group)
+	for _, section := range []struct {
+		title   string
+		impacts []review.Impact
+	}{
+		{"Core-Claim Breakers", []review.Impact{review.Breaker}},
+		{"Methodological, Assumption & Field-Positioning Concerns", []review.Impact{review.Concern, review.Unresolved}},
+		{"Clarity & Presentation Questions", []review.Impact{review.Clarity}},
+		{"Minor Technical Issues", []review.Impact{review.Minor}},
+	} {
+		fmt.Fprintf(&b, "## %s\n\n", section.title)
 		count := 0
-		if index == 1 && a.Dossier != "" {
+		if section.impacts[0] == review.Concern && a.Dossier != "" {
 			fmt.Fprintf(&b, "### Domain & Baseline Dossier\n\n%s\n\n", html.EscapeString(a.Dossier))
 			count++
 		}
 		for _, f := range slices.Concat(a.Findings, a.Clarity) {
-			if impact(f, a.Claims) != index {
+			if !slices.Contains(section.impacts, a.Impact(f)) {
 				continue
 			}
 			count++

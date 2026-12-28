@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,28 +113,67 @@ func (g *Graph) Query(asOfDate, q string) Result {
 	if !valid(asOfDate) {
 		return out
 	}
-	selected := map[string]int{}
-	for _, word := range strings.Fields(strings.ToLower(q)) {
-		for _, id := range g.index[word] {
-			selected[id]++
+	// Compute document frequencies on the eligible corpus only. Even a
+	// ranking influenced by a later paper would leak future information.
+	count := 0
+	for _, n := range g.nodes {
+		if n.PubDate < asOfDate {
+			count++
 		}
 	}
+	query := terms(q)
+	if q != "" && len(query) == 0 {
+		return out
+	}
+	score := map[string]float64{}
+	overlap := map[string]int{}
+	for _, word := range query {
+		var ids []string
+		for _, id := range g.index[word] {
+			if g.nodes[id].PubDate < asOfDate {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		idf := math.Log(float64(count+1) / float64(len(ids)))
+		for _, id := range ids {
+			score[id] += idf
+			overlap[id]++
+		}
+	}
+	// Accept exact content queries (including single-term lookups).
+	// Partial matches need corroboration and at least as much information
+	// as one term unique to a single document.
+	unique := math.Log(float64(count + 1))
+	selected := func(id string) bool {
+		return overlap[id] == len(query) || overlap[id] >= 2 && score[id] >= unique
+	}
 	for _, n := range g.nodes {
-		if n.PubDate < asOfDate && (q == "" || selected[n.ID] > 0) {
+		if n.PubDate < asOfDate && selected(n.ID) {
 			n.Text = ""
 			out.Nodes = append(out.Nodes, n)
 		}
 	}
 	slices.SortFunc(out.Nodes, func(a, b Node) int {
-		if diff := cmp.Compare(selected[b.ID], selected[a.ID]); diff != 0 {
+		if diff := cmp.Compare(score[b.ID], score[a.ID]); diff != 0 {
 			return diff
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
 	for _, e := range g.edges {
-		if e.Recorded < asOfDate && e.SourceDate < asOfDate && g.nodes[e.From].PubDate < asOfDate && g.nodes[e.To].PubDate < asOfDate && (q == "" || selected[e.From] > 0 || selected[e.To] > 0 || strings.Contains(strings.ToLower(e.Assumption), strings.ToLower(q))) {
-			out.Edges = append(out.Edges, e)
+		if e.Recorded >= asOfDate || e.SourceDate >= asOfDate || g.nodes[e.From].PubDate >= asOfDate || g.nodes[e.To].PubDate >= asOfDate {
+			continue
 		}
+		// An assumption may name a connection absent from both source texts.
+		if !selected(e.From) && !selected(e.To) {
+			assumption := terms(e.Assumption)
+			if slices.ContainsFunc(query, func(term string) bool { return !slices.Contains(assumption, term) }) {
+				continue
+			}
+		}
+		out.Edges = append(out.Edges, e)
 	}
 	return out
 }

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Mila/Holmes/internal/store"
 )
@@ -51,14 +53,38 @@ func (n Node) validate() error {
 	return nil
 }
 
-func (g *Graph) indexNode(n Node) {
-	g.nodes[n.ID] = n
-	seen := map[string]bool{}
-	for _, word := range strings.Fields(strings.ToLower(n.ID + " " + n.Title + " " + n.Text)) {
-		if !seen[word] {
-			g.index[word] = append(g.index[word], n.ID)
+// English function words of four or more letters. Shorter words are
+// already excluded by the common index/query tokenizer.
+var stopwords = func() map[string]bool {
+	words := make(map[string]bool)
+	for _, word := range strings.Fields(`about above after again against also among because been before being below between both
+		could does doing down during each fewest from further have having here hers herself himself into itself
+		just more most much must myself only other ours ourselves over same should some such than that their
+		theirs them themselves then there these they this those through under until very were what when where
+		which while whom will with would your yours yourself yourselves`) {
+		words[word] = true
+	}
+	return words
+}()
+
+func terms(text string) []string {
+	var result []string
+	seen := make(map[string]bool)
+	for _, word := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if utf8.RuneCountInString(word) >= 4 && !stopwords[word] && !seen[word] {
+			result = append(result, word)
 			seen[word] = true
 		}
+	}
+	return result
+}
+
+func (g *Graph) indexNode(n Node) {
+	g.nodes[n.ID] = n
+	for _, word := range terms(n.ID + " " + n.Title + " " + n.Text) {
+		g.index[word] = append(g.index[word], n.ID)
 	}
 }
 

@@ -40,9 +40,30 @@ func Maintenance(v harness.Version, ledger map[string]harness.Stats, rejected ma
 	return nil
 }
 
+type Contract struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Slot        string `json:"slot"`
+	Instruction string `json:"instruction"`
+}
+
 type Feedback struct {
-	Events []review.Friction        `json:"friction"`
-	Ledger map[string]harness.Stats `json:"check_ledger"`
+	Active   []Contract               `json:"active_checks"`
+	Capacity int                      `json:"slot_capacity,omitempty"`
+	Events   []review.Friction        `json:"friction"`
+	Ledger   map[string]harness.Stats `json:"check_ledger"`
+}
+
+// Project only the reusable contract. Examples, source, and triggers
+// can contain manuscript text and are deliberately outside feedback.
+func NewFeedback(v harness.Version, events []review.Friction, ledger map[string]harness.Stats) Feedback {
+	f := Feedback{Events: events, Ledger: ledger, Capacity: harness.SlotCapacity}
+	for _, c := range v.Checks {
+		if c.Status == "active" {
+			f.Active = append(f.Active, Contract{c.ID, c.Kind, c.Slot, stripLiterals(c.Instruction)})
+		}
+	}
+	return f
 }
 
 // Expert fixtures provide the examples independently of the model writing
@@ -54,18 +75,19 @@ func Rule(ctx context.Context, c *llm.Client, feedback Feedback, tests harness.P
 		return harness.Check{}, cost, err
 	}
 	if len(tests.Positive.ClaimTypes) > 0 {
-		msg, err := c.Chat(ctx, []llm.Message{{Role: "system", Content: `Translate this expert correction into a transferable review principle. Identify the evidence to inspect, competing explanations and the criterion for a material concern. Return JSON {"id":"lowercase-hyphenated-name","slot":"one of proof_assumption, methodology_design, code_align, prior_work_baseline, rebuttal_defense","target_roles":["one or more of proof, methodology, code, literature, rebuttal"],"instruction":"concise evidence test"}. Use the rebuttal role for response adjudication.`}, {Role: "user", Content: string(data) + repair}}, nil, &cost)
+		msg, err := c.Chat(ctx, []llm.Message{{Role: "system", Content: `Translate this expert correction into a transferable review principle. Identify the evidence to inspect, competing explanations and the criterion for a material concern. Return JSON {"id":"lowercase-hyphenated-name","slot":"one of proof_assumption, methodology_design, code_align, prior_work_baseline, rebuttal_defense","target_roles":["one or more of proof, methodology, code, literature, rebuttal"],"instruction":"concise evidence test"}. Use the rebuttal role for response adjudication. Consult active_checks and slot_capacity. To consolidate existing principles, preserve their contracts and include their same-slot IDs in replaces.`}, {Role: "user", Content: string(data) + repair}}, nil, &cost)
 		if err != nil {
 			return harness.Check{}, cost, err
 		}
 		var rule struct {
 			ID, Instruction, Slot string
+			Replaces              []string
 			Roles                 []string `json:"target_roles"`
 		}
 		if err := llm.Decode(msg.Content, &rule); err != nil {
 			return harness.Check{}, cost, err
 		}
-		return harness.Check{CheckManifest: harness.CheckManifest{ID: rule.ID, Slot: rule.Slot, TargetRoles: rule.Roles, Kind: "review_principle", Status: "active", Instruction: rule.Instruction, Trigger: harness.Trigger{ClaimTypes: tests.Positive.ClaimTypes, Venue: tests.Positive.Venue}, Timeout: 10, Tests: tests}}, cost, nil
+		return harness.Check{CheckManifest: harness.CheckManifest{ID: rule.ID, Slot: rule.Slot, Replaces: rule.Replaces, TargetRoles: rule.Roles, Kind: "review_principle", Status: "active", Instruction: rule.Instruction, Trigger: harness.Trigger{ClaimTypes: tests.Positive.ClaimTypes, Venue: tests.Positive.Venue}, Timeout: 10, Tests: tests}}, cost, nil
 	}
 	msg, err := c.Chat(ctx, []llm.Message{{Role: "system", Content: `Turn the expert's technical correction into a concise, transferable evidence-checking instruction. Do not name papers or make editorial decisions. Scope trigger.pattern tightly to the context where the correction applies. Avoid generic terms or stems such as result, correct or verif that also match unrelated claims. Return JSON {"id":"lowercase-hyphenated-name","pattern":"case-insensitive Go regular expression specific to the correction","instruction":"one actionable verification rule"}.`}, {Role: "user", Content: string(data) + repair}}, nil, &cost)
 	if err != nil {

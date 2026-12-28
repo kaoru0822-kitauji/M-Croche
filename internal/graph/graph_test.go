@@ -31,7 +31,7 @@ func TestQueryEnforcesBothDates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := Edge{ID: "link", From: "a", To: "b", Quote: "prior", Relation: "extends", SourceDate: "2025-01-02"}
+	e := Edge{ID: "link", Assumption: "with exchangeability", From: "a", To: "b", Quote: "prior", Relation: "extends", SourceDate: "2025-01-02"}
 	if g.Verify("2025-01-02", e) {
 		t.Fatal("future source verified")
 	}
@@ -51,6 +51,9 @@ func TestQueryEnforcesBothDates(t *testing.T) {
 	g, err = Open(dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(g.Query("2025-01-04", "exchangeability").Edges) != 1 || len(g.Query("2025-01-04", "with").Edges) != 0 {
+		t.Fatal("assumption query ignored content terms")
 	}
 	for _, tc := range []struct {
 		date         string
@@ -163,7 +166,34 @@ func TestGroundedMemoryAndReadBudget(t *testing.T) {
 		t.Fatal("uncapped")
 	}
 	rows, err := g.FetchPrior(cutoff, []string{n.ID})
-	if err != nil || rows[0].Text != n.Text || g.Query(cutoff, "A").Nodes[0].Text != "" {
+	if err != nil || rows[0].Text != n.Text || g.Query(cutoff, "units").Nodes[0].Text != "" {
 		t.Fatal(rows, err)
+	}
+}
+
+func TestContentRetrieval(t *testing.T) {
+	g, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []Node{
+		{ID: "a", Text: "We report the tides and currents.", PubDate: "2023-01-01"},
+		{ID: "b", Text: "We report phase drift, oscillations.", PubDate: "2023-01-01"},
+		{ID: "c", Text: "We report tides and currents.", PubDate: "2023-01-01"},
+		{ID: "e", Text: "We report spatial distributions.", PubDate: "2023-01-01"},
+		{ID: "d", Text: "We report cellular growth.", PubDate: "2024-01-01"},
+	} {
+		if err := g.Remember(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{"the of and we this with from ALL", "We report the cellular growth of this culture.", "report report report growth"} {
+		if hits := g.Query("2024-01-01", q); len(hits.Nodes)+len(hits.Edges) != 0 {
+			t.Fatal(q, hits)
+		}
+	}
+	hits := g.Query("2024-01-01", "DRIFT: oscillations, currents-tides.")
+	if len(hits.Nodes) != 3 || hits.Nodes[0].ID != "b" || hits.Nodes[1].ID != "a" {
+		t.Fatal(hits)
 	}
 }

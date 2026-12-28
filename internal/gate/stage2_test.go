@@ -33,6 +33,18 @@ func TestForensicSuites(t *testing.T) {
 			if failures, _ := suite(t.Context(), c, c.Tests); len(failures) > 0 {
 				t.Fatal(failures)
 			}
+			if c.ID == "invalid-probability" {
+				out, err := c.Run(t.Context(), harness.Input{Lines: []string{"p = 16 and p = 657.", "Pr(event) = -0.2", "P(event) = 2", "p_val = 4", "Probability = 25%"}})
+				if err != nil || len(out.Findings) != 3 {
+					t.Fatal(out, err)
+				}
+			}
+			if c.ID == "refchecker" {
+				out, err := c.Run(t.Context(), harness.Input{Lines: []string{"doi.org/10.12", "345/abc", "doi:bad"}})
+				if err != nil || len(out.Findings) != 1 || out.Findings[0].Severity != "minor" || out.Findings[0].Lines[0] != 3 {
+					t.Fatal(out, err)
+				}
+			}
 			if c.ID == "paperconan" {
 				for _, column := range []string{"same", "scaled", "tails"} {
 					in := c.Tests.Positive
@@ -211,7 +223,7 @@ func TestBibliographyGrounding(t *testing.T) {
 				}
 			}
 			out, err := c.Run(t.Context(), in)
-			if err != nil || len(out.Findings) != tc.want {
+			if err != nil || len(out.Findings) != tc.want || tc.want == 1 && out.Findings[0].Severity != "major" {
 				t.Fatal(out, err)
 			}
 		}

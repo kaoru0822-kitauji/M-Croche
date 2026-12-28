@@ -2,12 +2,12 @@
   "id": "invalid-probability",
   "kind": "deterministic_code",
   "status": "active",
-  "trigger": {"pattern": "(?i)\\bp\\s*="},
+  "trigger": {"pattern": "(?i)\\b(p[-_ ]?val(ue)?\\b|probability\\b|pr?\\s*\\()"},
   "entrypoint": ["python3", "run.py"],
   "timeout_sec": 3,
   "tests": {
-    "positive": {"paper_lines": ["We report p = 1.25."]},
-    "hard_negative": {"paper_lines": ["We report p = 1.00."]},
+    "positive": {"paper_lines": ["We report a p-value = 1.25."]},
+    "hard_negative": {"paper_lines": ["Dimension p = 16.", "The probability p = 1.00."]},
     "clean_negative": {"paper_lines": ["The sample was shuffled."]}
   }
 }

@@ -70,11 +70,11 @@ func TestJudgmentIsolation(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("HOLMES_API_BASE", server.URL)
 	t.Setenv("HOLMES_API_KEY", "test")
-	members, err := NewPanel("methodology=test@low,proof=test@high", "auto")
-	if err != nil || members["Proof"].Effort != "high" || members["Methodology"].Effort != "low" {
+	members, err := NewPanel("methodology=test@low,proof=test,verifier=test@medium", "auto", "high")
+	if err != nil || members["Verifier"].Effort != "medium" || members["Proof"].Effort != "high" || members["Methodology"].Effort != "low" {
 		t.Fatal(err)
 	}
-	if _, err := NewPanel("proof=test,proof=test", "auto"); err == nil {
+	if _, err := NewPanel("proof=test,proof=test", "auto", ""); err == nil {
 		t.Fatal("duplicate role")
 	}
 	c := members["Proof"]

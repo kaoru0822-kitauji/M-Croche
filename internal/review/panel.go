@@ -9,7 +9,7 @@ import (
 
 type Panel map[string]*llm.Client
 
-func NewPanel(spec, vision string) (Panel, error) {
+func NewPanel(spec, vision, defaultEffort string) (Panel, error) {
 	p := Panel{}
 	if spec == "" {
 		return p, nil
@@ -18,13 +18,14 @@ func NewPanel(spec, vision string) (Panel, error) {
 		key, value, _ := strings.Cut(assignment, "=")
 		role := roleNames[key]
 		name, effort, hasEffort := strings.Cut(value, "@")
-		if role == "" || name == "" || p[role] != nil || hasEffort && effort == "" {
+		if role == "" || name == "" || p[role] != nil || hasEffort && !llm.ValidEffort(effort) {
 			return nil, fmt.Errorf("invalid panel member %q", assignment)
 		}
 		c, err := llm.NewReviewer(name, vision)
 		if err != nil {
 			return nil, err
 		}
+		c.Effort = defaultEffort
 		if hasEffort {
 			c.Effort = effort
 		}
@@ -40,7 +41,7 @@ func (p Panel) member(role string, base *llm.Client) *llm.Client {
 	return base
 }
 
-var roleNames = map[string]string{"proof": "Proof", "methodology": "Methodology", "code": "Code-Forensics", "literature": "Literature"}
+var roleNames = map[string]string{"proof": "Proof", "methodology": "Methodology", "code": "Code-Forensics", "literature": "Literature", "verifier": "Verifier"}
 
 func roleKey(role string) string {
 	for k, v := range roleNames {

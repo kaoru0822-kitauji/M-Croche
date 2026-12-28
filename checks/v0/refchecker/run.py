@@ -32,9 +32,9 @@ def author_conflict(authors, names):
     return not any(a in b or b in a for a in cited for b in known)
 
 
-def report(n, problems):
+def report(n, problems, severity="major"):
     if problems:
-        findings.append(dict(category="citation", severity="major", line_refs=[n],
+        findings.append(dict(category="citation", severity=severity, line_refs=[n],
                              claim=lines[n-1], evidence="; ".join(problems), status="verified"))
 
 
@@ -44,11 +44,17 @@ for n, line in enumerate(lines, 1):
         missing = set(map(str.strip, key.split(","))) - keys
         if keys and missing:
             problems.append("Undefined bibliography keys " + ", ".join(sorted(missing)))
-    for match in re.finditer(r"(?:doi\s*:|doi\.org/)\s*([^\s}]*)", line, re.I):
-        doi = match[1].rstrip(".,;").lower()
-        if not re.fullmatch(r"10\.\d{4,9}/\S+", doi):
-            problems.append("Missing or malformed DOI at " + match[0])
     report(n, problems)
+    for match in re.finditer(r"(?:doi\s*:|doi\.org/)\s*([^\s}]*)", line, re.I):
+        doi = match[1]
+        # PDF extraction can split the prefix, separator, or suffix at a line end.
+        if match.end() == len(line.rstrip()) and n < len(lines):
+            continuation = lines[n].split()
+            if continuation and ("/" not in doi or doi.endswith("/")):
+                doi += continuation[0]
+        doi = doi.rstrip(".,;")
+        if not re.fullmatch(r"10\.\d{4,9}/\S+", doi):
+            report(n, ["Missing or malformed DOI at " + match[0]], "minor")
 
 for ref in doc.get("bibliography") or []:
     title = words(ref["title"])

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 type Section struct {
@@ -55,8 +56,8 @@ var (
 	texCaption  = regexp.MustCompile(`\\caption\{(.+)\}`)
 )
 
-func heading(line string) string {
-	if strings.HasPrefix(line, "#") {
+func heading(line string, following []string, pdf bool) string {
+	if !pdf && strings.HasPrefix(line, "#") {
 		return strings.TrimSpace(strings.TrimLeft(line, "#"))
 	}
 	if m := texHead.FindStringSubmatch(line); m != nil {
@@ -75,7 +76,23 @@ func heading(line string) string {
 	if strings.HasPrefix(line, `\begin{thebibliography}`) {
 		return "References"
 	}
-	if headingWord.MatchString(line) && (caps.MatchString(line) || numbered.MatchString(line) && !strings.HasSuffix(line, ".") && !strings.Contains(line, ",")) {
+	// A bare uppercase line is also common in tables and figure legends.
+	// Require running text beneath it before inferring a section.
+	if caps.MatchString(line) {
+		for _, raw := range following {
+			next := strings.TrimSpace(raw)
+			if next == "" {
+				continue
+			}
+			if len(strings.Fields(next)) > 1 && strings.IndexFunc(next, unicode.IsLower) >= 0 && !caption.MatchString(next) {
+				return line
+			}
+			break
+		}
+		// Spaced small caps can also resemble a lettered appendix.
+		return ""
+	}
+	if headingWord.MatchString(line) && numbered.MatchString(line) && !strings.HasSuffix(line, ".") && !strings.Contains(line, ",") {
 		return line
 	}
 	return ""
@@ -92,13 +109,18 @@ func (p *Bundle) index(text, dir string) error {
 	var imgLine int
 	table := false
 	seen := map[string]bool{}
-	for _, raw := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	for i, raw := range lines {
 		// pdftotext emits page breaks at column 0; embedded 0x0c bytes inside
 		// PDF figure font streams are glyph codes, not page boundaries.
 		page += len(raw) - len(strings.TrimLeft(raw, "\f"))
 		line := strings.TrimSpace(raw)
 		n := len(p.Lines) + 1
-		title := heading(line)
+		title := heading(line, lines[i+1:], p.Parser == "pdftotext")
+		// An initial after a wrapped list of names continues the same entry.
+		if i > 0 && strings.HasSuffix(p.Lines[i-1], ",") && numbered.MatchString(line) {
+			title = ""
+		}
 		// Numbered bibliography entries are not section headings.
 		if i := len(p.Sections); i > 0 && isReferences(p.Sections[i-1].Title) && entry.MatchString(line) {
 			title = ""

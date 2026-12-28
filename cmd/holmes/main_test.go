@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,6 +38,14 @@ func TestAudit(t *testing.T) {
 	}
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Effort   string `json:"reasoning_effort"`
+			Limit    int    `json:"max_tokens"`
+			Messages []struct{ Content string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Effort != "high" || request.Limit != 32768 {
+			t.Error("audit effort or completion budget", err)
+		}
 		answer := `{"flags":[false,false,false,false,false,false,false,false,true,false,false]}`
 		switch calls.Add(1) {
 		case 1:
@@ -46,9 +53,9 @@ func TestAudit(t *testing.T) {
 		case 2, 3, 5:
 			answer = `{"flags":[false,false,false,false,false,false,false,false,false,false,false]}`
 		case 4:
-			b, err := io.ReadAll(r.Body)
-			if err != nil || !strings.Contains(string(b), "rule failed targeted case positive") || !strings.Contains(string(b), "targeted=failed") {
-				t.Error("missing rule repair diagnostics", err)
+			body := request.Messages[1].Content
+			if !strings.Contains(body, "rule failed targeted case positive") || !strings.Contains(body, "targeted=failed") {
+				t.Error("missing rule repair diagnostics")
 			}
 			answer = `{"id":"evidence","pattern":"(?i)rebuttal","instruction":"Inspect new evidence."}`
 		}
@@ -58,7 +65,8 @@ func TestAudit(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("HOLMES_API_BASE", server.URL)
 	t.Setenv("HOLMES_API_KEY", "test")
-	if err := run([]string{"audit", "--run", root, "--expert", "../../testdata/stage2_audit.json"}); err != nil {
+	t.Setenv("HOLMES_REASONING_EFFORT", "low")
+	if err := run([]string{"audit", "--reasoning-effort", "high", "--run", root, "--expert", "../../testdata/stage2_audit.json"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Read(path, &state); err != nil {
@@ -178,5 +186,14 @@ func TestAblationsAndTransfer(t *testing.T) {
 	}
 	if err := run([]string{"stream", "--no-evolve", "--papers", papers, "--out", t.TempDir(), "--from-version", dir}); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
 		t.Fatal(err)
+	}
+}
+
+func TestEffortSelection(t *testing.T) {
+	for _, command := range []string{"review", "stream", "rank", "rebuttal", "audit", "gate"} {
+		err := run([]string{command, "--reasoning-effort", "unknown"})
+		if err == nil || !strings.Contains(err.Error(), "low, medium or high") {
+			t.Fatal(command, err)
+		}
 	}
 }

@@ -299,7 +299,7 @@ type proposal struct {
 // Each step is durable before the next. Replaying after a crash reuses both
 // the frozen review and any completed proposals or gate decisions.
 func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.Version, date string, edge *graph.Edge, edit *harness.Check, audit *AuditInput) error {
-	summary := evolve.Feedback{Events: s.Pending, Ledger: s.Ledger}
+	summary := evolve.NewFeedback(v, s.Pending, s.Ledger)
 	if audit != nil {
 		summary.Events = audit.Events
 	}

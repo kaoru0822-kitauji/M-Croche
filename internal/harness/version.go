@@ -168,7 +168,7 @@ func (v Version) Instructions(input Input, role ...string) string {
 	return prompt
 }
 
-const slotCapacity = 3
+const SlotCapacity = 3
 
 // Consolidations free capacity by retiring their predecessors.
 func (v Version) CheckSlots() error {
@@ -178,8 +178,8 @@ func (v Version) CheckSlots() error {
 			continue
 		}
 		occupied[c.Slot]++
-		if occupied[c.Slot] > slotCapacity {
-			return fmt.Errorf("slot %s exceeds %d active contracts; consolidate before adoption", c.Slot, slotCapacity)
+		if occupied[c.Slot] > SlotCapacity {
+			return fmt.Errorf("slot %s exceeds %d active contracts; consolidate before adoption", c.Slot, SlotCapacity)
 		}
 	}
 	return nil

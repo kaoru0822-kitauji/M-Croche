@@ -122,7 +122,7 @@ func connect(p endpoint, key string) (*Client, error) {
 	return &Client{pin: p, key: key, Effort: os.Getenv("HOLMES_REASONING_EFFORT")}, nil
 }
 
-var transport = &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var transport = &http.Client{Timeout: 6 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func NewReviewer(name, vision string) (*Client, error) {
 	if vision != "auto" && vision != "on" && vision != "off" {
@@ -144,14 +144,25 @@ func (c *Client) Vision() bool {
 	return c.pin.Vision == nil || *c.pin.Vision
 }
 
+func ValidEffort(effort string) bool {
+	return effort == "low" || effort == "medium" || effort == "high"
+}
+
+func (c *Client) maxTokens() int {
+	if c.Effort == "high" {
+		return 32768
+	}
+	return 16384
+}
+
 // ContextChars derives a conservative character budget from the model's context
-// window, reserving headroom for the 16k completion cap and math/code token density.
+// window, reserving headroom for the completion cap and math/code token density.
 func (c *Client) ContextChars() int {
 	tokens := c.pin.ContextTokens
 	if tokens <= 0 {
 		tokens = 200000
 	}
-	usable := max(16384, tokens-24576)
+	usable := max(16384, tokens-c.maxTokens()-8192)
 	return usable * 3
 }
 
@@ -170,7 +181,7 @@ func payload(messages []Message) []any {
 	return out
 }
 func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMessage, meter *Usage) (Message, error) {
-	body := map[string]any{"model": c.pin.Model, "messages": payload(messages), "max_tokens": 16384, "temperature": 0.3, "top_p": 0.95}
+	body := map[string]any{"model": c.pin.Model, "messages": payload(messages), "max_tokens": c.maxTokens(), "temperature": 0.3, "top_p": 0.95}
 	// Optional for OpenAI-compatible reasoning endpoints with costly tool turns.
 	if effort := c.Effort; effort != "" {
 		body["reasoning_effort"] = effort
@@ -264,7 +275,12 @@ func (c *Client) send(req *http.Request) (Message, Usage, int, error) {
 
 func Decode(content string, dst any) error {
 	s := strings.TrimSpace(content)
-	s = strings.TrimSuffix(strings.TrimPrefix(s, "```json"), "```")
+	// Decode the entire object, including nested braces. Multiple objects
+	// and malformed payloads must still fail as a unit.
+	start, end := strings.IndexByte(s, '{'), strings.LastIndexByte(s, '}')
+	if start >= 0 && end >= start && !strings.ContainsAny(s[:start], "[]}") && !strings.ContainsAny(s[end+1:], "[]{") {
+		s = s[start : end+1]
+	}
 	return json.Unmarshal([]byte(s), dst)
 }
 
