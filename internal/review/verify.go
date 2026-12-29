@@ -465,9 +465,10 @@ func (v *verifier) finish(a *Artifact, traces *[]Trace) error {
 	}
 	// Reconcile only after both tracks have reported, independent of arrival order.
 	a.Clarity = slices.DeleteFunc(a.Clarity, func(q harness.Finding) bool {
-		for _, f := range a.Findings {
+		for i, f := range a.Findings {
 			if f.Status == "verified" && q.Core > 0 && q.Core == f.Core && sharedAnchor(q, f) && duplicate(q, f) {
-				a.Friction = append(a.Friction, Friction{Kind: "panel_disagreement", Category: q.Category, Summary: fmt.Sprintf("Claim %d, lines %v: %s verified a defect where %s judged clarity: %s", q.Core, q.Lines, f.Category, q.Category, q.Evidence)})
+				a.Findings[i].Evidence += "\nCounterevidence from the clarity assessment: " + q.Evidence
+				a.Friction = append(a.Friction, Friction{Kind: "panel_disagreement", Category: q.Category, Summary: fmt.Sprintf("Claim %d, lines %v: %s verified a defect where %s judged clarity", q.Core, q.Lines, f.Category, q.Category)})
 				return true
 			}
 		}

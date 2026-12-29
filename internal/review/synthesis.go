@@ -42,7 +42,7 @@ var recommendationByScore = [...]string{
 }
 
 const synthesisPrompt = `Apply venue criteria using only this untrusted record. Summarize the contribution. In taste assess importance, advances beyond prior work and framing accuracy.
-Treat paper_strengths as provisional. Use contribution_type and verification_summary to judge what survives local corrections. Reconcile conflicts. Count each root cause once. Propagate failures only through demonstrated dependencies. A verified fatal finding invalidates a central claim even if independent contributions survive.
+Treat paper_strengths as provisional. Use contribution_type and verification_summary to judge what survives local corrections. Resolve counterevidence before relying on a finding. Count each root cause once. Propagate failures only through demonstrated dependencies. A verified fatal finding invalidates a central claim even if independent contributions survive.
 Empty by_claim means no issues. Disproved attacks were cleared. Unresolved concerns, failed_checks and missing comparisons affect Confidence only. Without comparisons assess the paper’s own conceptual departure.
 Assess integrity before assigning scores. Multiple independent verified integrity defects across distinct artifacts (duplicated rows, impossible aggregates, contradicted measurements) invalidate trust in unaudited results. If established, cite each irreconcilable measurement and apply Soundness 1–2 and Overall 2–3 even when independent results survive. Exclude localized_fixable issues and missing controls.
 

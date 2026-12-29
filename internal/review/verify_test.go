@@ -480,6 +480,13 @@ func TestCrossTrackReconciliation(t *testing.T) {
 			if len(a.Verification) != 2 || len(a.Findings) != 1 || a.Findings[0].Track != L2 || a.Findings[0].Impact != "substantive" || len(a.Clarity) != 0 || len(a.Friction) != 1 || a.Friction[0].Kind != "panel_disagreement" {
 				t.Fatal(a)
 			}
+			if outcome == "clarity" {
+				in := session{}.synthesisInput(&a)
+				evidence := in.Substantive[0].Evidence
+				if !strings.Contains(evidence, "confounded estimate") || !strings.Contains(evidence, "limited measurement") {
+					t.Fatal(evidence)
+				}
+			}
 		}
 	}
 }
