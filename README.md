@@ -1,10 +1,18 @@
-# M-Croche
+<p align="center">
+  <img src="assets/logo.png" width="128" alt="M-Croche logo — Jean Dulac (1912) caricature of Claude Debussy" />
+</p>
 
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+<h1 align="center">M-Croche</h1>
 
-**Gated Self-Evolution for Scientific Peer Review**
+<p align="center">
+  <strong>Gated Self-Evolution for Scientific Peer Review</strong><br/>
+  <em>Named after Claude Debussy's famously independent critic alter ego, Monsieur Croche.</em>
+</p>
 
-*Named after Claude Debussy's famously independent critic alter ego, Monsieur Croche.*
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" /></a>
+  <img src="https://img.shields.io/badge/Go-1.24%20stdlib--only-00ADD8.svg" alt="Go 1.24 stdlib-only" />
+</p>
 
 M-Croche is a Go (standard-library-only) framework for automated scientific peer review that tests whether a fixed-weight LLM reviewer can improve across submissions by evolving two external, versioned artifacts under an independent adoption gate:
 
@@ -155,3 +163,5 @@ go list -f '{{.Imports}}' ./internal/eval
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
+
+Logo emblem adapted from Jean Dulac, *Caricature de Debussy* (1912), Public Domain via Wikimedia Commons.
