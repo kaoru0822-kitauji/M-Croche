@@ -393,7 +393,7 @@ func (s session) brief() string {
 	} else {
 		fmt.Fprintf(&b, "%s (%s). %d lines, %d references.\n", p.Title, p.Date, len(p.Lines), len(p.References))
 	}
-	start, end := s.abstractRange()
+	start, end := s.p.AbstractRange()
 	if start == 0 {
 		start, end = 1, 12
 	}

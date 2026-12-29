@@ -116,22 +116,33 @@ func TestExternalPriorDossier(t *testing.T) {
 		if req.Messages[0].Content != historian || !strings.Contains(req.Messages[1].Content, "2: We route memory.\n3: Routing helped.") {
 			t.Error("missing numbered abstract")
 		}
-		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, `{"timeline":"earlier work","baseline_audit":"unknown","characterization":"extends","comparisons":[{"source":"arXiv:2301.00002v1","relation":"extends","claim_id":1,"prior_line":2,"reason":"shared memory routing"}]}`)
+		answer := `{"timeline":"earlier work","baseline_audit":"unknown","characterization":"extends","comparisons":[{"source":"arXiv:2301.00002v1","relation":"extends","claim_id":1,"prior_line":2,"reason":"shared memory routing"}]}`
+		if len(req.Messages) == 2 {
+			answer = strings.Replace(answer, "arXiv:2301.00002v1", "2301.00002", 1)
+		} else {
+			for _, rule := range []string{"arXiv:2301.00002v1", "prior_line 1–3", "claim_id 1–1", graph.Relations} {
+				if !strings.Contains(req.Messages[3].Content, rule) {
+					t.Error(req.Messages[3].Content)
+				}
+			}
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	})
 	s := session{graph: g, p: paper.Bundle{Title: "Routing", ID: "paper_2201_00001", DOI: "https://doi.org/10.1234/A", Date: "2024-01-01"}}
 	a := Artifact{PriorQueries: []string{"routing memory compression efficiency"}, Claims: ClaimMap{{Statement: "memory routing"}}}
 	if _, err := s.literature(t.Context(), client, &a, nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.Grounding.Errors) != 1 || len(a.PriorIDs) != 1 || len(a.Comparisons) != 1 || a.Comparisons[0].Quote != "We route memory." || !strings.Contains(a.Dossier, "2023-01-02") {
+	if a.Online.Calls != 2 || len(a.Friction) != 1 || a.Friction[0].Kind != "comparison_repair" || len(a.Grounding.Errors) != 1 || len(a.PriorIDs) != 1 || len(a.Comparisons) != 1 || a.Comparisons[0].Quote != "We route memory." || !strings.Contains(a.Dossier, "2023-01-02") {
 		t.Fatal(a)
 	}
 	if !strings.Contains(string(s.tools()), `"enum":["arXiv:2301.00002v1"]`) {
 		t.Fatal("prior tool omitted exact source IDs")
 	}
 	g.Offline = true
-	hits, err := g.NewSearchSession().Discover(t.Context(), s.p.Date, s.p.Title, a.PriorQueries)
-	if err != nil || len(hits) != 4 || calls != 3 {
-		t.Fatal(hits, calls, err)
+	offline := Artifact{Claims: a.Claims, PriorQueries: a.PriorQueries}
+	refs := []graph.Node{{ID: "reference", Title: "Reference", Text: "Reference\nMemory routing.", PubDate: "2023-01-01"}}
+	if _, err := s.literature(t.Context(), client, &offline, refs); err != nil || calls != 3 || len(offline.PriorIDs) != 2 || len(offline.Comparisons) != 1 || offline.Comparisons[0] != a.Comparisons[0] {
+		t.Fatal(offline.PriorIDs, calls, err)
 	}
 }

@@ -442,10 +442,9 @@ func TestMaterialImpactRequiresRemainingFailure(t *testing.T) {
 
 func TestEvidenceIntegrityVerdict(t *testing.T) {
 	for _, rule := range []string{
-		"attempt the derivation from the stated assumptions", "narrowest conclusion at risk", "Invalid primary evidence is fatal", "copied or contradicted headline table row", "primary ablation duplicating another condition",
-		"impossible aggregate beyond rounding", "underlying cells cannot be reconciled", "disabled or unimplemented in the evaluated pipeline",
-		"assuming unseen logs exist", "distinct, coherent underlying measurements is localized_fixable",
-		"Never downgrade an invalidated headline result", "proof strategy that still fails after local repairs",
+		"Fatal requires ALL three", "central contribution", "appendix comparisons", "at most substantive",
+		"Primary evidence demonstrates failure", "another subset, protocol", "clarity or unresolved",
+		"Still fails after local corrections", "constructed witnesses",
 	} {
 		if !strings.Contains(verdict, rule) {
 			t.Errorf("missing impact boundary %q", rule)

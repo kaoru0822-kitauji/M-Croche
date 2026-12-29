@@ -47,6 +47,7 @@ func render(path, out string) error {
 		{"Substantive Findings & Unresolved Concerns", []review.Impact{review.Concern, review.Unresolved}},
 		{"Clarity & Presentation Questions", []review.Impact{review.Clarity}},
 		{"Minor Technical Issues", []review.Impact{review.Minor}},
+		{"Failed Verification Checks", []review.Impact{review.FailedCheck}},
 	} {
 		fmt.Fprintf(&b, "## %s\n\n", section.title)
 		count := 0
@@ -101,7 +102,7 @@ func render(path, out string) error {
 				i = end
 			}
 			fmt.Fprintf(&b, "**%s** %s\n\n", f.EvidenceType, html.EscapeString(f.Evidence))
-			if f.Question != "" {
+			if a.Impact(f) != review.FailedCheck && f.Question != "" {
 				fmt.Fprintf(&b, "**For the authors** %s\n\n", html.EscapeString(f.Question))
 			}
 		}

@@ -3,6 +3,8 @@ package graph
 import (
 	"cmp"
 	"context"
+	"errors"
+	"log"
 	"math"
 	"net/url"
 	"slices"
@@ -39,7 +41,7 @@ func (s *SearchSession) Discover(ctx context.Context, date, title string, querie
 		var params url.Values
 		switch name {
 		case "crossref":
-			params = url.Values{"query.title": {title}, "filter": {"until-pub-date:" + last.Format(time.DateOnly)}, "rows": {"12"}, "select": {"DOI,title,published,abstract"}}
+			params = url.Values{"query.title": {title}, "filter": {"until-pub-date:" + last.Format(time.DateOnly)}, "rows": {"12"}, "select": {"DOI,title,published,abstract,author,updated-by"}}
 		case "openalex":
 			params = url.Values{"search": {strings.Join(append([]string{title}, queries...), " OR ")}, "filter": {"to_publication_date:" + last.Format(time.DateOnly)}, "per_page": {"12"}}
 		case "arxiv":
@@ -50,6 +52,11 @@ func (s *SearchSession) Discover(ctx context.Context, date, title string, querie
 			params = url.Values{"search_query": {q}, "max_results": {"24"}}
 		}
 		rows, err := s.request(ctx, name, base+"?"+params.Encode(), date)
+		var network *url.Error
+		if errors.As(err, &network) {
+			log.Printf("literature %s query skipped: %v", name, err)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

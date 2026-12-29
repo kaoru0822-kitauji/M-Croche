@@ -303,3 +303,37 @@ func TestUnicodeHiddenSpan(t *testing.T) {
 		t.Fatal(p.Lines)
 	}
 }
+
+func TestTransformedDarkPaths(t *testing.T) {
+	const page = "BT /F1 10 Tf (This is ordinary visible text explaining the results of a study.) Tj ET "
+	const heading = "BT /F1 10 Tf 1 g 1 0 0 1 50 10 Tm (A white heading on a colored background.) Tj ET"
+	const path = "0 0 m 90 0 l 96 0 100 4 100 10 c 100 18 90 20 v 0 20 0 10 y h "
+	const shift = "1 0 0 1 100 200 cm "
+	for _, tc := range []struct {
+		ops    string
+		hidden bool
+	}{
+		{"q " + shift + path + "f Q " + shift + heading, false},
+		{"q " + shift + path + "B* Q " + heading, true},
+		{path + "f* " + shift + heading, true},
+		{"q 0 1 -1 0 60 -40 cm 0 0 100 20 re B Q " + heading, false},
+		{path + "S 200 200 10 10 re f " + heading, true},
+	} {
+		got := ScanHiddenText(buildSyntheticPDF([]string{page + tc.ops}, nil))
+		if (len(got) > 0) != tc.hidden {
+			t.Errorf("%s: %v", tc.ops, got)
+		}
+	}
+}
+func TestACuRLHiddenText(t *testing.T) {
+	data, err := os.ReadFile("../../runs/blind_iclr_2602_10356_stream/paper/manuscript.pdf")
+	if os.IsNotExist(err) {
+		t.Skip("local ACuRL manuscript unavailable")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spans := ScanHiddenText(data); len(spans) != 0 {
+		t.Fatal(spans)
+	}
+}

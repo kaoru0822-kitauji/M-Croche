@@ -341,3 +341,49 @@ func TestGraphRepairCheckpoint(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestFreezePreservesFailedSynthesis(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		answer := `{"findings":[],"claims":[{"statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}]}`
+		if strings.Contains(req.Messages[0].Content, "cited_ids") {
+			answer = `{"title":"invalid"}`
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
+	}))
+	defer srv.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOLMES_API_BASE", srv.URL)
+	t.Setenv("HOLMES_API_KEY", "test")
+	c, err := llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := paper.Bundle{ID: "test", Lines: []string{"Claim"}, HiddenText: []paper.HiddenSpan{{Text: "hidden", Page: 1}}}
+	path := ReviewPath(t.TempDir(), 0, p.ID)
+	_, err = freeze(t.Context(), Config{Reviewer: c}, p, harness.Version{Name: "v0"}, nil, path)
+	if err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("partial review was frozen", err)
+	}
+	dir := filepath.Join(filepath.Dir(path), "partial")
+	var a review.Artifact
+	if err := store.Read(filepath.Join(dir, "review.json"), &a); err != nil || a.SynthesisError == "" || len(a.Findings) != 1 || a.Findings[0].Status != "verified" {
+		t.Fatal(a, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "trace.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	var last review.Trace
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil || len(lines) != 6 || last.Specialist != "Synthesis" || last.Usage.Calls != 3 {
+		t.Fatal(len(lines), last.Usage, err)
+	}
+}

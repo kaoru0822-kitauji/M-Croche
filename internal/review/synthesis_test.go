@@ -80,12 +80,14 @@ func TestSynthesisRepair(t *testing.T) {
 						t.Error("missing", want)
 					}
 				}
-				answer := strings.Replace(validSynthesis, "Claim 1", "F9", 1)
-				if len(req.Messages) > 2 {
-					if len(req.Messages) != 4 || req.Messages[2].Content != answer || !strings.Contains(req.Messages[3].Content, "F9") {
-						t.Error("missing repair context")
+				answer := strings.Replace(validSynthesis, "Claim 1", "prior arXiv:1403.4514v2 L2", 1)
+				if n := len(req.Messages); n > 2 {
+					for _, id := range []string{"F1", "Q1", "Claim 1", "arXiv:1403.4514v2"} {
+						if !strings.Contains(req.Messages[n-1].Content, fmt.Sprintf("%q", id)) {
+							t.Errorf("missing bare citation %q in %s", id, req.Messages[n-1].Content)
+						}
 					}
-					if repair {
+					if repair && n == 6 {
 						answer = validSynthesis
 					}
 				}
@@ -96,9 +98,9 @@ func TestSynthesisRepair(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			a := Artifact{ID: "paper-id", Title: s.p.Title, VenueRules: []string{"venue rule"}, Claims: ClaimMap{{Statement: "Author Name premise"}}, Dossier: "timeline", Comparisons: []Comparison{{Quote: "prior quote"}}, Verification: []Decision{{Reason: "hidden decision"}}}
+			a := Artifact{Findings: []harness.Finding{{ID: "F1", Status: "verified"}}, Clarity: []harness.Finding{{ID: "Q1", Status: "clarity"}}, PriorIDs: []string{"arXiv:1403.4514v2"}, ID: "paper-id", Title: s.p.Title, VenueRules: []string{"venue rule"}, Claims: ClaimMap{{Statement: "Author Name premise"}}, Dossier: "timeline", Comparisons: []Comparison{{Quote: "prior quote"}}, Verification: []Decision{{Reason: "hidden decision"}}}
 			tr, err := s.synthesize(t.Context(), client, &a)
-			if len(a.Friction) != 1 || a.Friction[0].Kind != "synthesis_repair" || (err == nil) != repair || (a.Synthesis != nil) != repair || tr.Usage.Calls != 2 || a.Online.Calls != 2 {
+			if len(a.Friction) != 2 || a.Friction[0].Kind != "synthesis_repair" || (err == nil) != repair || (a.Synthesis != nil) != repair || tr.Usage.Calls != 3 || a.Online.Calls != 3 {
 				t.Fatal(err, a.Synthesis, tr.Usage, a.Online)
 			}
 		})
@@ -119,7 +121,7 @@ func TestAbstractRange(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := session{p: paper.Bundle{Title: "Title", Lines: tc.lines, Sections: tc.sections}}
-			start, end := s.abstractRange()
+			start, end := s.p.AbstractRange()
 			if start != tc.start || end != tc.end {
 				t.Fatalf("got lines %d–%d", start, end)
 			}
@@ -166,7 +168,7 @@ func TestBalancedSynthesis(t *testing.T) {
 			if v.Verified != 1 || v.Disproved != 2 || v.Unresolved != 1 || v.Clarity != 1 || len(v.ByClaim) != 1 || v.ByClaim[1]["disproved"] != 2 || v.ByClaim[1]["substantive"] != 1 || len(v.ByClaim[1]) != 2 {
 				t.Error("unexpected counts", v)
 			}
-			for _, term := range []string{"paper_strengths", "contribution_type", "verification_summary", "root cause", "fatal", "localized_fixable", "lower Confidence", "assess originality from the paper's own conceptual/technical departure"} {
+			for _, term := range []string{"paper_strengths", "contribution_type", "verification_summary", "root cause", "fatal", "localized_fixable", "Confidence only", "conceptual or technical departure"} {
 				if !strings.Contains(system, term) {
 					t.Error("missing calibration", term)
 				}
@@ -207,21 +209,16 @@ func TestBalancedSynthesis(t *testing.T) {
 
 func TestScoreAnchors(t *testing.T) {
 	for _, anchor := range []string{
-		"Originality (1–4)", "overturning a field assumption", "Presentation (1–4)", "minor reporting omissions",
-		"When comparisons are empty", "Do not cap Originality or Significance", "independent verified integrity defects",
-		"Exclude localized_fixable findings from this test", "name the affected measurement",
-		"Justify any propagation by naming the dependency", "incomplete verification and omitted raw proofs in this summary affect Confidence only",
-		"even with zero fatal findings", "weigh only the surviving contribution", "provisional pre-audit claims",
-		"1 critical flaws invalidate core claims", "3 solid core", "4 rigorous and well-supported",
-		"2 narrow or incremental", "3 solid sub-area advance", "4 field-shifting insight",
+		"Originality (1–4)", "overturning assumptions", "Presentation (1–4)", "minor omissions",
+		"Disproved attacks were cleared", "failed_checks and missing comparisons affect Confidence only",
+		"independent verified integrity defects", "Exclude localized_fixable", "demonstrated dependencies",
+		"1 fatal core failure", "3 solid core", "4 rigorous and well-supported",
+		"2 narrow", "3 solid sub-area advance", "4 field-shifting insight",
 		"1–2 Strong Reject", "3 Reject", "4 Weak Reject", "5 Borderline", "6 Weak Accept", "7 Accept", "8 Accept", "9–10 Strong Accept",
 	} {
 		if !strings.Contains(synthesisPrompt, anchor) {
 			t.Errorf("missing score anchor %q", anchor)
 		}
-	}
-	if strings.Contains(synthesisPrompt, "Do not infer originality from missing prior work.") {
-		t.Error("conflicting originality guidance")
 	}
 }
 
@@ -275,9 +272,9 @@ func TestTieredSynthesisInput(t *testing.T) {
 }
 
 func TestRomanSmallCaps(t *testing.T) {
-	s := session{p: paper.Bundle{Lines: []string{"Opening", "I. I NTRODUCTION", strings.Repeat("Summary", 400), "V. C ONCLUSION", "Main result"}, Sections: []paper.Section{{Title: "I. I NTRODUCTION", Start: 2, End: 2}, {Title: "2.1 Summary of Contributions", Start: 3, End: 3}, {Title: "V. C ONCLUSION", Start: 4, End: 5}}}}
+	s := session{p: paper.Bundle{Lines: []string{"Opening paragraph.", "I. I NTRODUCTION", strings.Repeat("Summary", 400), "V. C ONCLUSION", "Main result"}, Sections: []paper.Section{{Title: "I. I NTRODUCTION", Start: 2, End: 2}, {Title: "2.1 Summary of Contributions", Start: 3, End: 3}, {Title: "V. C ONCLUSION", Start: 4, End: 5}}}}
 	in := s.synthesisInput(&Artifact{})
-	if in.Abstract != "Opening" || !strings.Contains(in.Conclusion, "Main result") {
+	if in.Abstract != "Opening paragraph." || !strings.Contains(in.Conclusion, "Main result") {
 		t.Fatal(in.Abstract, clip(in.Conclusion, 40))
 	}
 }
@@ -287,5 +284,15 @@ func TestByClaimIncludesUnchallengedClaims(t *testing.T) {
 	got := a.verificationSummary().ByClaim
 	if got[1]["disproved"] != 1 || got[2] == nil || len(got[2]) != 0 {
 		t.Fatal(got)
+	}
+}
+
+func TestBlindHeadinglessAbstract(t *testing.T) {
+	p := paper.Bundle{Title: "Study", Authors: []string{"Author Name"}, Lines: []string{"Study", "Author Name", "1 Research Institute", "", "We establish a new result.", "It improves the bound.", "", "1. Introduction"}, Sections: []paper.Section{{Title: "1 Research Institute", Start: 3, End: 7}, {Title: "1. Introduction", Start: 8, End: 8}}}
+	blind, _ := p.Blind()
+	start, end := blind.AbstractRange()
+	s := session{p: blind}
+	if start != 5 || end != 6 || blind.Lines[2] != "" || len(blind.Sections) != 1 || !strings.Contains(s.brief(), "5: We establish") || !strings.Contains(s.synthesisInput(&Artifact{}).Abstract, "It improves the bound.") {
+		t.Fatal(blind.Lines, start, end)
 	}
 }

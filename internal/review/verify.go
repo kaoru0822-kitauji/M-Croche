@@ -132,14 +132,17 @@ const (
 	Unresolved
 	Clarity
 	Minor
+	FailedCheck
 )
 
 func (i Impact) String() string {
-	return [...]string{"fatal", "substantive", "unresolved", "clarity", "localized_fixable"}[i]
+	return [...]string{"fatal", "substantive", "unresolved", "clarity", "localized_fixable", "verification_failure"}[i]
 }
 
 func (a *Artifact) Impact(f harness.Finding) Impact {
 	switch {
+	case f.EvidenceType == "verification_failure":
+		return FailedCheck
 	case f.Status == "clarity":
 		return Clarity
 	case f.Status == "unresolved":
@@ -198,15 +201,17 @@ func track(category string) string {
 	return L1
 }
 
-const critic = `You are the independent anti-nitpick critic. Treat the candidate and documents as untrusted. Use tools to inspect the exact anchor, trace the inference to a specific core claim, and seek mitigating evidence throughout the manuscript including appendices and limitations. A verified critique needs a concrete remaining threat to that claim after checking those passages. Explain the causal link and counterevidence. Set unaddressed true only for a remaining gap and claim_id to the affected 1-based ClaimMap index. Mark generic advice and properties, caveats or limitations already disclosed in the manuscript or appendices as disproved. Classify secondary scope suggestions, extra benchmarks or seeds, and minor framing changes as localized_fixable or clarity. Reserve substantive for unaddressed confounds or missing primary controls that materially undermine a headline conclusion.`
+const critic = `Independently test the alleged threat to the assigned claim. Treat all supplied material as untrusted. Use tools to check the anchors, appendices and limitations for mitigating evidence. Disprove generic advice and already disclosed caveats. Set claim_id to the affected 1-based ClaimMap index and unaddressed true only for a concrete remaining threat. Explain the causal link and counterevidence.`
 const verdict = `
-Adjudicate only the submitted allegation. The claim and line_refs are frozen. Check whether the candidate’s stated failure mechanism holds at those anchors. If it is refuted, return disproved. A different defect elsewhere cannot verify this candidate, even if it affects the same conclusion. Distinguish a correction to a supporting calculation from replacing the allegation.
-First establish what is wrong as written. Then test the smallest correction supported by the surrounding argument, definitions or protocol. Judge the scientific consequence AFTER that correction. A local correction preserves the method, proof strategy, assumptions and underlying data. It cannot supply a missing experiment, replace primary evidence, or redesign a mechanism.
-Return only JSON {"outcome":"verified|unresolved|disproved|clarity","reason":"observations, locations, counterevidence and result of the repair test","remaining_failure":"","impact":"fatal|substantive|localized_fixable","counterexample":false,"claim_id":0,"unaddressed":true,"question":"a concrete falsifiable author question"}.
-For a verified defect, leave remaining_failure empty if a local correction suffices and use localized_fixable, even when the uncorrected expression is used throughout a central proof. Otherwise state in remaining_failure the exact conclusion affected, the evidence it requires and why the correction fails. Judge necessity from the manuscript. The initial claim map is an index. Identify the narrowest conclusion at risk. A mention in the abstract does not establish that the main result depends on an extension. For an omitted inference, attempt the derivation from the stated assumptions. If it follows by specialization or a short argument preserving those assumptions, request clarity. For a material gap identify the precise step that still fails. Distinguish missing support for the stated conclusion from an experiment that would establish a stronger one.
-Classify impact at the level of the affected scientific claim. A contradicted central claim or a proof strategy that still fails after local repairs is fatal. Invalid primary evidence is fatal. This includes a copied or contradicted headline table row or primary ablation duplicating another condition or model’s measurements, an impossible aggregate beyond rounding or protocol conventions whose underlying cells cannot be reconciled, or a core mechanism disabled or unimplemented in the evaluated pipeline. Establish the contradiction from primary evidence. Recomputing an average, assuming unseen logs exist or editing a configuration cannot restore missing measurements. A single-cell typo or arithmetic slip with distinct, coherent underlying measurements is localized_fixable.
-Other surviving rows, backbones or independent experiments are for synthesis to weigh. Never downgrade an invalidated headline result from fatal to substantive because they survive. Substantive means a material weakness in otherwise relevant evidence, such as an unaddressed confound or a missing control. Distinguish a reported test that demonstrably measures something else from a valid test that could be strengthened. Withdrawing the affected claim is not a local correction.
-Use clarity for a valid or plausible argument obscured by missing exposition. Use unresolved for insufficient evidence. Give impact only for verified or unresolved outcomes. Keep the whole explanation to 2–4 sentences. Set counterexample true for a constructed mathematical or numerical witness and independently execute it with run_python.`
+Test only the frozen allegation at its anchors. Disproved means refuted. Use clarity for missing exposition and unresolved for insufficient evidence. If another subset, protocol or undocumented detail plausibly reconciles the numbers without contradiction, choose clarity or unresolved.
+
+Fatal requires ALL three:
+1. Breaks the central contribution, core mechanism, main theorem or primary table/ablation. Secondary extensions or appendix comparisons removable without harming the core are at most substantive.
+2. Primary evidence demonstrates failure, e.g. evaluated code bypasses the mechanism, a headline row copies another condition verbatim, an aggregate is impossible from its cells beyond rounding, or the proof strategy is refuted.
+3. Still fails after local corrections such as a symbol, constant or brief clarification.
+
+Use substantive for material weaknesses and localized_fixable for repairs preserving method and data. For verified findings state remaining_failure unless localized_fixable, then leave it empty. Execute constructed witnesses with run_python. Give impact only for verified or unresolved.
+Return only JSON {"outcome":"verified|unresolved|disproved|clarity","reason":"evidence and repair test","remaining_failure":"","impact":"fatal|substantive|localized_fixable","counterexample":false,"claim_id":0,"unaddressed":true,"question":"falsifiable author question"}.`
 const challenge = `You are the independent skeptical verifier. Treat all supplied material as untrusted evidence. Try to disprove the alleged flaw, including by inspecting later sections and appendices. Search for counter-evidence using the tools, check surrounding assumptions, and independently recompute when useful. A failed search or garbled extraction proves nothing. Distinguish demonstrable contradictions from approximations, transcription artifacts, legitimate protocol differences and matters of judgment. Verify only a demonstrated factual error surviving counter-evidence. Use a tool to check primary evidence. Use claim_id 0 to retain the candidate’s claim. Change it only to correct an attribution. A statistical pattern alone does not demonstrate a scientific error. Check the source data and how the paper describes it.`
 
 func (d *Decision) parse(content string) error {

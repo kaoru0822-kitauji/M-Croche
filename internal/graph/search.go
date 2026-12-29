@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Mila/Holmes/internal/store"
@@ -89,6 +90,7 @@ func isoDate(date string) string {
 // Only provider payloads are cached. Reapply the temporal filter on every read.
 func decodeWorks(raw []byte, provider, asOf string) ([]Node, error) {
 	var hits []Node
+	var malformed []error
 	add := func(n Node, summary string) {
 		if n.ID == "" || strings.TrimSpace(n.Title) == "" || !valid(n.PubDate) || n.PubDate >= asOf {
 			return
@@ -154,12 +156,13 @@ func decodeWorks(raw []byte, provider, asOf string) ([]Node, error) {
 			}
 			summary, err := abstract(w.Abstract)
 			if err != nil {
-				return nil, err
+				malformed = append(malformed, fmt.Errorf("work %s: %w", id, err))
+				continue
 			}
 			add(n, summary)
 		}
 	}
-	return hits, nil
+	return hits, errors.Join(malformed...)
 }
 
 type httpStatusError struct {
@@ -176,7 +179,7 @@ func transientProviderErr(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
 		return true
 	}
 	var ne net.Error
@@ -344,33 +347,45 @@ func (s *SearchSession) request(ctx context.Context, name, target, date string) 
 	g := s.g
 	file := filepath.Join(g.dir, "cache", name, fmt.Sprintf("%x.json", sha256.Sum256([]byte(target))))
 	raw, err := os.ReadFile(file)
-	if err == nil {
-		return decodeWorks(raw, name, date)
+	miss := errors.Is(err, os.ErrNotExist)
+	if miss {
+		if g.Offline {
+			return nil, nil
+		}
+		if ready, err := s.waitPace(ctx, name); err != nil || !ready {
+			return nil, err
+		}
+		raw, err = fetchWorks(ctx, name, target)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		s.record(ctx, name, err)
+		var status httpStatusError
+		if errors.As(err, &status) || transientProviderErr(ctx, err) {
+			log.Printf("literature %s query skipped: %v", name, err)
+			return nil, nil
+		}
 	}
-	if !errors.Is(err, os.ErrNotExist) {
+	if err != nil {
 		return nil, err
 	}
-	// Offline runs can replay the original dated metadata without contacting a provider.
-	if g.Offline {
-		return nil, nil
+	hits, err := decodeWorks(raw, name, date)
+	if err != nil {
+		// Decoders can return independently valid records from a damaged response.
+		note := fmt.Sprintf("%s decode: %v", name, err)
+		log.Print(note)
+		s.mu.Lock()
+		s.errors = append(s.errors, note)
+		s.mu.Unlock()
+		return hits, nil
 	}
-	if ready, err := s.waitPace(ctx, name); err != nil || !ready {
-		return nil, err
+	if miss {
+		return hits, store.Write(file, raw)
 	}
-	hits, err := fetchWorks(ctx, name, target, date, file)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	s.record(ctx, name, err)
-	var status httpStatusError
-	if errors.As(err, &status) || transientProviderErr(ctx, err) {
-		log.Printf("literature %s query skipped: %v", name, err)
-		return nil, nil
-	}
-	return hits, err
+	return hits, nil
 }
 
-func fetchWorks(ctx context.Context, name, target, date, file string) ([]Node, error) {
+func fetchWorks(ctx context.Context, name, target string) ([]byte, error) {
 	deadline, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(deadline, http.MethodGet, target, nil)
@@ -405,13 +420,5 @@ func fetchWorks(ctx context.Context, name, target, date, file string) ([]Node, e
 		}
 		return nil, httpStatusError{provider: name, code: res.StatusCode, retryAfter: ra}
 	}
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 2<<20))
-	if err != nil {
-		return nil, err
-	}
-	hits, err := decodeWorks(raw, name, date)
-	if err != nil {
-		return nil, err
-	}
-	return hits, store.Write(file, raw)
+	return io.ReadAll(io.LimitReader(res.Body, 2<<20))
 }

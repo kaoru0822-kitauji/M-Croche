@@ -21,6 +21,7 @@ func TestRenderSampleAndCompare(t *testing.T) {
 	}
 	for i, id := range state.Completed {
 		a := review.Artifact{Dossier: "Sources", Claims: review.ClaimMap{{Statement: "test"}}, Clarity: []harness.Finding{{ID: "Q1", Status: "clarity"}}, ID: id, Title: "Study", Anchors: map[int]review.Anchor{4: {Text: "Result.", Section: "Results"}, 3: {Text: "The mean was five.", Section: "Results"}}, Findings: []harness.Finding{
+			{ID: "F9", Status: "unresolved", EvidenceType: "verification_failure", Evidence: "service unavailable", Question: "unchecked question"},
 			{ID: "F1", Severity: "minor", Category: "numeric", Lines: []int{4, 3, 3}, Status: "unresolved"},
 			{ID: "F3", Impact: "fatal", Track: review.L2, Severity: "major", Core: 1, Status: "verified"},
 			{ID: "F4", Track: review.L2, Severity: "major", Status: "verified"},
@@ -51,6 +52,10 @@ func TestRenderSampleAndCompare(t *testing.T) {
 		}
 	}
 	if !strings.Contains(report, "> The mean was five.") || !strings.Contains(report, "Results L3–4") || strings.Count(report, "> Result.") != 1 || !strings.Contains(report, "code_rerun") || strings.Index(report, "F2") > strings.Index(report, "F1") {
+		t.Fatal(report)
+	}
+	scientific, failed, found := strings.Cut(report, "## Failed Verification Checks")
+	if !found || strings.Contains(scientific, "F9") || !strings.Contains(failed, "service unavailable") || strings.Contains(report, "unchecked question") {
 		t.Fatal(report)
 	}
 	groups := strings.Split(report, "\n## ")

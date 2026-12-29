@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -425,5 +427,76 @@ func TestRankPriorAbstracts(t *testing.T) {
 	got := RankPriors(hits, []string{"Memory routing", "Adaptive routing by random allocation", "Adaptive memory control"})
 	if len(got) != 2 || got[0].ID != "central" {
 		t.Fatal(got)
+	}
+}
+
+func TestDiscoverIsolatesProviderData(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case q.Has("query.title"):
+			if q.Get("select") != "DOI,title,published,abstract,author,updated-by" {
+				t.Error(q)
+			}
+			fmt.Fprint(w, `{"message":{"items":[{"DOI":"withdrawn","title":["Study"],"abstract":"memory routing","author":[{"family":"Chao"}],"published":{"date-parts":[[2020]]},"updated-by":[{"type":"retraction","updated":{"date-parts":[[2021]]}}]}]}}`)
+		case q.Has("search"):
+			fmt.Fprint(w, `{"results":[{"id":"invalid","title":"Study","publication_year":2020,"abstract_inverted_index":{"both":[0],"here":[0]}},{"id":"good","title":"Result","publication_year":2020,"abstract_inverted_index":{"memory":[0]}}]}`)
+		default:
+			fmt.Fprint(w, `<html>unavailable</html>`)
+		}
+	}))
+	defer srv.Close()
+	g, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.providerBase = map[string]string{"crossref": srv.URL, "openalex": srv.URL, "arxiv": srv.URL}
+	s := g.NewSearchSession()
+	hits, err := s.Discover(t.Context(), "2023-01-01", "Study", []string{"memory"})
+	if err != nil || len(hits) != 2 || !slices.Equal(hits[0].Authors, []string{"Chao"}) || !hits[0].Retracted {
+		t.Fatal(hits, err)
+	}
+	if got := RankPriors(hits, []string{"memory"}); len(got) != 1 || got[0].ID != "good" {
+		t.Fatal(got)
+	}
+	notes := s.Errors()
+	if len(notes) != 2 || !strings.Contains(notes[0], "work invalid") || !strings.Contains(notes[1], "arxiv") {
+		t.Fatal(notes)
+	}
+}
+
+type brokenProvider struct{ err error }
+
+func (b brokenProvider) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host == "api.openalex.org" {
+		return nil, b.err
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestDiscoverNetworkAndJSONErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("query.title") {
+			fmt.Fprint(w, "{")
+			return
+		}
+		fmt.Fprint(w, `<feed><entry><id>http://arxiv.org/abs/2101.00001v1</id><title>Study</title><published>2021-01-01T00:00:00Z</published><summary>Memory.</summary></entry></feed>`)
+	}))
+	defer srv.Close()
+	old := http.DefaultClient
+	defer func() { http.DefaultClient = old }()
+	for _, failure := range []error{syscall.EPIPE, syscall.ECONNRESET} {
+		http.DefaultClient = &http.Client{Transport: brokenProvider{failure}}
+		g, err := Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.providerBase = map[string]string{"crossref": srv.URL, "arxiv": srv.URL}
+		s := g.NewSearchSession()
+		hits, err := s.Discover(t.Context(), "2023-01-01", "Study", []string{"memory"})
+		notes := s.Errors()
+		if err != nil || len(hits) != 1 || hits[0].Provider != "arxiv" || len(notes) != 2 || !strings.Contains(notes[0], "crossref") || !strings.Contains(notes[1], failure.Error()) {
+			t.Fatal(hits, notes, err)
+		}
 	}
 }

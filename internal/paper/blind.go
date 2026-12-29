@@ -8,7 +8,49 @@ import (
 	"unicode/utf8"
 )
 
-var abstractHeading = regexp.MustCompile(`(?i)^[#*_\s]*(?:\d+\.?\s+)?(?:abstract\b|\\begin\{abstract\})`)
+var (
+	abstractHeading = regexp.MustCompile(`(?i)^[#*_\s]*(?:\d+\.?\s+)?(?:abstract\b|\\begin\{abstract\})`)
+	introHeading    = regexp.MustCompile(`(?i)^(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)\.?\s+)?(?:introduction|background|overview|preliminaries|motivation)\b`)
+	bodyHeading     = regexp.MustCompile(`(?i)^\d+(?:\.\d+)*\.?\s+\pL`)
+)
+
+// AbstractRange returns the 1-based opening passage used for blinding and review.
+func (p Bundle) AbstractRange() (start, end int) {
+	var intro, numbered int
+	for _, sec := range p.Sections {
+		if abstractHeading.MatchString(sec.Title) {
+			return sec.Start, sec.End
+		}
+		if intro == 0 && introHeading.MatchString(HeadingText(sec.Title)) {
+			intro = sec.Start
+		}
+		if numbered == 0 && bodyHeading.MatchString(sec.Title) {
+			numbered = sec.Start
+		}
+	}
+	body := intro
+	if body == 0 {
+		body = numbered
+	}
+	if body == 0 {
+		return 0, 0
+	}
+	// The longest opening paragraph separates prose from short metadata
+	// blocks. A lone word is a label, not a paragraph. Numbered affiliations
+	// can also appear in the section index.
+	first, words, best := 1, 0, 1
+	for i, line := range p.Lines[:body-1] {
+		if line == "" || strings.EqualFold(line, p.Title) || strings.HasPrefix(line, "[redacted]") {
+			first, words = i+2, 0
+			continue
+		}
+		words += len(strings.Fields(line))
+		if words > best {
+			start, end, best = first, i+1, words
+		}
+	}
+	return start, end
+}
 
 // Blind keeps line coordinates stable for later evidence and rebuttal checks.
 func (p Bundle) Blind() (Bundle, func(string) string) {
@@ -49,20 +91,20 @@ func (p Bundle) Blind() (Bundle, func(string) string) {
 		p.Lines[i] = redact(line)
 	}
 	p.Sections = slices.Clone(p.Sections)
-	start := 1
-	if len(p.Sections) > 0 {
-		start = p.Sections[0].Start
-	}
 	for i, sec := range p.Sections {
 		p.Sections[i].Title = redact(sec.Title)
-		if abstractHeading.MatchString(sec.Title) {
-			start = sec.Start
-		}
 	}
-	for i, line := range p.Lines {
-		if abstractHeading.MatchString(line) {
-			start = i + 1
-			break
+	start, _ := p.AbstractRange()
+	if start == 0 {
+		start = 1
+		if len(p.Sections) > 0 {
+			start = p.Sections[0].Start
+		}
+		for i, line := range p.Lines {
+			if abstractHeading.MatchString(line) {
+				start = i + 1
+				break
+			}
 		}
 	}
 	clear(p.Lines[:start-1])

@@ -722,6 +722,7 @@ func ScanHiddenText(data []byte) []HiddenSpan {
 			ctm               pdfMatrix
 		}
 		type rect struct{ x0, y0, x1, y1 float64 }
+		var darkRects []rect
 		active := map[int]bool{}
 		var scan func([]byte, []byte, tstate)
 		scan = func(data, dict []byte, st tstate) {
@@ -731,26 +732,28 @@ func ScanHiddenText(data []byte) []HiddenSpan {
 			}
 			var name string
 			var stack []tstate
-			var darkRects []rect
-			hasDarkFill := false
-			var lastRect [4]float64
-			hasRect := false
+			// Bound each subpath in page coordinates as its points are constructed.
+			var path []rect
+			addPoint := func(x, y float64, move bool) {
+				m := st.ctm
+				x, y = x*m[0]+y*m[2]+m[4], x*m[1]+y*m[3]+m[5]
+				if move {
+					path = append(path, rect{x, y, x, y})
+					return
+				}
+				if len(path) > 0 {
+					r := &path[len(path)-1]
+					r.x0, r.y0 = min(r.x0, x), min(r.y0, y)
+					r.x1, r.y1 = max(r.x1, x), max(r.y1, y)
+				}
+			}
 			inText := false
 			tm := pdfIdentity
 			var nums []float64
 			var pendingStrings []string
 			inArray := false
 
-			onDarkBg := func() bool {
-				if !hasDarkFill {
-					return false
-				}
-				// Embedded figure Form XObjects commonly transform coordinates via cm
-				// and draw white labels over dark bars or heatmap cells.
-				if ptexFileRe.Match(dict) {
-					return true
-				}
-				tx, ty := tm[4], tm[5]
+			onDarkBg := func(tx, ty float64) bool {
 				for _, r := range darkRects {
 					if tx >= r.x0-6 && tx <= r.x1+6 && ty >= r.y0-6 && ty <= r.y1+6 {
 						return true
@@ -770,7 +773,7 @@ func ScanHiddenText(data []byte) []HiddenSpan {
 				switch {
 				case st.tr == 3:
 					reason = "invisible_render_mode"
-				case st.fillLum >= 0.98 && !onDarkBg():
+				case st.fillLum >= 0.98 && !onDarkBg(trm[4], trm[5]):
 					reason = "white_on_white_text"
 				case size > 0 && size <= 1.5:
 					reason = "micro_font_text"
@@ -842,30 +845,25 @@ func ScanHiddenText(data []byte) []HiddenSpan {
 						n := len(nums)
 						tm = pdfMatrix{1, 0, 0, 1, nums[n-2], nums[n-1]}.then(tm)
 					}
+				case "m", "l", "c", "v", "y":
+					for i := 0; i+1 < len(nums); i += 2 {
+						addPoint(nums[i], nums[i+1], tok == "m")
+					}
 				case "re":
-					if len(nums) >= 4 {
-						n := len(nums)
-						lastRect = [4]float64{nums[n-4], nums[n-3], nums[n-2], nums[n-1]}
-						hasRect = true
+					if len(nums) == 4 {
+						x, y, w, h := nums[0], nums[1], nums[2], nums[3]
+						addPoint(x, y, true)
+						addPoint(x+w, y, false)
+						addPoint(x+w, y+h, false)
+						addPoint(x, y+h, false)
 					}
 				case "f", "f*", "F", "B", "B*", "b", "b*":
 					if st.fillLum < 0.85 {
-						hasDarkFill = true
-						if hasRect {
-							x0, y0 := lastRect[0], lastRect[1]
-							x1, y1 := x0+lastRect[2], y0+lastRect[3]
-							if x0 > x1 {
-								x0, x1 = x1, x0
-							}
-							if y0 > y1 {
-								y0, y1 = y1, y0
-							}
-							darkRects = append(darkRects, rect{x0, y0, x1, y1})
-						}
+						darkRects = append(darkRects, path...)
 					}
-					hasRect = false
+					fallthrough
 				case "n", "S", "s":
-					hasRect = false
+					path = path[:0]
 				case "Tr":
 					if len(nums) >= 1 {
 						st.tr = int(nums[len(nums)-1])

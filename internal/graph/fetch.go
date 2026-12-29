@@ -155,10 +155,6 @@ func (g *Graph) FetchPrior(date string, ids []string) ([]Node, error) {
 	return nodes, nil
 }
 
-func Relation(r string) bool {
-	switch r {
-	case "extends", "contradicts", "subsumes", "stronger_assumption", "baseline_discrepancy":
-		return true
-	}
-	return false
-}
+const Relations = "extends, contradicts, subsumes, stronger_assumption, baseline_discrepancy"
+
+func Relation(r string) bool { return slices.Contains(strings.Split(Relations, ", "), r) }

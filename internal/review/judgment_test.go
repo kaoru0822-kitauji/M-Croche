@@ -145,9 +145,9 @@ func TestRebuttalIsolatesInvalidRuling(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
 	})
-	a := Artifact{Claims: ClaimMap{{Statement: "Effect on accuracy"}}, Findings: []harness.Finding{{ID: "broken", Core: 1}, {ID: "ok", Core: 1}}}
+	a := Artifact{Claims: ClaimMap{{Statement: "Effect on accuracy"}}, Findings: []harness.Finding{{ID: "broken", Core: 1}, {ID: "unchecked", Status: "unresolved", EvidenceType: "verification_failure"}, {ID: "ok", Core: 1}}}
 	result, err := Rebuttal(t.Context(), c, a, paper.Bundle{}, "", harness.Version{})
-	if err != nil || !strings.Contains(result.Decisions[0].Error, "bad ruling") || result.Decisions[1].Outcome != "retained" || result.Usage.Calls != 2 {
+	if err != nil || len(result.Decisions) != 2 || result.Decisions[1].ID != "ok" || !strings.Contains(result.Decisions[0].Error, "bad ruling") || result.Decisions[1].Outcome != "retained" || result.Usage.Calls != 2 {
 		t.Fatal(result, err)
 	}
 }

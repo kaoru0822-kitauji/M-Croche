@@ -34,6 +34,10 @@ func Rebuttal(ctx context.Context, c *llm.Client, a Artifact, p paper.Bundle, re
 	if p.ID != a.ID {
 		return result, errors.New("review and paper IDs differ")
 	}
+	findings := slices.DeleteFunc(slices.Clone(a.Findings), func(f harness.Finding) bool { return a.Impact(f) == FailedCheck })
+	if len(findings) == 0 {
+		return result, nil
+	}
 	s, err := newSession(p, c, nil)
 	if err != nil {
 		return result, err
@@ -68,10 +72,10 @@ func Rebuttal(ctx context.Context, c *llm.Client, a Artifact, p paper.Bundle, re
 			criteria += "\n" + check.Instruction
 		}
 	}
-	result.Decisions = make([]Ruling, len(a.Findings))
+	result.Decisions = make([]Ruling, len(findings))
 	documents := strings.Join(spans.Evidence, "\n") + "\nCurrent revision index\n" + s.brief()
-	err = judgeAll(ctx, len(a.Findings), &result.Usage, func(ctx context.Context, i int, meter *llm.Usage) error {
-		f := a.Findings[i]
+	err = judgeAll(ctx, len(findings), &result.Usage, func(ctx context.Context, i int, meter *llm.Usage) error {
+		f := findings[i]
 		panel := s
 		panel.files = maps.Clone(s.files)
 		var claim *Claim
