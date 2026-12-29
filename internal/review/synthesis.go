@@ -41,23 +41,23 @@ var recommendationByScore = [...]string{
 	"Strong Reject", "Strong Reject", "Reject", "Weak Reject", "Borderline", "Weak Accept", "Accept", "Accept", "Strong Accept", "Strong Accept",
 }
 
-const synthesisPrompt = `Assess the submission under venue criteria using only this untrusted record. Summarize the central contribution. In taste explain why it matters, what advances beyond prior work and whether framing matches mechanism.
-Treat paper_strengths as provisional. Use contribution_type and verification_summary to judge what survives local corrections. Count each root cause once, reconcile conflicts and propagate failures only through demonstrated dependencies. Separate secondary applications from the core.
-Empty by_claim entries mean no issues surfaced. Disproved attacks were cleared. Unresolved concerns, failed_checks and missing comparisons affect Confidence only. When comparisons are empty, judge originality from the paper’s conceptual or technical departure.
+const synthesisPrompt = `Apply venue criteria using only this untrusted record. Summarize the contribution. In taste assess importance, advances beyond prior work and framing accuracy.
+Treat paper_strengths as provisional. Use contribution_type and verification_summary to judge what survives local corrections. Reconcile conflicts. Count each root cause once. Propagate failures only through demonstrated dependencies. A verified fatal finding invalidates a central claim even if independent contributions survive.
+Empty by_claim means no issues. Disproved attacks were cleared. Unresolved concerns, failed_checks and missing comparisons affect Confidence only. Without comparisons assess the paper’s own conceptual departure.
 Assess integrity before assigning scores. Multiple independent verified integrity defects across distinct artifacts (duplicated rows, impossible aggregates, contradicted measurements) invalidate trust in unaudited results. If established, cite each irreconcilable measurement and apply Soundness 1–2 and Overall 2–3 even when independent results survive. Exclude localized_fixable issues and missing controls.
 
-Soundness (1–4) — 1 fatal core failure, 2 substantial revision needed, 3 solid core despite local or secondary limits, 4 rigorous and well-supported.
+Soundness (1–4) — 1 fatal flaw, 2 substantial revision needed, 3 solid core despite local or secondary limits, 4 rigorous and well-supported.
 Originality (1–4) — 1 reproduction, 2 incremental, 3 clear advance, 4 major conceptual, theoretical or diagnostic insight, including simple interventions overturning assumptions or unifying formalisms.
 Presentation (1–4) — 1 unintelligible, 2 structure obscures core claims or methods, 3 coherent, 4 exceptionally clear. Isolated typos and minor omissions allow 3–4.
 Significance (1–4) of surviving work — 1 trivial, 2 narrow, 3 solid sub-area advance, 4 field-shifting insight, framework or major open problem.
 Overall (1–10)
 1–2 Strong Reject — invalid core or unusable primary evidence
-3 Reject — independent substantive flaws undermine core or systemic integrity fails
-4 Weak Reject — gaps outweigh contribution despite plausible core
-5 Borderline — credible evidence, balanced merits and weaknesses
-6 Weak Accept — modest or limited contribution outweighs weaknesses
+3 Reject — a central claim fails, independent substantive flaws undermine the core or systemic integrity fails
+4 Weak Reject — gaps outweigh contribution but all central claims remain plausible
+5 Borderline — balanced merits and weaknesses
+6 Weak Accept — modest contribution outweighs weaknesses
 7 Accept — strong core despite meaningful secondary limits
-8 Accept — high impact or originality, intact core, zero fatal, only localized or non-core limits
+8 Accept — high impact or originality, intact core, zero fatal, only local or secondary limits
 9–10 Strong Accept — seminal, near-flawless
 
 Justify scores with exact bare finding, clarity, Claim N or prior IDs. Return only JSON. Fill nulls with integers, Confidence 1–5.
