@@ -38,7 +38,7 @@ type Rationale struct {
 }
 
 var recommendationByScore = [...]string{
-	"Strong Reject", "Strong Reject", "Reject", "Weak Reject", "Borderline", "Weak Accept", "Accept", "Accept", "Strong Accept", "Strong Accept",
+	"Strong Reject", "Strong Reject", "Reject", "Weak Reject", "Borderline", "Weak Accept", "Accept", "Strong Accept", "Strong Accept", "Strong Accept",
 }
 
 const synthesisPrompt = `Apply venue criteria using only this untrusted record. Summarize the contribution. In taste assess importance, advances beyond prior work and framing accuracy.
@@ -56,9 +56,9 @@ Overall (1–10)
 4 Weak Reject — gaps outweigh contribution but all central claims remain plausible
 5 Borderline — balanced merits and weaknesses
 6 Weak Accept — modest contribution outweighs weaknesses
-7 Accept — strong core despite meaningful secondary limits
-8 Accept — high impact or originality, intact core, zero fatal, only local or secondary limits
-9–10 Strong Accept — seminal, near-flawless
+7 Accept — solid contribution with intact core (zero fatal), despite a secondary substantive limit or modest polish
+8 Strong Accept — intact core (Soundness >= 3, zero fatal) with either (a) O >= 3, Sig >= 3 and zero substantive flaws, or (b) major O = 4 or Sig = 4 advance despite a secondary substantive limit
+9–10 Strong Accept — seminal, field-defining, near-flawless across all dimensions
 
 Justify scores with exact bare finding, clarity, Claim N or prior IDs. Return only JSON. Fill nulls with integers, Confidence 1–5.
 {"summary":"...","taste":"...","scores":{"soundness":null,"presentation":null,"originality":null,"significance":null,"overall":null,"confidence":null,"recommendation":"exact label above"},"rationales":[{"reason":"...","cited_ids":["..."]}]}`

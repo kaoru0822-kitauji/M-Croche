@@ -214,7 +214,7 @@ func TestScoreAnchors(t *testing.T) {
 		"independent verified integrity defects", "apply Soundness 1–2 and Overall 2–3 even when independent results survive", "Exclude localized_fixable", "demonstrated dependencies",
 		"verified fatal finding invalidates a central claim", "all central claims remain plausible", "1 fatal flaw", "3 solid core", "4 rigorous and well-supported",
 		"2 narrow", "3 solid sub-area advance", "4 field-shifting insight",
-		"1–2 Strong Reject", "3 Reject", "4 Weak Reject", "5 Borderline", "6 Weak Accept", "7 Accept", "8 Accept", "9–10 Strong Accept",
+		"1–2 Strong Reject", "3 Reject", "4 Weak Reject", "5 Borderline", "6 Weak Accept", "7 Accept", "8 Strong Accept", "9–10 Strong Accept",
 	} {
 		if !strings.Contains(synthesisPrompt, anchor) {
 			t.Errorf("missing score anchor %q", anchor)
