@@ -35,12 +35,18 @@ type Finding struct {
 	ID             string `json:"id"`
 	Category       string `json:"category"`
 	Severity       string `json:"severity"`
+	Impact         string `json:"impact,omitempty"`
 	Lines          []int  `json:"line_refs"`
 	Claim          string `json:"claim"`
 	EvidenceType   string `json:"evidence_type"`
 	Evidence       string `json:"evidence"`
 	Status         string `json:"status"`
 	CheckID        string `json:"check_id,omitempty"`
+}
+
+// ImpactRank orders the optional impact tiers and returns -1 for invalid values.
+func ImpactRank(impact string) int {
+	return slices.Index([]string{"", "localized_fixable", "substantive", "fatal"}, impact)
 }
 
 func ValidCategory(category string) bool {
@@ -293,7 +299,7 @@ func (c Check) Run(ctx context.Context, in Input) (Output, error) {
 }
 func (f Finding) Validate(n int) error {
 	if f.Claim == "" || f.Evidence == "" || f.EvidenceType == "" || len(f.Lines) == 0 ||
-		!ValidCategory(f.Category) ||
+		!ValidCategory(f.Category) || ImpactRank(f.Impact) < 0 ||
 		!slices.Contains([]string{"major", "minor"}, f.Severity) ||
 		!slices.Contains([]string{"verified", "refuted", "unresolved"}, f.Status) {
 		return errors.New("invalid finding")

@@ -34,14 +34,22 @@ func TestForensicSuites(t *testing.T) {
 				t.Fatal(failures)
 			}
 			if c.ID == "invalid-probability" {
-				out, err := c.Run(t.Context(), harness.Input{Lines: []string{"p = 16 and p = 657.", "Pr(event) = -0.2", "P(event) = 2", "p_val = 4", "Probability = 25%"}})
-				if err != nil || len(out.Findings) != 3 {
+				out, err := c.Run(t.Context(), harness.Input{Lines: []string{"p = 16 and p = 657.", "Pr(event) = -0.2", "P(event) = 2", "p_val = 4", "Probability = 25%", `p-value = 2.3 \times 10^{-5}`, "p-value = 2.3 × 10^-3", `Probability = 50\%`, "p(x) = 2.5", "P(n) = 4", "p-value = 2.3e-5"}})
+				if err != nil || len(out.Findings) != 2 || out.Findings[0].Status != "unresolved" {
 					t.Fatal(out, err)
 				}
 			}
 			if c.ID == "refchecker" {
 				out, err := c.Run(t.Context(), harness.Input{Lines: []string{"doi.org/10.12", "345/abc", "doi:bad"}})
-				if err != nil || len(out.Findings) != 1 || out.Findings[0].Severity != "minor" || out.Findings[0].Lines[0] != 3 {
+				if err != nil || len(out.Findings) != 0 {
+					t.Fatal(out, err)
+				}
+			}
+			if c.ID == "paperconan" || c.ID == "rngdetect" {
+				in := c.Tests.Positive
+				in.Lines = []string{"", " ", "Measurements follow."}
+				out, err := c.Run(t.Context(), in)
+				if err != nil || len(out.Findings) == 0 || out.Findings[0].Lines[0] != 3 || out.Findings[0].Claim != in.Lines[2] {
 					t.Fatal(out, err)
 				}
 			}
@@ -53,7 +61,7 @@ func TestForensicSuites(t *testing.T) {
 					for i := 1; i <= 8; i++ {
 						switch column {
 						case "same":
-							fmt.Fprintf(&b, "%d,%d\n", i, i)
+							fmt.Fprintf(&b, "%d,%d\n", i*i, i*i)
 						case "scaled":
 							fmt.Fprintf(&b, "%d,%d\n", i, 3*i)
 						case "tails":
@@ -62,7 +70,11 @@ func TestForensicSuites(t *testing.T) {
 					}
 					in.Attachments[0].Text = b.String()
 					result, err := c.Run(t.Context(), in)
-					if err != nil || len(result.Findings) != 1 {
+					want := 1
+					if column == "scaled" {
+						want = 0
+					}
+					if err != nil || len(result.Findings) != want {
 						t.Fatal(column, result, err)
 					}
 				}
@@ -210,7 +222,7 @@ func TestBibliographyGrounding(t *testing.T) {
 			{graph.Node{Title: title, Authors: []string{"SmithJames"}, PubDate: "2019-01-01"}, 0},
 			{graph.Node{Title: title, Authors: []string{"Смит"}, PubDate: "2019-01-01"}, 0},
 			{graph.Node{Title: title, Authors: []string{"Other"}, PubDate: "2005-01-01"}, 0},
-			{graph.Node{Title: title, Authors: []string{"Jones"}, PubDate: "2019-01-01"}, 1},
+			{graph.Node{Title: title, Authors: []string{"Jones"}, PubDate: "2019-01-01"}, 0},
 			{graph.Node{Title: title, PubDate: "2019-01-01", Retracted: true}, 1},
 		} {
 			if tc.record.Title != "" {

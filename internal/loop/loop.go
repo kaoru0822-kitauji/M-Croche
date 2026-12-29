@@ -104,18 +104,26 @@ func freeze(ctx context.Context, c Config, p paper.Bundle, v harness.Version, g 
 	}
 	a, trace, err := review.Run(ctx, c.Reviewer, p, v, g, c.Panel)
 	if err != nil {
-		return a, err
+		if a.SynthesisError == "" {
+			return a, err
+		}
+		// Only a complete review can be reused as a frozen checkpoint.
+		path = filepath.Join(filepath.Dir(path), "partial", "review.json")
 	}
+	return a, errors.Join(err, writeReview(path, a, trace))
+}
+
+func writeReview(path string, a review.Artifact, trace []review.Trace) error {
 	var b bytes.Buffer
 	for _, m := range trace {
 		if err := json.NewEncoder(&b).Encode(m); err != nil {
-			return a, err
+			return err
 		}
 	}
 	if err := store.Write(filepath.Join(filepath.Dir(path), "trace.jsonl"), b.Bytes()); err != nil {
-		return a, err
+		return err
 	}
-	return a, store.JSON(path, a)
+	return store.JSON(path, a)
 }
 
 func Run(ctx context.Context, c Config, papers []paper.Bundle) error {

@@ -22,6 +22,7 @@ type Node struct {
 	Mechanisms  []Fact           `json:"mechanisms,omitempty"`
 	Assumptions []Fact           `json:"assumptions,omitempty"`
 	Baselines   []BaselineAnchor `json:"baselines,omitempty"`
+	DOI         string           `json:"doi,omitempty"`
 	Provider    string           `json:"provider,omitempty"`
 	Authors     []string         `json:"authors,omitempty"`
 	Retracted   bool             `json:"retracted,omitempty"`

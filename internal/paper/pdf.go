@@ -17,13 +17,30 @@ import (
 	"github.com/Mila/Holmes/internal/store"
 )
 
-// Converters see a private copy. Never let a converter create sidecars in a submission.
-func parsePDF(path string, data []byte) (string, string, string, error) {
+func (p *Bundle) loadPDF(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
-		return "", "", "", err
+		return "", err
 	}
 	base := filepath.Join(cache, "holmes", "papers", fmt.Sprintf("%x", sha256.Sum256(data)))
+	p.PageCount = pdfPageCount(data)
+	p.HiddenText = ScanHiddenText(data)
+	if p.Parser == "tex" {
+		p.PDFDir = base
+		return "", store.Write(filepath.Join(base, "input.pdf"), data)
+	}
+	text, dir, parser, err := parsePDF(path, base, data)
+	p.PDFDir, p.Parser = dir, parser
+	return text, err
+}
+
+// Converters see a private copy. Never let a converter create sidecars in a submission.
+func parsePDF(path, base string, data []byte) (string, string, string, error) {
+	var err error
 	names := []string{"pymupdf4llm", "marker", "mineru", "pdftotext"}
 	if name := os.Getenv("HOLMES_PDF_PARSER"); name != "" {
 		switch name {
@@ -145,8 +162,10 @@ func (f Figure) PNGPath(dir string) string {
 	return pagePath(dir, f.Page)
 }
 
+const pageScale = "1600"
+
 func pagePath(dir string, page int) string {
-	return filepath.Join(dir, "figures", fmt.Sprintf("page-%d.png", page))
+	return filepath.Join(dir, "figures", fmt.Sprintf("page-%d-%s.png", page, pageScale))
 }
 
 var rendering sync.Map
@@ -179,7 +198,7 @@ func renderPage(dir string, page int, path string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	n := fmt.Sprint(page)
-	cmd := exec.CommandContext(ctx, "pdftoppm", "-png", "-f", n, "-l", n, "-singlefile", "-scale-to", "1024", filepath.Join(dir, "input.pdf"))
+	cmd := exec.CommandContext(ctx, "pdftoppm", "-png", "-f", n, "-l", n, "-singlefile", "-scale-to", pageScale, filepath.Join(dir, "input.pdf"))
 	b, err := cmd.Output()
 	if err != nil {
 		return "", err

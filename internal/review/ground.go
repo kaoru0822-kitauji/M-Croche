@@ -11,6 +11,7 @@ import (
 )
 
 type Grounding struct {
+	Errors  []string       `json:"errors,omitempty"`
 	Queries int            `json:"queries"`
 	Hits    map[string]int `json:"eligible_records"`
 	Matches map[string]int `json:"matched_references"`
@@ -26,10 +27,14 @@ func ground(ctx context.Context, p paper.Bundle, g *graph.Graph) ([]graph.Node, 
 	var queries []string
 	seen := map[string]bool{}
 	add := func(q string) {
-		q = strings.TrimRight(q, ".,;}")
-		if len(q) > 3 && len(q) <= 400 && !seen[q] && len(queries) < 64 {
+		q = strings.TrimRight(strings.TrimSpace(q), ".,;}\"'()[]")
+		key := normalized(q)
+		if doi.MatchString(q) {
+			key = strings.ToLower(q)
+		}
+		if len(q) > 3 && len(q) <= 400 && !seen[key] && len(queries) < 64 {
 			queries = append(queries, q)
-			seen[q] = true
+			seen[key] = true
 		}
 	}
 	for _, r := range p.References {
@@ -60,6 +65,7 @@ func ground(ctx context.Context, p paper.Bundle, g *graph.Graph) ([]graph.Node, 
 		}()
 	}
 	wg.Wait()
+	stats.Errors = search.Errors()
 	if err := ctx.Err(); err != nil {
 		return nil, stats, err
 	}

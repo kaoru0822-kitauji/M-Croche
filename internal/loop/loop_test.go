@@ -31,11 +31,20 @@ func TestResume(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 6 {
+		if calls.Add(1) == 7 {
 			cancel()
 			return
 		}
-		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"{\"findings\":[],\"claims\":[{\"statement\":\"Claim\",\"claim_type\":\"other\",\"priority_targets\":[\"test\"],\"load_bearing_premises\":[\"premise\"]}]}"}}],"usage":{"prompt_tokens":11}}`)
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		answer := `{"findings":[],"claims":[{"statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}]}`
+		if strings.Contains(req.Messages[0].Content, "cited_ids") {
+			answer = `{"summary":"Review","taste":"Limited support","scores":{"soundness":2,"presentation":3,"originality":2,"significance":2,"overall":4,"confidence":3,"recommendation":"Weak Reject"},"rationales":[{"reason":"Evidence is limited","cited_ids":["Claim 1"]}]}`
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":11}}`, answer)
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
@@ -46,8 +55,8 @@ func TestResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	cfg := Config{Root: root, Block: 2, Reviewer: client, Evolver: client}
-	papers := []paper.Bundle{{ID: "first"}, {ID: "second"}}
+	cfg := Config{Root: root, Block: 2, Reviewer: client, Evolver: client, Offline: true}
+	papers := []paper.Bundle{{ID: "first", Date: "2024-01-01"}, {ID: "second", Date: "2024-01-01"}}
 	if err := Run(ctx, cfg, papers); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected interrupt: %v", err)
 	}
@@ -74,7 +83,7 @@ func TestResume(t *testing.T) {
 	if err := store.Read(path, &after); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != interrupted+5 || after.Online.Prompt != 110 || len(after.Completed) != 2 {
+	if calls.Load() != interrupted+6 || after.Online.Prompt != 132 || len(after.Completed) != 2 {
 		t.Fatalf("replayed work: %d calls %+v", calls.Load(), after)
 	}
 }
@@ -330,5 +339,51 @@ func TestGraphRepairCheckpoint(t *testing.T) {
 	}
 	if got := g.Query("2024-06-02", "").Nodes; len(got) != 1 || len(got[0].Mechanisms) != 1 || got[0].Mechanisms[0].Quote != papers[0].Lines[0] {
 		t.Fatal(got)
+	}
+}
+
+func TestFreezePreservesFailedSynthesis(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		answer := `{"findings":[],"claims":[{"statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}]}`
+		if strings.Contains(req.Messages[0].Content, "cited_ids") {
+			answer = `{"title":"invalid"}`
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
+	}))
+	defer srv.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOLMES_API_BASE", srv.URL)
+	t.Setenv("HOLMES_API_KEY", "test")
+	c, err := llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := paper.Bundle{ID: "test", Lines: []string{"Claim"}, HiddenText: []paper.HiddenSpan{{Text: "hidden", Page: 1}}}
+	path := ReviewPath(t.TempDir(), 0, p.ID)
+	_, err = freeze(t.Context(), Config{Reviewer: c}, p, harness.Version{Name: "v0"}, nil, path)
+	if err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("partial review was frozen", err)
+	}
+	dir := filepath.Join(filepath.Dir(path), "partial")
+	var a review.Artifact
+	if err := store.Read(filepath.Join(dir, "review.json"), &a); err != nil || a.SynthesisError == "" || len(a.Findings) != 1 || a.Findings[0].Status != "verified" {
+		t.Fatal(a, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "trace.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	var last review.Trace
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil || len(lines) != 6 || last.Specialist != "Synthesis" || last.Usage.Calls != 3 {
+		t.Fatal(len(lines), last.Usage, err)
 	}
 }

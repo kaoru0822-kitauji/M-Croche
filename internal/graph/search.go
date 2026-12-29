@@ -13,9 +13,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Mila/Holmes/internal/store"
@@ -25,19 +28,20 @@ type dateParts struct {
 	Parts [][]int `json:"date-parts"`
 }
 type crossWork struct {
-	DOI       string
-	Titles    []string `json:"title"`
-	Author    []struct{ Family string }
-	Published dateParts
-	Updates   []struct {
+	DOI, Abstract string
+	Titles        []string `json:"title"`
+	Author        []struct{ Family string }
+	Published     dateParts
+	Updates       []struct {
 		Type    string
 		Updated dateParts
 	} `json:"updated-by"`
 }
 type alexWork struct {
 	ID, DOI, Title string
-	Date           string `json:"publication_date"`
-	Year           int    `json:"publication_year"`
+	Abstract       map[string][]int `json:"abstract_inverted_index"`
+	Date           string           `json:"publication_date"`
+	Year           int              `json:"publication_year"`
 	Authorships    []struct {
 		Author struct {
 			Name string `json:"display_name"`
@@ -85,29 +89,40 @@ func isoDate(date string) string {
 
 // Only provider payloads are cached. Reapply the temporal filter on every read.
 func decodeWorks(raw []byte, provider, asOf string) ([]Node, error) {
+	var hits []Node
+	var malformed []error
+	add := func(n Node, summary string) {
+		if n.ID == "" || strings.TrimSpace(n.Title) == "" || !valid(n.PubDate) || n.PubDate >= asOf {
+			return
+		}
+		workText(&n, summary)
+		n.Provider = provider
+		hits = append(hits, n)
+	}
+	if provider == "arxiv" {
+		err := arxivWorks(raw, asOf, add)
+		return hits, err
+	}
 	var data struct {
-		Message struct{ Items []crossWork }
+		alexWork
+		Message struct {
+			crossWork
+			Items []crossWork
+		}
 		Results []alexWork
 	}
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return nil, err
 	}
-	var hits []Node
-	add := func(n Node) {
-		if n.ID == "" || n.Title == "" || !valid(n.PubDate) || n.PubDate >= asOf {
-			return
-		}
-		n.Text = n.Title
-		n.Provider = provider
-		n.Hash = fmt.Sprintf("%x", sha256.Sum256([]byte(n.Title)))
-		hits = append(hits, n)
-	}
 	if provider == "crossref" {
+		if data.Message.DOI != "" {
+			data.Message.Items = []crossWork{data.Message.crossWork}
+		}
 		for _, w := range data.Message.Items {
 			if len(w.Titles) == 0 {
 				continue
 			}
-			n := Node{ID: w.DOI, Title: w.Titles[0], PubDate: w.Published.date(), SourceURL: "https://doi.org/" + w.DOI}
+			n := Node{ID: w.DOI, Title: plain(w.Titles[0]), PubDate: w.Published.date(), SourceURL: "https://doi.org/" + w.DOI}
 			for _, a := range w.Author {
 				n.Authors = append(n.Authors, a.Family)
 			}
@@ -116,9 +131,12 @@ func decodeWorks(raw []byte, provider, asOf string) ([]Node, error) {
 					n.Retracted = true
 				}
 			}
-			add(n)
+			add(n, plain(w.Abstract))
 		}
 	} else {
+		if data.ID != "" {
+			data.Results = []alexWork{data.alexWork}
+		}
 		for _, w := range data.Results {
 			date := isoDate(w.Date)
 			if w.Date == "" {
@@ -136,10 +154,15 @@ func decodeWorks(raw []byte, provider, asOf string) ([]Node, error) {
 			if updated := isoDate(strings.Split(w.Updated, "T")[0]); updated != "" && updated < asOf {
 				n.Retracted = w.Retracted
 			}
-			add(n)
+			summary, err := abstract(w.Abstract)
+			if err != nil {
+				malformed = append(malformed, fmt.Errorf("work %s: %w", id, err))
+				continue
+			}
+			add(n, summary)
 		}
 	}
-	return hits, nil
+	return hits, errors.Join(malformed...)
 }
 
 type httpStatusError struct {
@@ -156,7 +179,7 @@ func transientProviderErr(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
 		return true
 	}
 	var ne net.Error
@@ -169,15 +192,16 @@ func transientProviderErr(ctx context.Context, err error) bool {
 
 // A SearchSession paces live provider calls and isolates outages within one review.
 type SearchSession struct {
-	g        *Graph
-	pace     time.Duration
-	mu       sync.Mutex
-	failures map[string]int
-	next     map[string]time.Time
+	g       *Graph
+	pace    time.Duration
+	mu      sync.Mutex
+	history map[string][]int
+	errors  []string
+	next    map[string]time.Time
 }
 
 const (
-	// Circuit opens at 6 points: 3 consecutive timeouts/5xx (+2 each) or 6 consecutive 429s (+1 each).
+	// Over 12 live responses, count a timeout or 5xx twice as heavily as a 429.
 	circuitLimit = 6
 	defaultPace  = 350 * time.Millisecond
 )
@@ -187,65 +211,90 @@ func (g *Graph) NewSearchSession() *SearchSession {
 	if g != nil && len(g.providerBase) > 0 {
 		pace = 0
 	}
-	return &SearchSession{g: g, pace: pace, failures: map[string]int{}, next: map[string]time.Time{}}
+	return &SearchSession{g: g, pace: pace, history: map[string][]int{}, next: map[string]time.Time{}}
+}
+
+func (s *SearchSession) Errors() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.errors)
 }
 
 func (s *SearchSession) open(provider string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.failures[provider] >= circuitLimit
+	total := 0
+	for _, n := range s.history[provider] {
+		total += n
+	}
+	return total >= circuitLimit
 }
 
-func (s *SearchSession) waitPace(ctx context.Context, provider string) error {
-	s.mu.Lock()
-	now := time.Now()
-	slot := s.next[provider]
-	if slot.Before(now) {
-		slot = now
-	}
-	s.next[provider] = slot.Add(s.pace)
-	wait := slot.Sub(now)
-	s.mu.Unlock()
-	if wait <= 0 {
-		return ctx.Err()
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
+// Claim the slot only when ready, so another worker's cooldown takes effect.
+func (s *SearchSession) waitPace(ctx context.Context, provider string) (bool, error) {
+	for {
+		s.mu.Lock()
+		if s.open(provider) {
+			s.mu.Unlock()
+			return false, nil
+		}
+		wait := time.Until(s.next[provider])
+		if wait <= 0 {
+			pace := s.pace
+			if provider == "arxiv" && pace > 0 {
+				pace = 3 * time.Second
+			}
+			s.next[provider] = time.Now().Add(pace)
+			s.mu.Unlock()
+			return true, ctx.Err()
+		}
+		s.mu.Unlock()
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false, ctx.Err()
+		case <-timer.C:
+		}
 	}
 }
 
-// Only live completions affect the streak. In-flight successes cannot reset
-// an already-open circuit.
 func (s *SearchSession) record(ctx context.Context, provider string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.failures[provider] >= circuitLimit {
+	if err != nil {
+		s.errors = append(s.errors, err.Error())
+	}
+	if s.open(provider) {
 		return
 	}
-	if err == nil || !transientProviderErr(ctx, err) {
-		if err == nil {
-			s.failures[provider] = 0
-		}
-		return
-	}
-	var se httpStatusError
-	if errors.As(err, &se) && se.code == http.StatusTooManyRequests {
-		s.failures[provider]++
-		cool := se.retryAfter
-		if cool <= 0 && s.pace > 0 {
-			cool = 1500 * time.Millisecond
-		}
+	weight := 0
+	var status httpStatusError
+	if errors.As(err, &status) && status.code == http.StatusTooManyRequests {
+		weight = 1
+		cool := max(status.retryAfter, 4*s.pace)
 		if until := time.Now().Add(cool); until.After(s.next[provider]) {
 			s.next[provider] = until
 		}
-		return
+	} else if transientProviderErr(ctx, err) {
+		weight = 2
 	}
-	s.failures[provider] += 2
+	history := append(s.history[provider], weight)
+	s.history[provider] = history[max(0, len(history)-2*circuitLimit):]
+	if s.open(provider) {
+		log.Printf("literature %s circuit open", provider)
+	}
+}
+
+var exactDOI = regexp.MustCompile(`(?i)^10\.\d{4,9}/\S+$`)
+
+func retryAfter(value string) time.Duration {
+	const limit = 30 * time.Second
+	if n, err := strconv.Atoi(strings.TrimSpace(value)); err == nil {
+		return time.Duration(min(max(n, 0), 30)) * time.Second
+	}
+	if date, err := http.ParseTime(value); err == nil {
+		return min(limit, max(0, time.Until(date)))
+	}
+	return 0
 }
 
 func (g *Graph) Search(ctx context.Context, date, q string) ([]Node, error) {
@@ -267,14 +316,7 @@ func (s *SearchSession) Search(ctx context.Context, date, q string) ([]Node, err
 			base = "https://api." + provider + ".org/works"
 		}
 		rows, err := s.provider(ctx, provider, base, date, q)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
 		if err != nil {
-			if transientProviderErr(ctx, err) {
-				log.Printf("literature %s query skipped: %v", provider, err)
-				continue
-			}
 			return nil, err
 		}
 		hits = append(hits, rows...)
@@ -286,65 +328,97 @@ func (s *SearchSession) Search(ctx context.Context, date, q string) ([]Node, err
 }
 
 func (s *SearchSession) provider(ctx context.Context, name, base, date, q string) ([]Node, error) {
-	g := s.g
 	params := url.Values{"query.bibliographic": {q}, "rows": {"4"}}
 	if name == "openalex" {
 		params = url.Values{"search": {q}, "per_page": {"4"}}
 	}
 	target := base + "?" + params.Encode()
-	file := filepath.Join(g.dir, "cache", name, fmt.Sprintf("%x.json", sha256.Sum256([]byte(target))))
-	raw, err := os.ReadFile(file)
-	if err == nil {
-		return decodeWorks(raw, name, date)
+	if exactDOI.MatchString(q) {
+		target = base + "/"
+		if name == "openalex" {
+			target += "https://doi.org/"
+		}
+		target += url.PathEscape(q)
 	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	// Offline runs can replay the original dated metadata without contacting a provider.
-	if g.Offline || s.open(name) {
-		return nil, nil
-	}
-	if err := s.waitPace(ctx, name); err != nil {
-		return nil, err
-	}
-	if s.open(name) {
-		return nil, nil
-	}
-	hits, err := fetchWorks(ctx, name, target, date, file)
-	if ctx.Err() == nil {
-		s.record(ctx, name, err)
-	}
-	return hits, err
+	return s.request(ctx, name, target, date)
 }
 
-func fetchWorks(ctx context.Context, name, target, date, file string) ([]Node, error) {
-	deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
+func (s *SearchSession) request(ctx context.Context, name, target, date string) ([]Node, error) {
+	g := s.g
+	file := filepath.Join(g.dir, "cache", name, fmt.Sprintf("%x.json", sha256.Sum256([]byte(target))))
+	raw, err := os.ReadFile(file)
+	miss := errors.Is(err, os.ErrNotExist)
+	if miss {
+		if g.Offline {
+			return nil, nil
+		}
+		if ready, err := s.waitPace(ctx, name); err != nil || !ready {
+			return nil, err
+		}
+		raw, err = fetchWorks(ctx, name, target)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		s.record(ctx, name, err)
+		var status httpStatusError
+		if errors.As(err, &status) || transientProviderErr(ctx, err) {
+			log.Printf("literature %s query skipped: %v", name, err)
+			return nil, nil
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	hits, err := decodeWorks(raw, name, date)
+	if err != nil {
+		// Decoders can return independently valid records from a damaged response.
+		note := fmt.Sprintf("%s decode: %v", name, err)
+		log.Print(note)
+		s.mu.Lock()
+		s.errors = append(s.errors, note)
+		s.mu.Unlock()
+		return hits, nil
+	}
+	if miss {
+		return hits, store.Write(file, raw)
+	}
+	return hits, nil
+}
+
+func fetchWorks(ctx context.Context, name, target string) ([]byte, error) {
+	deadline, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(deadline, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
 	}
+	// Keep the cache URL independent of the credentials used on the wire.
+	params := req.URL.Query()
+	agent := "Holmes/1.0"
+	if mail := os.Getenv("HOLMES_LITERATURE_MAILTO"); mail != "" {
+		agent += " (mailto:" + mail + ")"
+		if name != "arxiv" {
+			params.Set("mailto", mail)
+		}
+	}
+	if key := os.Getenv("HOLMES_OPENALEX_API_KEY"); name == "openalex" && key != "" {
+		params.Set("api_key", key)
+	}
+	req.Header.Set("User-Agent", agent)
+	req.URL.RawQuery = params.Encode()
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
+		// Client.Do includes the request URL in errors logged by Search.
+		err.(*url.Error).URL = target
 		return nil, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
 		var ra time.Duration
 		if res.StatusCode == http.StatusTooManyRequests {
-			if sec, err := strconv.Atoi(strings.TrimSpace(res.Header.Get("Retry-After"))); err == nil && sec > 0 {
-				ra = min(time.Duration(sec)*time.Second, 5*time.Second)
-			}
+			ra = retryAfter(res.Header.Get("Retry-After"))
 		}
 		return nil, httpStatusError{provider: name, code: res.StatusCode, retryAfter: ra}
 	}
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 2<<20))
-	if err != nil {
-		return nil, err
-	}
-	hits, err := decodeWorks(raw, name, date)
-	if err != nil {
-		return nil, err
-	}
-	return hits, store.Write(file, raw)
+	return io.ReadAll(io.LimitReader(res.Body, 2<<20))
 }

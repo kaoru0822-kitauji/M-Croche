@@ -103,10 +103,9 @@ func venueRouting(path string, a review.Artifact) error {
 		if len(t.Messages) == 0 {
 			return errors.New("empty review trace")
 		}
-		use := t.Specialist == "Methodology" || t.Specialist == "Anti-Nitpick Critic"
-		if t.Specialist == "Methodology" {
-			method = true
-		}
+		auditor := t.Specialist == "Methodology" || strings.HasPrefix(t.Specialist, "Methodology (Claim ")
+		method = method || auditor
+		use := auditor || t.Specialist == "Anti-Nitpick Critic"
 		system := t.Messages[0].Content
 		if use != strings.Contains(system, review.VenueCriteria(a.Venue, a.VenueRules)) {
 			return errors.New("missing or misrouted venue criteria")

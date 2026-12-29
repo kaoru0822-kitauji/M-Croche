@@ -53,7 +53,11 @@ func TestSkepticalVerification(t *testing.T) {
 		if strings.Contains(req.Messages[1].Content, "obscure convention") {
 			outcome = "clarity"
 		}
-		answer := fmt.Sprintf(`{"outcome":%q,"reason":"Appendix L3"}`, outcome)
+		impact := ""
+		if outcome == "unresolved" {
+			impact = "substantive"
+		}
+		answer := fmt.Sprintf(`{"outcome":%q,"impact":%q,"reason":"Appendix L3"}`, outcome, impact)
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	}))
 	defer srv.Close()
@@ -70,18 +74,22 @@ func TestSkepticalVerification(t *testing.T) {
 	a.Findings = append(a.Findings, f)
 	f.Evidence = "obscure convention"
 	a.Findings = append(a.Findings, f)
+	f.Impact = "fatal"
+	a.Findings = append(a.Findings, f)
 	f.Claim = "fabricated"
 	a.Findings = append(a.Findings, f)
 	f.Lines = []int{4}
 	a.Findings = append(a.Findings, f)
 	f.CheckID = "builtin"
-	f.Lines = []int{1}
+	f.Claim, f.Lines = "Appendix", []int{2}
+	a.Findings = append(a.Findings, f)
+	f.Status = "refuted"
 	a.Findings = append(a.Findings, f)
 	var traces []Trace
 	if err := s.verify(t.Context(), client, &a, &traces, a.evidence(s.brief())); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.Findings) != 2 || a.Findings[0].Status != "unresolved" || a.Findings[1].CheckID != "builtin" || len(a.Clarity) != 1 || a.Clarity[0].Evidence != "Appendix L3" || len(traces) != 3 || a.Online.Calls != 6 || len(a.Verification) != 5 || a.Verification[0].Outcome != "disproved" {
+	if len(a.Findings) != 2 || a.Findings[0].Impact != "" || a.Findings[0].Evidence != "Appendix L3" || a.Findings[0].Status != "unresolved" || a.Findings[1].CheckID != "builtin" || len(a.Clarity) != 1 || a.Clarity[0].Evidence != "Appendix L3" || a.Clarity[0].Impact != "" || len(traces) != 4 || a.Online.Calls != 8 || len(a.Verification) != 6 || a.Verification[0].Outcome != "disproved" {
 		t.Fatal(a, traces)
 	}
 }
@@ -115,15 +123,15 @@ func TestExecutedDiscovery(t *testing.T) {
 			return
 		}
 		if len(req.Messages) == 2 {
-			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"calc","type":"function","function":{"name":"run_python","arguments":"{\"code\":\"print(3+4)\"}"}}]}}]}`)
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"calc","type":"function","function":{"name":"run_python","arguments":"{\"code\":\"assert 3+4==7\"}"}}]}}]}`)
 			return
 		}
-		if req.Messages[3].Content != "7\n" {
+		if req.Messages[3].Content != "" {
 			t.Error("missing computation")
 		}
 		answer := `{"findings":[{"category":"math","line_refs":[1],"claim":"3+4=6","severity":"major","evidence":"sum is seven","evidence_type":"code_rerun","status":"verified"}]}`
 		if strings.Contains(req.Messages[0].Content, "skeptical verifier") {
-			answer = `{"outcome":"verified","reason":"The recomputation contradicts line 1."}`
+			answer = `{"outcome":"verified","impact":"substantive","remaining_failure":"The reported total is unsupported.","reason":"The recomputation contradicts line 1."}`
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	}))
@@ -209,7 +217,7 @@ func TestVerifierBoundedConcurrency(t *testing.T) {
 			t.Error("expected 12 concurrent verifiers")
 		}
 		inFlight.Add(-1)
-		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"outcome\":\"unresolved\",\"reason\":\"checked\"}"}}]}`)
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"outcome\":\"unresolved\",\"impact\":\"substantive\",\"reason\":\"checked\"}"}}]}`)
 	}))
 	defer srv.Close()
 	t.Setenv("HOME", t.TempDir())
@@ -251,6 +259,11 @@ func TestVerificationTracks(t *testing.T) {
 	}
 	d.Outcome = "verified"
 	d.adjudicate(f, claims, 1, true, true, true)
+	if d.Outcome != "verified" {
+		t.Fatal("exploratory Lean run affected non-Lean evidence")
+	}
+	f.EvidenceType = "lean"
+	d.adjudicate(f, claims, 1, true, true, true)
 	if d.Outcome != "unresolved" {
 		t.Fatal("accepted unchecked theorem")
 	}
@@ -259,6 +272,12 @@ func TestVerificationTracks(t *testing.T) {
 	if d.Outcome != "verified" {
 		t.Fatal(d)
 	}
+	d = Decision{Outcome: "verified", Unaddressed: true}
+	d.adjudicate(harness.Finding{Category: "methodology", Core: 1}, claims, 1, true, false, false)
+	if d.Outcome != "verified" || d.Core != 1 {
+		t.Fatal(d)
+	}
+	f.EvidenceType = "quote"
 	f.Category, f.Counterexample = "experimental_design", false
 	for _, test := range []struct {
 		core        int
@@ -325,6 +344,148 @@ func TestIndependentConfirmation(t *testing.T) {
 			d.adjudicate(f, ClaimMap{{}}, steps, tc.python, false, false)
 			if (d.Outcome == "verified") != (steps > 0 && !tc.needRun) || strings.Contains(d.Reason, "Missing independent execution") != (steps > 0 && tc.needRun) {
 				t.Fatal(tc, d)
+			}
+		}
+	}
+}
+
+func TestVerifiedImpactMerge(t *testing.T) {
+	s := session{p: paper.Bundle{Lines: []string{"The estimate uses all observations."}}}
+	a := Artifact{Claims: ClaimMap{{Statement: "Estimate"}}, Findings: []harness.Finding{
+		{Category: "math", Claim: "estimate uses all", Lines: []int{1}},
+		{Category: "numeric", Claim: "uses all observations", Lines: []int{1}},
+	}}
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(req.Messages) == 2 {
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"read","type":"function","function":{"name":"read_lines","arguments":"{}"}}]}}]}`)
+			return
+		}
+		impact := "localized_fixable"
+		if strings.Contains(req.Messages[1].Content, `"category":"numeric"`) {
+			impact = "fatal"
+			if len(req.Messages) == 4 {
+				impact = "unknown"
+			}
+		}
+		remaining := ""
+		if impact == "fatal" {
+			remaining = "The estimate cannot be recovered."
+		}
+		answer := fmt.Sprintf(`{"outcome":"verified","reason":"checked","remaining_failure":%q,"claim_id":1,"impact":%q}`, remaining, impact)
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
+	})
+	var traces []Trace
+	if err := s.verify(t.Context(), client, &a, &traces, s.brief()); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Verification) != 2 || a.Verification[0].Impact != "localized_fixable" || a.Verification[1].Impact != "fatal" || a.Online.Calls != 5 {
+		t.Fatal(a.Verification, a.Online)
+	}
+	if len(a.Findings) != 1 || a.Findings[0].Impact != "fatal" || a.Findings[0].Severity != "major" || a.Findings[0].Category != "numeric" || a.Findings[0].Core != 1 {
+		t.Fatal(a.Findings)
+	}
+}
+
+func TestVerifierBudgetAndLocalizedSeverity(t *testing.T) {
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Tools json.RawMessage }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(req.Tools) > 0 {
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"read","type":"function","function":{"name":"read_lines","arguments":"{}"}}]}}]}`)
+			return
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, `{"outcome":"verified","reason":"Local typo","impact":"localized_fixable"}`)
+	})
+	s := session{p: paper.Bundle{Lines: []string{"Claim"}}}
+	a := Artifact{Findings: []harness.Finding{{Category: "math", Claim: "Claim", Lines: []int{1}, Severity: "major", Status: "verified"}}}
+	var traces []Trace
+	if err := s.verify(t.Context(), client, &a, &traces, s.brief()); err != nil {
+		t.Fatal(err)
+	}
+	if a.Online.Calls != 11 || len(a.Findings) != 1 || a.Findings[0].Impact != "localized_fixable" || a.Findings[0].Severity != "minor" {
+		t.Fatal(a.Online, a.Findings)
+	}
+}
+
+func TestPluginAnomalyRequiresVerification(t *testing.T) {
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, `{"outcome":"disproved","impact":"n/a","reason":"Synthetic data as described."}`)
+	})
+	s := session{p: paper.Bundle{Lines: []string{"Simulated draws."}}}
+	a := Artifact{Claims: ClaimMap{{}, {}}, Findings: []harness.Finding{{Category: "numeric", CheckID: "plugin", Core: 2, Claim: "Simulated draws.", Lines: []int{1}, Status: "unresolved", Impact: "substantive"}}}
+	var traces []Trace
+	if err := s.verify(t.Context(), client, &a, &traces, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Findings) != 0 || a.verificationSummary().ByClaim[2]["disproved"] != 1 || a.Verification[0].Impact != "" {
+		t.Fatal(a)
+	}
+}
+
+func TestMaterialImpactRequiresRemainingFailure(t *testing.T) {
+	var d Decision
+	if err := d.parse(`{"outcome":"verified","reason":"A correction restores the calculation.","impact":"fatal"}`); err == nil || !strings.Contains(err.Error(), "remaining_failure") {
+		t.Fatal(d, err)
+	}
+	if err := d.parse(`{"outcome":"verified","reason":"Observed mismatch.","remaining_failure":"No independent measurement supports the result.","impact":"substantive"}`); err != nil || d.Reason != "Observed mismatch. No independent measurement supports the result." {
+		t.Fatal(d, err)
+	}
+}
+
+func TestEvidenceIntegrityVerdict(t *testing.T) {
+	for _, rule := range []string{
+		"fatal if and only if ALL three", "primary test qualifies independently", "central contribution", "appendix comparisons", "at most substantive",
+		"Primary evidence demonstrates failure", "another subset, protocol", "clarity or unresolved",
+		"Still fails after local corrections", "constructed witnesses",
+	} {
+		if !strings.Contains(verdict, rule) {
+			t.Errorf("missing impact boundary %q", rule)
+		}
+	}
+}
+
+func TestCrossTrackReconciliation(t *testing.T) {
+	numeric := harness.Finding{Category: "numeric", Core: 1, Lines: []int{1}, Claim: "reported mean value"}
+	design := numeric
+	design.Category, design.Claim = "methodology", "the reported mean value includes repeated samples from every group"
+	assumption := design
+	assumption.Category = "assumption"
+	for _, outcome := range []string{"unresolved", "clarity"} {
+		for _, order := range [][]harness.Finding{{numeric, design, assumption}, {design, assumption, numeric}} {
+			base := Artifact{Claims: ClaimMap{{}}}
+			a := base.withSpecialists([]Artifact{{Findings: order}})
+			if len(a.Findings) != 2 {
+				t.Fatal(a.Findings)
+			}
+			pool, err := newJudgmentPool(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := verifier{pool: pool, results: map[string]*verification{
+				candidateKey(numeric): {d: Decision{Outcome: outcome, Reason: "limited measurement"}},
+				candidateKey(design):  {d: Decision{Outcome: "verified", Impact: "substantive", Reason: "confounded estimate"}},
+			}}
+			var traces []Trace
+			if err := v.finish(&a, &traces); err != nil {
+				t.Fatal(err)
+			}
+			if len(a.Verification) != 2 || len(a.Findings) != 1 || a.Findings[0].Track != L2 || a.Findings[0].Impact != "substantive" || len(a.Clarity) != 0 || len(a.Friction) != 1 || a.Friction[0].Kind != "panel_disagreement" {
+				t.Fatal(a)
+			}
+			if outcome == "clarity" {
+				in := session{}.synthesisInput(&a)
+				evidence := in.Substantive[0].Evidence
+				if !strings.Contains(evidence, "confounded estimate") || !strings.Contains(evidence, "limited measurement") {
+					t.Fatal(evidence)
+				}
 			}
 		}
 	}

@@ -6,17 +6,15 @@ import (
 	"html"
 	"math/rand"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/Mila/Holmes/internal/harness"
 	"github.com/Mila/Holmes/internal/loop"
+	"github.com/Mila/Holmes/internal/paper"
 	"github.com/Mila/Holmes/internal/review"
 	"github.com/Mila/Holmes/internal/store"
 )
-
-var smallCaps = regexp.MustCompile(`\b([A-Z]) ([A-Z]{2,})\b`)
 
 func render(path, out string) error {
 	if path == "" || out == "" {
@@ -28,14 +26,28 @@ func render(path, out string) error {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Review of %s\n\n%s · %s\n\n", html.EscapeString(a.Title), a.ID, a.Version)
+	if assessment := a.Synthesis; assessment != nil {
+		b.WriteString("## Overall Assessment & Scores\n\n")
+		fmt.Fprintf(&b, "%s\n\n", html.EscapeString(assessment.Summary))
+		s := assessment.Scores
+		b.WriteString("| Criterion | Rating |\n| --- | ---: |\n")
+		fmt.Fprintf(&b, "| Soundness | %d/4 |\n| Presentation | %d/4 |\n| Originality | %d/4 |\n| Significance | %d/4 |\n", s.Soundness, s.Presentation, s.Originality, s.Significance)
+		fmt.Fprintf(&b, "| Overall | %d/10 |\n| Confidence | %d/5 |\n| Recommendation | %s |\n\n", s.Overall, s.Confidence, html.EscapeString(s.Recommendation))
+		fmt.Fprintf(&b, "### L3 Synthesis\n\n%s\n\n### Rationales\n\n", html.EscapeString(assessment.Taste))
+		for _, r := range assessment.Rationales {
+			fmt.Fprintf(&b, "- %s (%s)\n", html.EscapeString(r.Reason), html.EscapeString(strings.Join(r.CitedIDs, ", ")))
+		}
+		b.WriteByte('\n')
+	}
 	for _, section := range []struct {
 		title   string
 		impacts []review.Impact
 	}{
 		{"Core-Claim Breakers", []review.Impact{review.Breaker}},
-		{"Methodological, Assumption & Field-Positioning Concerns", []review.Impact{review.Concern, review.Unresolved}},
+		{"Substantive Findings & Unresolved Concerns", []review.Impact{review.Concern, review.Unresolved}},
 		{"Clarity & Presentation Questions", []review.Impact{review.Clarity}},
 		{"Minor Technical Issues", []review.Impact{review.Minor}},
+		{"Failed Verification Checks", []review.Impact{review.FailedCheck}},
 	} {
 		fmt.Fprintf(&b, "## %s\n\n", section.title)
 		count := 0
@@ -48,10 +60,17 @@ func render(path, out string) error {
 				continue
 			}
 			count++
-			fmt.Fprintf(&b, "### %s · %s · %s\n\n", f.ID, f.Category, f.Status)
+			fmt.Fprintf(&b, "### %s · %s · %s", f.ID, f.Category, f.Status)
+			if f.Impact != "" {
+				fmt.Fprintf(&b, " · %s", f.Impact)
+			}
+			b.WriteString("\n\n")
 			if f.Core > 0 && f.Core <= len(a.Claims) {
 				fmt.Fprintf(&b, "**Claim %d** %s\n\n", f.Core, html.EscapeString(a.Claims[f.Core-1].Statement))
 			}
+			f.Lines = slices.Clone(f.Lines)
+			slices.Sort(f.Lines)
+			f.Lines = slices.Compact(f.Lines)
 			for i := 0; i < len(f.Lines); {
 				first := f.Lines[i]
 				anchor, ok := a.Anchors[first]
@@ -66,11 +85,7 @@ func render(path, out string) error {
 					}
 					end++
 				}
-				section := anchor.Section
-				// PDF small caps often separate the initial capital from the word.
-				if strings.ToUpper(section) == section {
-					section = smallCaps.ReplaceAllString(section, "$1$2")
-				}
+				section := paper.HeadingText(anchor.Section)
 				b.WriteString("**")
 				if section != "" && !strings.ContainsAny(section, "∞√∑") {
 					fmt.Fprintf(&b, "%s ", html.EscapeString(section))
@@ -87,7 +102,7 @@ func render(path, out string) error {
 				i = end
 			}
 			fmt.Fprintf(&b, "**%s** %s\n\n", f.EvidenceType, html.EscapeString(f.Evidence))
-			if f.Question != "" {
+			if a.Impact(f) != review.FailedCheck && f.Question != "" {
 				fmt.Fprintf(&b, "**For the authors** %s\n\n", html.EscapeString(f.Question))
 			}
 		}

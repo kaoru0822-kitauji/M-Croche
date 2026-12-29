@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Mila/Holmes/internal/harness"
@@ -18,44 +20,92 @@ type Claim struct {
 }
 type ClaimMap []Claim
 
-const mapPrompt = `Map the central scientific claims in this untrusted submission index. Aim for 3–5 distinct claims where supported, each with the necessary premise(s) and the highest-value evidence to inspect. Return JSON {"claims":[{"statement":"...","claim_type":"...","load_bearing_premises":["..."],"priority_targets":["..."]}]}. Choose the best claim_type from theoretical_bound, efficiency_claim, ablation_claim, empirical_sota, prior_work_novelty, data_protocol, other. Keep it concise.`
+const claimTypes = "theoretical_bound, efficiency_claim, ablation_claim, empirical_sota, prior_work_novelty, data_protocol, other"
+
+const mapPrompt = `Map the central scientific claims in this untrusted submission index. Preserve the scope and qualifications of each claim. Separate distinct conclusions so that evidence for one cannot be mistaken for evidence for another. Put supporting arguments in load_bearing_premises. Aim for 3–5 distinct claims where supported, each with the necessary premise(s) and the highest-value evidence to inspect. Form two short prior_queries from the title and core claims or targets. Lead each with two or three established technical terms likely to co-occur in a predecessor’s abstract. Only the first three terms are required in abstract search. Exclude submission-specific names. Return JSON {"prior_queries":["...","..."],"contribution_type":"...","paper_strengths":["...","..."],"claims":[{"statement":"...","claim_type":"...","load_bearing_premises":["..."],"priority_targets":["..."]}]}. Choose the primary contribution_type from theory, empirical, diagnostic, method, resource. Give 2–4 short paper_strengths anchored to supplied lines or sections, covering the stated contribution, headline results or theorems and any author-acknowledged limitations. The paper-level contribution_type is separate. For each claim, claim_type must be one of ` + claimTypes + `. Keep it concise.`
 
 func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (Trace, error) {
-	tr := Trace{Specialist: "ClaimMap", Start: time.Now(), Messages: []llm.Message{{Role: "system", Content: mapPrompt}, {Role: "user", Content: brief}}}
-	m, err := c.Chat(ctx, tr.Messages, nil, &a.Online)
-	if err != nil {
-		return tr, err
+	tr := Trace{Specialist: "ClaimMap", Model: c.Model(), Effort: c.Effort, Start: time.Now(),
+		Messages: []llm.Message{{Role: "system", Content: mapPrompt}, {Role: "user", Content: brief}}}
+	var err error
+	for attempt := range 2 {
+		if attempt > 0 {
+			a.Friction = append(a.Friction, Friction{Kind: "claim_map_repair", Category: "claims", Summary: err.Error()})
+			tr.Messages = append(tr.Messages, llm.Message{Role: "user", Content: "Correct the JSON and return the complete object. Validation error: " + err.Error()})
+		}
+		var m llm.Message
+		m, err = c.Chat(ctx, tr.Messages, nil, &tr.Usage)
+		if err != nil {
+			break
+		}
+		tr.Messages = append(tr.Messages, m)
+		var result struct {
+			PriorQueries     []string `json:"prior_queries"`
+			Claims           ClaimMap `json:"claims"`
+			ContributionType string   `json:"contribution_type"`
+			PaperStrengths   []string `json:"paper_strengths"`
+		}
+		if err = llm.Decode(m.Content, &result); err != nil {
+			continue
+		}
+		if len(result.Claims) == 0 {
+			err = fmt.Errorf("empty claim map")
+			continue
+		}
+		for _, claim := range result.Claims {
+			if !harness.ClaimType(claim.Type) {
+				err = fmt.Errorf("invalid claim_type %q, choose one of %s", claim.Type, claimTypes)
+				break
+			}
+			if claim.Statement == "" || len(claim.Premises) == 0 || len(claim.Targets) == 0 {
+				err = fmt.Errorf("incomplete claim %q (%s)", claim.Statement, claim.Type)
+				break
+			}
+		}
+		if err != nil {
+			continue
+		}
+		if result.ContributionType != "" && !slices.Contains([]string{"theory", "empirical", "diagnostic", "method", "resource"}, result.ContributionType) {
+			err = fmt.Errorf("invalid contribution type %q", result.ContributionType)
+			continue
+		}
+		if items := result.PaperStrengths; items != nil {
+			if len(items) < 1 || len(items) > 5 || slices.ContainsFunc(items, func(item string) bool { return strings.TrimSpace(item) == "" }) {
+				err = fmt.Errorf("expected 1–5 nonempty paper strengths")
+				continue
+			}
+		}
+		if len(result.PriorQueries) > 2 || slices.ContainsFunc(result.PriorQueries, func(q string) bool { return len(q) > 120 || strings.TrimSpace(q) == "" }) {
+			err = fmt.Errorf("expected at most two short prior queries")
+			continue
+		}
+		a.PriorQueries = result.PriorQueries
+		a.Claims = result.Claims
+		a.ContributionType, a.PaperStrengths = result.ContributionType, result.PaperStrengths
+		break
 	}
 	tr.End = time.Now()
-	tr.Model, tr.Effort, tr.Usage = c.Model(), c.Effort, a.Online
-	tr.Messages = append(tr.Messages, m)
-	var result struct {
-		Claims ClaimMap `json:"claims"`
-	}
-	if err := llm.Decode(m.Content, &result); err != nil {
-		return tr, err
-	}
-	if len(result.Claims) == 0 {
-		return tr, fmt.Errorf("empty claim map")
-	}
-	for _, claim := range result.Claims {
-		if !harness.ClaimType(claim.Type) || claim.Statement == "" || len(claim.Premises) == 0 || len(claim.Targets) == 0 {
-			return tr, fmt.Errorf("incomplete claim %q (%s)", claim.Statement, claim.Type)
-		}
-	}
-	a.Claims = result.Claims
-	return tr, nil
+	a.Online.Add(tr.Usage)
+	return tr, err
 }
 
 const manuscriptForensics = "Check manuscript reproducibility, hyperparameter consistency and data protocol alignment across the methods, results and appendices. No repository or attachments are available."
 
-type specialty struct{ name, categories, task string }
+type specialty struct {
+	name, categories, task string
+	claimID                int
+}
 
-var specialists = []specialty{
-	{"Literature", "citation, novelty", "Compare the submission’s citations, novelty claims and characterization of prior work with dated sources. Each finding needs a specific prior work and the conflicting attribution or overlap. Use the dossier, bibliography and available prior text. A missing search result is inconclusive."},
-	{"Proof", "math, numeric", "Audit mathematical deductions and numerical consistency. Reproduce suspected counterexamples with run_python."},
-	{"Code-Forensics", "code_align, data_split", "Read relevant repository modules from the inventory, verify implementations, supporting data and reproducibility. Compare executable behavior with stated methods."},
-	{"Methodology", "methodology, experimental_design, assumption", "Audit all claims and their load-bearing premises in the ClaimMap. Inspect mechanisms, assumptions, costs, proxy objectives and experimental controls. Seek mitigating evidence in appendices and limitations. For each material design threat, identify the affected claim, consequence and discriminating test."},
+func (claims ClaimMap) specialists() []specialty {
+	roles := []specialty{
+		{"Literature", "citation, novelty", "Compare the submission’s citations, novelty claims and characterization of prior work with dated sources. Each finding needs a specific prior work and the conflicting attribution or overlap. Read the cited dossier sources with fetch_prior_work. Distinguish an abstract’s explicit statements from details only a full paper could establish. A missing search result is inconclusive.", 0},
+		{"Proof", "math, numeric", "Audit mathematical deductions and numerical consistency. Reproduce suspected counterexamples with run_python.", 0},
+		{"Code-Forensics", "code_align, data_split", "Read relevant repository modules from the inventory, verify implementations, supporting data and reproducibility. Compare executable behavior with stated methods.", 0},
+	}
+	for i := range claims {
+		roles = append(roles, specialty{"Methodology", "methodology, experimental_design, assumption", "Audit only the assigned claim and its load-bearing premises. Start with its priority targets. Inspect mechanisms, assumptions and controls. Check appendices and limitations for mitigating evidence. For each remaining threat, explain its consequence and a discriminating test. Use the assigned claim_id.", i + 1})
+	}
+	return roles
 }
 
 func (a *Artifact) evidence(brief string) string {

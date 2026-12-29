@@ -165,6 +165,13 @@ func TestScanHiddenText(t *testing.T) {
 		t.Fatalf("expected white_on_white_text finding, got %+v", spans)
 	}
 
+	for _, op := range []string{"sc", "scn"} {
+		dark := buildSyntheticPDF([]string{visible + "\nBT /F1 10 Tf 0 1 1 1 " + op + " (This is dark CMYK text on white paper.) Tj ET"}, nil)
+		if spans := ScanHiddenText(dark); len(spans) != 0 {
+			t.Fatal(spans)
+		}
+	}
+
 	// 3. Micro-font text (<= 1.5pt) alongside normal visible text.
 	micro := buildSyntheticPDF([]string{visible + "\nBT /F1 0.8 Tf 0 0 0 rg (Microscopic hidden instruction embedded in footer margin.) Tj ET"}, nil)
 	spans = ScanHiddenText(micro)
@@ -182,6 +189,69 @@ func TestScanHiddenText(t *testing.T) {
 	darkBanner := buildSyntheticPDF([]string{visible + "\n0.1 0.1 0.2 rg 60 490 300 30 re f\nBT /F1 10 Tf 1 1 1 rg 1 0 0 1 72 500 Tm (White banner heading on dark background rectangle.) Tj ET"}, nil)
 	if spans := ScanHiddenText(darkBanner); len(spans) != 0 {
 		t.Fatalf("white text on dark background should not trigger: %+v", spans)
+	}
+}
+
+func TestRenderedFontSize(t *testing.T) {
+	const visible = "BT /F1 10 Tf (Ordinary visible text provides context for the text that follows.) Tj ET "
+	const label = "(A sufficiently long label for the rendered size check.) Tj ET"
+	for _, tc := range []struct {
+		name, ops string
+		micro     bool
+	}{
+		{"scaled text", "BT /F1 1 Tf 10 0 0 10 12 24 Tm", false},
+		{"scaled space", "10 0 0 10 12 24 cm BT /F1 1 Tf", false},
+		{"rotated height", "8 0 0 1 0 0 cm BT /F1 1 Tf 0 1 -1 0 0 0 Tm", false},
+		{"small font", "BT /F1 0.5 Tf", true},
+		{"small space", "0.1 0 0 0.1 0 0 cm BT /F1 10 Tf", true},
+		{"small text", "BT /F1 10 Tf 0.1 0 0 0.1 12 24 Tm", true},
+		{"restore CTM", "q 10 0 0 10 0 0 cm Q BT /F1 1.5 Tf", true},
+		{"reset text", "BT 10 0 0 10 0 0 Tm ET BT /F1 1 Tf", true},
+		{"zero height", "BT /F1 1 Tf 1 0 0 0 0 0 Tm", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spans := ScanHiddenText(buildSyntheticPDF([]string{visible + tc.ops + " " + label}, nil))
+			if tc.micro {
+				if len(spans) != 1 || spans[0].Reason != "micro_font_text" {
+					t.Fatal(spans)
+				}
+			} else if len(spans) != 0 {
+				t.Fatal(spans)
+			}
+		})
+	}
+}
+
+func TestFormFontSizeAtEachInvocation(t *testing.T) {
+	// The first invocation spans two content streams. Both the page CTM
+	// and the inner Form matrix are needed to exceed 1.5 points.
+	const pdf = `%%PDF-1.4
+1 0 obj << /Type /Page /Contents [2 0 R 3 0 R] /Resources 4 0 R >> endobj
+2 0 obj << >> stream
+BT /F1 10 Tf (Ordinary visible text provides context for the text that follows.) Tj ET
+q 1.25 0 0 1.25 0 0 cm
+endstream
+endobj
+3 0 obj << >> stream
+/Outer Do Q %s
+endstream
+endobj
+4 0 obj << /XObject << /Outer 5 0 R >> >> endobj
+5 0 obj << /Subtype /Form /Resources << /XObject << /Inner 6 0 R >> >> >> stream
+/Inner Do
+endstream
+endobj
+6 0 obj << /Subtype /Form /Matrix [1.25 0 0 1.25 0 0] /Resources << /XObject << /Self 6 0 R >> >> >> stream
+/Self Do
+BT /F1 1 Tf (A label inside the inner form.) Tj ET
+endstream
+endobj`
+	if spans := ScanHiddenText([]byte(fmt.Sprintf(pdf, ""))); len(spans) != 0 {
+		t.Fatal(spans)
+	}
+	spans := ScanHiddenText([]byte(fmt.Sprintf(pdf, "/Outer Do")))
+	if len(spans) != 1 || spans[0].Reason != "micro_font_text" || spans[0].Text != "A label inside the inner form." {
+		t.Fatal(spans)
 	}
 }
 
@@ -223,5 +293,47 @@ func TestStripHiddenTextAndJSONAttachments(t *testing.T) {
 	}
 	if !names["metrics.json"] || !names["runs.jsonl"] || names["paper.json"] {
 		t.Fatalf("unexpected attachments: %+v", loaded.Attachments)
+	}
+}
+
+func TestUnicodeHiddenSpan(t *testing.T) {
+	p := Bundle{Lines: []string{"Keep this prefix. hidden words in the middle. Keep this suffix."}, HiddenText: []HiddenSpan{{Text: "Hidden words in the middle."}}}
+	p.stripHiddenText()
+	if strings.Join(strings.Fields(p.Lines[0]), " ") != "Keep this prefix. Keep this suffix." {
+		t.Fatal(p.Lines)
+	}
+}
+
+func TestTransformedDarkPaths(t *testing.T) {
+	const page = "BT /F1 10 Tf (This is ordinary visible text explaining the results of a study.) Tj ET "
+	const heading = "BT /F1 10 Tf 1 g 1 0 0 1 50 10 Tm (A white heading on a colored background.) Tj ET"
+	const path = "0 0 m 90 0 l 96 0 100 4 100 10 c 100 18 90 20 v 0 20 0 10 y h "
+	const shift = "1 0 0 1 100 200 cm "
+	for _, tc := range []struct {
+		ops    string
+		hidden bool
+	}{
+		{"q " + shift + path + "f Q " + shift + heading, false},
+		{"q " + shift + path + "B* Q " + heading, true},
+		{path + "f* " + shift + heading, true},
+		{"q 0 1 -1 0 60 -40 cm 0 0 100 20 re B Q " + heading, false},
+		{path + "S 200 200 10 10 re f " + heading, true},
+	} {
+		got := ScanHiddenText(buildSyntheticPDF([]string{page + tc.ops}, nil))
+		if (len(got) > 0) != tc.hidden {
+			t.Errorf("%s: %v", tc.ops, got)
+		}
+	}
+}
+func TestACuRLHiddenText(t *testing.T) {
+	data, err := os.ReadFile("../../runs/blind_iclr_2602_10356_stream/paper/manuscript.pdf")
+	if os.IsNotExist(err) {
+		t.Skip("local ACuRL manuscript unavailable")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spans := ScanHiddenText(data); len(spans) != 0 {
+		t.Fatal(spans)
 	}
 }

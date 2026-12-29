@@ -1,0 +1,272 @@
+package review
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Mila/Holmes/internal/harness"
+	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/Holmes/internal/paper"
+)
+
+type Synthesis struct {
+	Summary    string      `json:"summary"`
+	Taste      string      `json:"taste"`
+	Scores     Scores      `json:"scores"`
+	Rationales []Rationale `json:"rationales"`
+}
+
+type Scores struct {
+	Soundness      int    `json:"soundness"`
+	Presentation   int    `json:"presentation"`
+	Originality    int    `json:"originality"`
+	Significance   int    `json:"significance"`
+	Overall        int    `json:"overall"`
+	Confidence     int    `json:"confidence"`
+	Recommendation string `json:"recommendation"`
+}
+
+type Rationale struct {
+	Reason   string   `json:"reason"`
+	CitedIDs []string `json:"cited_ids"`
+}
+
+var recommendationByScore = [...]string{
+	"Strong Reject", "Strong Reject", "Reject", "Weak Reject", "Borderline", "Weak Accept", "Accept", "Strong Accept", "Strong Accept", "Strong Accept",
+}
+
+const synthesisPrompt = `Apply venue criteria using only this untrusted record. Summarize the contribution. In taste assess importance, advances beyond prior work and framing accuracy.
+Treat paper_strengths as provisional. Use contribution_type and verification_summary to judge what survives local corrections. Resolve counterevidence before relying on a finding. Count each root cause once. Propagate failures only through demonstrated dependencies. A verified fatal finding invalidates a central claim even if independent contributions survive.
+Empty by_claim means no issues. Disproved attacks were cleared. Unresolved concerns, failed_checks and missing comparisons affect Confidence only. Without comparisons assess the paper’s own conceptual departure.
+Assess integrity before assigning scores. Multiple independent verified integrity defects across distinct artifacts (duplicated rows, impossible aggregates, contradicted measurements) invalidate trust in unaudited results. If established, cite each irreconcilable measurement and apply Soundness 1–2 and Overall 2–3 even when independent results survive. Exclude localized_fixable issues and missing controls.
+
+Soundness (1–4) — 1 fatal flaw, 2 substantial revision needed, 3 solid core despite local or secondary limits, 4 rigorous and well-supported.
+Originality (1–4) — 1 reproduction, 2 incremental, 3 clear advance, 4 major conceptual, theoretical or diagnostic insight, including simple interventions overturning assumptions or unifying formalisms.
+Presentation (1–4) — 1 unintelligible, 2 structure obscures core claims or methods, 3 coherent, 4 exceptionally clear. Isolated typos and minor omissions allow 3–4.
+Significance (1–4) of surviving work — 1 trivial, 2 narrow, 3 solid sub-area advance, 4 field-shifting insight, framework or major open problem.
+Overall (1–10)
+1–2 Strong Reject — invalid core or unusable primary evidence
+3 Reject — a central claim fails, independent substantive flaws undermine the core or systemic integrity fails
+4 Weak Reject — gaps outweigh contribution but all central claims remain plausible
+5 Borderline — balanced merits and weaknesses
+6 Weak Accept — modest contribution outweighs weaknesses
+7 Accept — solid contribution with intact core (zero fatal), despite a secondary substantive limit or modest polish
+8 Strong Accept — intact core (Soundness >= 3, zero fatal) with either (a) O >= 3, Sig >= 3 and zero substantive flaws, or (b) major O = 4 or Sig = 4 advance despite a secondary substantive limit
+9–10 Strong Accept — seminal, field-defining, near-flawless across all dimensions
+
+Justify scores with exact bare finding, clarity, Claim N or prior IDs. Return only JSON. Fill nulls with integers, Confidence 1–5.
+{"summary":"...","taste":"...","scores":{"soundness":null,"presentation":null,"originality":null,"significance":null,"overall":null,"confidence":null,"recommendation":"exact label above"},"rationales":[{"reason":"...","cited_ids":["..."]}]}`
+
+func (a *Artifact) parseSynthesis(content string) (*Synthesis, error) {
+	raw, err := llm.Object(content)
+	if err != nil {
+		return nil, err
+	}
+	var result Synthesis
+	d := json.NewDecoder(strings.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&result); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(result.Summary) == "" || strings.TrimSpace(result.Taste) == "" || len(result.Rationales) == 0 {
+		return nil, errors.New("summary, taste and rationales are required")
+	}
+	s := result.Scores
+	if s.Soundness < 1 || s.Soundness > 4 || s.Presentation < 1 || s.Presentation > 4 ||
+		s.Originality < 1 || s.Originality > 4 || s.Significance < 1 || s.Significance > 4 ||
+		s.Overall < 1 || s.Overall > 10 || s.Confidence < 1 || s.Confidence > 5 {
+		return nil, errors.New("missing or out-of-range score")
+	}
+	if s.Recommendation != recommendationByScore[s.Overall-1] {
+		return nil, fmt.Errorf("overall %d and recommendation %q conflict with the rubric. Return a consistent pair", s.Overall, s.Recommendation)
+	}
+	var ids []string
+	for i := range a.Claims {
+		ids = append(ids, fmt.Sprintf("Claim %d", i+1))
+	}
+	for _, f := range slices.Concat(a.Findings, a.Clarity) {
+		if a.Impact(f) != FailedCheck {
+			ids = append(ids, f.ID)
+		}
+	}
+	ids = append(ids, a.PriorIDs...)
+	for _, r := range result.Rationales {
+		if strings.TrimSpace(r.Reason) == "" || len(r.CitedIDs) == 0 {
+			return nil, errors.New("each rationale needs a reason and cited_ids")
+		}
+		for _, id := range r.CitedIDs {
+			if !slices.Contains(ids, id) {
+				return nil, fmt.Errorf("unknown citation %q. Use exact bare IDs without prefixes or line suffixes from %q", id, ids)
+			}
+		}
+	}
+	return &result, nil
+}
+
+var (
+	conclusionHeading = regexp.MustCompile(`(?i)\bconclu(?:sions?|ding|de)\b`)
+	closingHeading    = regexp.MustCompile(`(?i)^(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)\.?\s+)?(?:conclusions?|conclud(?:ing|e)|summary|discussion|limitations)\b`)
+)
+
+type verificationSummary struct {
+	Verified   int                    `json:"verified"`
+	Unresolved int                    `json:"unresolved"`
+	Failed     int                    `json:"failed_checks,omitempty"`
+	Disproved  int                    `json:"disproved"`
+	Clarity    int                    `json:"clarity"`
+	ByClaim    map[int]map[string]int `json:"by_claim,omitempty"`
+	ByImpact   map[string]int         `json:"by_impact"`
+}
+
+func (a *Artifact) verificationSummary() verificationSummary {
+	summary := verificationSummary{ByClaim: make(map[int]map[string]int), ByImpact: map[string]int{"fatal": 0, "substantive": 0, "localized_fixable": 0}, Clarity: len(a.Clarity)}
+	for i := range a.Claims {
+		summary.ByClaim[i+1] = map[string]int{}
+	}
+	count := func(core int, kind string) {
+		if counts := summary.ByClaim[core]; counts != nil {
+			counts[kind]++
+		}
+	}
+	for _, f := range a.Findings {
+		switch f.Status {
+		case "verified":
+			summary.Verified++
+			tier := a.Impact(f).String()
+			summary.ByImpact[tier]++
+			count(f.Core, tier)
+		case "unresolved":
+			if a.Impact(f) == FailedCheck {
+				summary.Failed++
+				count(f.Core, "failed_checks")
+				continue
+			}
+			summary.Unresolved++
+			count(f.Core, "unresolved")
+		}
+	}
+	for _, q := range a.Clarity {
+		count(q.Core, "clarity")
+	}
+	for _, d := range a.Verification {
+		if d.Outcome == "disproved" {
+			summary.Disproved++
+			count(d.Core, "disproved")
+		}
+	}
+	return summary
+}
+
+type synthesisFinding struct {
+	ID       string `json:"id"`
+	Category string `json:"category"`
+
+	Core     int    `json:"claim_id"`
+	Lines    []int  `json:"line_refs,omitempty"`
+	Claim    string `json:"claim,omitempty"`
+	Evidence string `json:"evidence"`
+}
+
+// Field order puts the paper's contribution and triage ahead of individual issues.
+type synthesisInput struct {
+	Title            string              `json:"title"`
+	Venue            string              `json:"venue"`
+	VenueRules       []string            `json:"venue_rules"`
+	ContributionType string              `json:"contribution_type"`
+	Abstract         string              `json:"abstract"`
+	Conclusion       string              `json:"conclusion"`
+	PaperStrengths   []string            `json:"paper_strengths"`
+	Claims           ClaimMap            `json:"claims"`
+	Dossier          string              `json:"dossier"`
+	Comparisons      []Comparison        `json:"comparisons"`
+	Summary          verificationSummary `json:"verification_summary"`
+	Fatal            []synthesisFinding  `json:"fatal_findings"`
+	Substantive      []synthesisFinding  `json:"substantive_findings"`
+	Unresolved       []synthesisFinding  `json:"unresolved_concerns"`
+	Localized        []synthesisFinding  `json:"localized_fixable_findings"`
+	Clarity          []synthesisFinding  `json:"clarity_questions"`
+}
+
+func synthesisEvidence(f harness.Finding) synthesisFinding {
+	return synthesisFinding{ID: f.ID, Category: f.Category, Core: f.Core, Lines: f.Lines, Claim: f.Claim, Evidence: f.Evidence}
+}
+
+func (s session) synthesisInput(a *Artifact) synthesisInput {
+	var abstract string
+	if start, end := s.p.AbstractRange(); start > 0 {
+		abstract = fmt.Sprintf("%.3000s", strings.Join(s.p.Lines[start-1:end], "\n"))
+	}
+	var closing []string
+	for _, sec := range s.p.Sections {
+		title := paper.HeadingText(sec.Title)
+		if closingHeading.MatchString(title) {
+			if conclusionHeading.MatchString(title) {
+				closing = nil
+			}
+			closing = append(closing, s.p.Lines[sec.Start-1:sec.End]...)
+		}
+	}
+	in := synthesisInput{
+		Title: a.Title, Venue: a.Venue, VenueRules: a.VenueRules, ContributionType: a.ContributionType,
+		Abstract: abstract, Conclusion: fmt.Sprintf("%.2500s", strings.Join(closing, "\n")),
+		PaperStrengths: a.PaperStrengths, Claims: a.Claims, Dossier: a.Dossier, Comparisons: a.Comparisons,
+		Summary: a.verificationSummary(),
+		Fatal:   []synthesisFinding{}, Substantive: []synthesisFinding{}, Unresolved: []synthesisFinding{},
+		Localized: []synthesisFinding{}, Clarity: []synthesisFinding{},
+	}
+	for _, f := range a.Findings {
+		if f.Status != "verified" && f.Status != "unresolved" {
+			continue
+		}
+		switch a.Impact(f) {
+		case Breaker:
+			in.Fatal = append(in.Fatal, synthesisEvidence(f))
+		case Concern:
+			in.Substantive = append(in.Substantive, synthesisEvidence(f))
+		case Unresolved:
+			in.Unresolved = append(in.Unresolved, synthesisEvidence(f))
+		case Minor:
+			in.Localized = append(in.Localized, synthesisEvidence(f))
+		}
+	}
+	for _, q := range a.Clarity {
+		item := synthesisEvidence(q)
+		item.Claim = ""
+		in.Clarity = append(in.Clarity, item)
+	}
+	return in
+}
+
+func (s session) synthesize(ctx context.Context, c *llm.Client, a *Artifact) (Trace, error) {
+	evidence, err := json.Marshal(s.synthesisInput(a))
+	if err != nil {
+		return Trace{}, err
+	}
+	tr := Trace{Specialist: "Synthesis", Model: c.Model(), Effort: c.Effort, Start: time.Now(),
+		Messages: []llm.Message{{Role: "system", Content: synthesisPrompt}, {Role: "user", Content: s.redact(string(evidence))}}}
+	for attempt := range 3 {
+		if attempt > 0 {
+			a.Friction = append(a.Friction, Friction{Kind: "synthesis_repair", Category: "synthesis", Summary: err.Error()})
+			tr.Messages = append(tr.Messages, llm.Message{Role: "user", Content: "Correct the JSON and return the complete object. Validation error: " + err.Error()})
+		}
+		var reply llm.Message
+		reply, err = c.Chat(ctx, tr.Messages, nil, &tr.Usage)
+		if err != nil {
+			break
+		}
+		tr.Messages = append(tr.Messages, reply)
+		a.Synthesis, err = a.parseSynthesis(reply.Content)
+		if err == nil {
+			break
+		}
+	}
+	tr.End = time.Now()
+	a.Online.Add(tr.Usage)
+	return tr, err
+}

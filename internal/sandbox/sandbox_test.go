@@ -120,3 +120,26 @@ func TestOptionalRuntimes(t *testing.T) {
 		}
 	})
 }
+
+func TestRuntimeEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(python, filepath.Join(bin, "python3")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	_, err = RunPython(t.Context(), nil, `import os, resource
+assert os.getcwd() == os.environ["HOME"] == os.environ["TMPDIR"]
+assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] >= 256
+assert all(os.environ[k]=="1" for k in ["OMP_NUM_THREADS","OPENBLAS_NUM_THREADS","MKL_NUM_THREADS"])`, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+}

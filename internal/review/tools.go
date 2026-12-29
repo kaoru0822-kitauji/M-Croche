@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
 	"image/png"
 	"maps"
 	"os"
@@ -71,7 +73,11 @@ func (s session) tools() json.RawMessage {
 			if f == "start" || f == "end" || f == "timeout_sec" || f == "page" || f == "context" {
 				kind = "integer"
 			}
-			props[f] = map[string]string{"type": kind}
+			prop := map[string]any{"type": kind}
+			if name == "fetch_prior_work" && f == "id" {
+				prop["enum"] = slices.Sorted(maps.Keys(s.priors))
+			}
+			props[f] = prop
 		}
 		args := map[string]any{"type": "object", "properties": props}
 		if len(required) > 0 {
@@ -81,21 +87,24 @@ func (s session) tools() json.RawMessage {
 	}
 	add("read_section", "Read a section by outline title. Continue with read_lines if clipped.", "title", "title")
 	add("read_lines", "Read numbered lines inclusive. Omit file for manuscript or use inventory path.", "file start end")
-	add("search_text", "Find literal text. Omit file for manuscript. Optional start line and context lines before/after each hit (default 2 for up to 10 hits, otherwise 0).", "q file start context", "q")
+	add("search_text", "Find literal text. Omit file for the manuscript, or set file to an inventory file or directory path to search its text files recursively. Optional start line and context lines before/after each hit (default 2 for up to 10 hits, otherwise 0).", "q file start context", "q")
 	add("inspect_figure", "Inspect the PNG for a figure or table by inventory ID.", "id", "id")
 	add("inspect_page", "Render and inspect a 1-based PDF page as PNG for garbled formulas, proofs, or uncaptioned figures/tables.", "page", "page")
 	add("inspect_pdf_vectors", "Extract vector plot curves, RGB colors, and axis gridlines from a 1-based PDF page. Stages full coordinates at pdf/page_<N>_vectors.json for run_python and returns a compact summary.", "page", "page")
 	add("inspect_git_history", "Inspect read-only git history of the attached code repository. action: log, deleted, or show (with commit and optional path).", "action commit path", "action")
 	add("run_lean", "Check Lean source in isolation. Compare the statement and assumptions with the original in claim_fidelity.", "code", "code")
 	add("run_python", "Python 3 stdlib and host packages (e.g., SymPy/NumPy) when installed, read-only staged files (attachments, figures/*.png, code/*, and any pdf/page_*_vectors.json from inspect_pdf_vectors), no network. Print reproducible checks. Timeout 1-10 seconds.", "code timeout_sec", "code")
-	add("query_graph", "Search available prior work.", "q", "q")
-	add("fetch_prior_work", "Read prior text by dossier source id. Optional start, end and literal q.", "id start end q", "id")
+	add("query_graph", "Search the local graph. External abstracts are available via fetch_prior_work.", "q", "q")
+	add("fetch_prior_work", "Read mounted prior text using an exact source ID including any version suffix. External sources contain title and abstract only. Optional start, end and literal q.", "id start end q", "id")
 	add("run_check", "Read the result of a listed automated check.", "id", "id")
 	b, _ := json.Marshal(tools)
 	return b
 }
 
 func clip(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	if len(s) <= n {
 		return s
 	}
@@ -126,11 +135,45 @@ func (s session) lines(file, q string, start, end int, radius *int, limit int) (
 	lines := s.p.Lines
 	if file != "" && file != "manuscript" {
 		text, ok := s.files[file]
+		if !ok && q != "" {
+			return s.searchDirectory(file, q, start, end, radius, limit)
+		}
 		if !ok || !utf8.ValidString(text) {
-			return "", errors.New("unknown or binary file")
+			return "", fmt.Errorf("unknown or binary file %q; use an exact inventory path or omit file for the manuscript", file)
 		}
 		lines = strings.Split(text, "\n")
 	}
+	return lineWindow(lines, q, start, end, radius, limit)
+}
+
+// Directory searches stay within the staged inventory and share one output budget.
+func (s session) searchDirectory(dir, q string, start, end int, radius *int, limit int) (string, error) {
+	prefix := strings.TrimSuffix(dir, "/") + "/"
+	var b strings.Builder
+	found := false
+	for _, name := range slices.Sorted(maps.Keys(s.files)) {
+		if !strings.HasPrefix(name, prefix) || !utf8.ValidString(s.files[name]) {
+			continue
+		}
+		found = true
+		text, err := lineWindow(strings.Split(s.files[name], "\n"), q, start, end, radius, limit-b.Len())
+		if err != nil {
+			return "", err
+		}
+		if text != "" {
+			fmt.Fprintf(&b, "%s\n%s", name, text)
+			if b.Len() >= limit {
+				break
+			}
+		}
+	}
+	if !found {
+		return "", fmt.Errorf("no text file or directory %q in inventory; omit file for the manuscript", dir)
+	}
+	return clip(b.String(), limit), nil
+}
+
+func lineWindow(lines []string, q string, start, end int, radius *int, limit int) (string, error) {
 	start = max(1, start)
 	if end <= 0 || end > len(lines) {
 		end = len(lines)
@@ -180,7 +223,7 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 	case "fetch_prior_work":
 		lines, ok := s.priors[arg.ID]
 		if !ok {
-			return "", nil, errors.New("prior outside selected sources")
+			return "", nil, fmt.Errorf("prior %q outside selected sources, use one of %q", arg.ID, slices.Sorted(maps.Keys(s.priors)))
 		}
 		s.p.Lines = lines
 		text, err := s.lines("", arg.Q, arg.Start, arg.End, new(int), 8000)
@@ -228,9 +271,13 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 			return "", nil, err
 		}
 		stageName := fmt.Sprintf("pdf/page_%d_vectors.json", arg.Page)
-		pv.File = stageName
-		if full, err := json.Marshal(pv); err == nil && len(full) <= 8<<20 {
+		full, err := json.Marshal(pv)
+		if err != nil {
+			return "", nil, err
+		}
+		if len(full) <= 8<<20 {
 			s.files[stageName] = string(full)
+			pv.File = stageName
 		}
 		v = pv.Summary()
 	case "inspect_page":
@@ -263,16 +310,76 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 	return clip(string(b), 8000), nil, err
 }
 
+const (
+	maxImageFileBytes    = 16 << 20
+	maxImagePayloadBytes = 1 << 20
+	maxSessionImageBytes = 3 << 20
+)
+
+func shrinkHalf(src image.Image) *image.NRGBA {
+	b := src.Bounds()
+	w, h := max(1, b.Dx()/2), max(1, b.Dy()/2)
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		sy := b.Min.Y + y*2
+		sy1 := min(sy+1, b.Max.Y-1)
+		for x := range w {
+			sx := b.Min.X + x*2
+			sx1 := min(sx+1, b.Max.X-1)
+			var r, g, bl, a uint32
+			for _, p := range [4][2]int{{sx, sy}, {sx1, sy}, {sx, sy1}, {sx1, sy1}} {
+				c := color.NRGBAModel.Convert(src.At(p[0], p[1])).(color.NRGBA)
+				r += uint32(c.R)
+				g += uint32(c.G)
+				bl += uint32(c.B)
+				a += uint32(c.A)
+			}
+			dst.SetNRGBA(x, y, color.NRGBA{R: uint8(r / 4), G: uint8(g / 4), B: uint8(bl / 4), A: uint8(a / 4)})
+		}
+	}
+	return dst
+}
+
+func fitPNG(b []byte, limit int) ([]byte, error) {
+	if _, err := png.DecodeConfig(bytes.NewReader(b)); err != nil {
+		return nil, err
+	}
+	if len(b) <= limit {
+		return b, nil
+	}
+	img, err := png.Decode(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	enc := png.Encoder{CompressionLevel: png.BestCompression}
+	for range 4 {
+		img = shrinkHalf(img)
+		var buf bytes.Buffer
+		if err := enc.Encode(&buf, img); err != nil {
+			return nil, err
+		}
+		if buf.Len() <= limit {
+			return buf.Bytes(), nil
+		}
+		b := img.Bounds()
+		if b.Dx() <= 256 || b.Dy() <= 256 {
+			break
+		}
+	}
+	return nil, errors.New("PNG exceeds payload limit")
+}
+
 func inspectPNG(path, caption string) (string, []byte, error) {
 	info, err := os.Stat(path)
-	if err != nil || info.Size() > 6<<20 {
+	if err != nil || info.Size() > maxImageFileBytes {
 		return "", nil, errors.New("PNG unavailable")
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return "", nil, err
 	}
-	if _, err := png.DecodeConfig(bytes.NewReader(b)); err != nil {
+	b, err = fitPNG(b, maxImagePayloadBytes)
+	if err != nil {
 		return "", nil, errors.New("PNG unavailable")
 	}
 	return caption, b, nil
@@ -286,12 +393,9 @@ func (s session) brief() string {
 	} else {
 		fmt.Fprintf(&b, "%s (%s). %d lines, %d references.\n", p.Title, p.Date, len(p.Lines), len(p.References))
 	}
-	start, end := 1, 12
-	for _, sec := range p.Sections {
-		if strings.EqualFold(sec.Title, "abstract") {
-			start, end = sec.Start, sec.End
-			break
-		}
+	start, end := s.p.AbstractRange()
+	if start == 0 {
+		start, end = 1, 12
 	}
 	abstract, _ := s.lines("", "", start, end, nil, 2200)
 	b.WriteString(abstract)
@@ -301,7 +405,7 @@ func (s session) brief() string {
 			b.WriteString("...\n")
 		}
 		if i < 50 || i >= len(p.Sections)-10 {
-			fmt.Fprintf(&b, "%d-%d %s\n", sec.Start, sec.End, clip(sec.Title, 100))
+			fmt.Fprintf(&b, "%d-%d %s\n", sec.Start, sec.End, sec.Title)
 		}
 	}
 	var files strings.Builder
@@ -344,7 +448,6 @@ func (s session) runTools(ctx context.Context, calls []llm.Call, budget int) []t
 		r.content, r.image, r.err = s.tool(ctx, calls[i])
 	}
 	for i, c := range calls {
-		budget -= len(c.Function.Arguments)
 		if i >= 8 || budget < 0 {
 			results[i].skipped = true
 		} else if c.Function.Name == "inspect_pdf_vectors" {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,6 +28,8 @@ type Bundle struct {
 
 	Authors      []string     `json:"authors,omitempty"`
 	Institutions []string     `json:"institutions,omitempty"`
+	DOI          string       `json:"doi,omitempty"`
+	Arxiv        string       `json:"arxiv,omitempty"`
 	ID           string       `json:"id"`
 	Title        string       `json:"title"`
 	Date         string       `json:"submission_date"`
@@ -44,7 +47,8 @@ var validID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
 func Load(dir string) (Bundle, error) {
 	var p Bundle
-	var bib []string
+	var bib, tex []string
+	var pdf string
 	jsonBytes := 0
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -64,9 +68,21 @@ func Load(dir string) (Bundle, error) {
 			}
 			return nil
 		}
-		switch strings.ToLower(filepath.Ext(name)) {
-		case ".bib", ".bbl":
-			bib = append(bib, path)
+		if name == "manuscript.pdf" {
+			pdf = path
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		if ext == ".tex" && (filepath.Dir(name) == "." || filepath.Dir(name) == "tex") {
+			tex = append(tex, filepath.ToSlash(name))
+		}
+		if ext == ".bib" || ext == ".bbl" {
+			bib = append(bib, name)
+		}
+		// Source trees supply TeX and bibliographies, never attachments.
+		if strings.HasPrefix(filepath.ToSlash(name), "tex/") {
+			return nil
+		}
+		switch ext {
 		case ".csv", ".tsv", ".xlsx":
 			a := Attachment{Name: name}
 			data, err := os.ReadFile(path)
@@ -104,60 +120,68 @@ func Load(dir string) (Bundle, error) {
 	}
 	// Only metadata may come from paper.json, never file references.
 	var meta struct {
-		Authors, Institutions []string
-		ID, Title, Venue      string
-		Date                  string   `json:"submission_date"`
-		Rules                 []string `json:"venue_rules"`
+		Authors, Institutions        []string
+		ID, Title, Venue, DOI, Arxiv string
+		Date                         string   `json:"submission_date"`
+		Rules                        []string `json:"venue_rules"`
 	}
 	if err := store.Read(filepath.Join(dir, "paper.json"), &meta); err != nil {
 		return p, err
 	}
+	p.DOI, p.Arxiv = meta.DOI, meta.Arxiv
 	p.Authors, p.Institutions = meta.Authors, meta.Institutions
 	p.ID, p.Title, p.Venue, p.Date, p.Rules = meta.ID, meta.Title, meta.Venue, meta.Date, meta.Rules
 	if _, err := time.Parse(time.DateOnly, p.Date); err != nil || !validID.MatchString(p.ID) {
 		return p, errors.New("invalid paper id or submission date")
 	}
 	for _, ext := range []string{".tex", ".html", ".md", ".txt", ".pdf"} {
-		path := filepath.Join(dir, "manuscript"+ext)
-		b, err := os.ReadFile(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return p, err
-		}
-		p.Parser = ext[1:]
-		text := strings.ReplaceAll(string(b), "\r\n", "\n")
 		images := dir
-		if ext == ".pdf" {
-			text, images, p.Parser, err = parsePDF(path, b)
+		var text string
+		switch ext {
+		case ".tex":
+			var main string
+			main, text, err = loadTeX(dir, tex, bib)
+			if err != nil && pdf != "" {
+				log.Printf("warning: TeX ingestion failed: %v; reading manuscript.pdf", err)
+				ext = ".pdf"
+				text, err = p.loadPDF(pdf)
+				images = p.PDFDir
+				break
+			}
 			if err != nil {
 				return p, err
 			}
-			p.PDFDir = images
-			p.PageCount = pdfPageCount(b)
-			p.HiddenText = ScanHiddenText(b)
+			if main == "" {
+				continue
+			}
+			images = filepath.Dir(filepath.Join(dir, main))
+			p.Parser = "tex"
+			if pdf != "" {
+				_, err = p.loadPDF(pdf)
+			}
+		case ".pdf":
+			if pdf == "" {
+				continue
+			}
+			text, err = p.loadPDF(pdf)
+			images = p.PDFDir
+		default:
+			var b []byte
+			b, err = os.ReadFile(filepath.Join(dir, "manuscript"+ext))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			text = strings.ReplaceAll(string(b), "\r\n", "\n")
+			p.Parser = ext[1:]
+		}
+		if err != nil {
+			return p, err
 		}
 		if ext == ".html" {
 			text = htmlText(text)
 		}
 		if strings.TrimSpace(text) == "" {
 			return p, errors.New("empty manuscript")
-		}
-		if ext == ".tex" && !strings.Contains(text, "\\bibitem") {
-			for _, file := range bib {
-				if filepath.Ext(file) == ".bbl" {
-					bib = []string{file}
-					break
-				}
-			}
-			for _, file := range bib {
-				data, err := os.ReadFile(file)
-				if err != nil {
-					return p, err
-				}
-				text += "\n## References\n" + string(data)
-			}
 		}
 		if err := p.index(text, images); err != nil {
 			return p, err

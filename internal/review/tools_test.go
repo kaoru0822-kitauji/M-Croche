@@ -1,9 +1,11 @@
 package review
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"net/http"
 	"os"
@@ -127,7 +129,12 @@ exit 1
 		t.Fatal(err, s.files)
 	}
 	var a Artifact
-	msgs, steps, executed, err := s.ask(t.Context(), client, "review", "", &a, func(answer string) bool { return answer == "done" })
+	msgs, steps, executed, err := s.ask(t.Context(), client, "review", "", &a, func(answer string) error {
+		if answer != "done" {
+			return fmt.Errorf("unexpected answer")
+		}
+		return nil
+	})
 	if err != nil || steps != 7 || executed || len(a.Friction) != 1 || a.Friction[0].Steps != 3 || len(msgs) != 16 {
 		t.Fatal(err, steps, executed, a.Friction, len(msgs))
 	}
@@ -136,7 +143,7 @@ exit 1
 			t.Fatal(i, msgs[3+i])
 		}
 	}
-	if msgs[10].Content != "1: Text\n" || !strings.Contains(msgs[11].Content, "budget exhausted") {
+	if msgs[10].Content != "1: Text\n" || !strings.Contains(msgs[11].Content, "8 tool calls per turn") {
 		t.Fatal("tool cap")
 	}
 	for i, c := range calls[:3] {
@@ -147,5 +154,57 @@ exit 1
 	s, err = newSession(p, client, nil)
 	if err != nil || s.files["figures/fig1.png"] != string(msgs[12].Image) {
 		t.Fatal("cached image was not mounted", err)
+	}
+}
+
+func TestFitPNGDownscalesOversizedImage(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 800, 800))
+	var seed uint32 = 1
+	for y := range 800 {
+		for x := range 800 {
+			seed = seed*1664525 + 1013904223
+			img.SetNRGBA(x, y, color.NRGBA{R: uint8(seed >> 24), G: uint8(seed >> 16), B: uint8(seed >> 8), A: 255})
+		}
+	}
+	var raw bytes.Buffer
+	if err := png.Encode(&raw, img); err != nil {
+		t.Fatal(err)
+	}
+	if raw.Len() <= maxImagePayloadBytes {
+		t.Fatalf("expected oversized test PNG, got %d bytes", raw.Len())
+	}
+	fitted, err := fitPNG(raw.Bytes(), maxImagePayloadBytes)
+	if err != nil || len(fitted) > maxImagePayloadBytes {
+		t.Fatalf("fitPNG failed: len=%d err=%v", len(fitted), err)
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(fitted))
+	if err != nil || cfg.Width <= 0 || cfg.Width >= 800 {
+		t.Fatalf("unexpected downscaled PNG config: %+v err=%v", cfg, err)
+	}
+}
+
+func TestLongSectionAndExhaustedContext(t *testing.T) {
+	title := strings.Repeat("長", 50)
+	s := session{p: paper.Bundle{Lines: []string{"content"}, Sections: []paper.Section{{Title: title, Start: 1, End: 1}}}}
+	if clip("abc", -1) != "" || !strings.Contains(s.brief(), title) {
+		t.Fatal("wrong clip or incomplete title")
+	}
+	text, _, err := s.tool(t.Context(), toolCall("", "read_section", fmt.Sprintf(`{"title":%q}`, title)))
+	if err != nil || !strings.Contains(text, "content") {
+		t.Fatal(text, err)
+	}
+}
+
+func TestSearchInventoryDirectory(t *testing.T) {
+	s := session{files: map[string]string{"src/a.py": "first\nTARGET", "src/lib/b.py": "target\nlast", "src2/x": "target", "src/binary": "\xfftarget"}}
+	text, _, err := s.tool(t.Context(), toolCall("find", "search_text", `{"file":"src/","q":"target","context":0}`))
+	if err != nil || text != "src/a.py\n2: TARGET\nsrc/lib/b.py\n1: target\n" {
+		t.Fatal(text, err)
+	}
+	if _, err := s.lines("absent", "target", 1, 0, nil, 100); err == nil {
+		t.Fatal("unknown directory treated as an empty result")
+	}
+	if text, err := s.lines("src", "target", 1, 0, nil, 16); err != nil || !strings.HasSuffix(text, "[clipped]") || strings.Contains(text, "b.py") {
+		t.Fatal(text, err)
 	}
 }

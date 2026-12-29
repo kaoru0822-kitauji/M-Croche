@@ -37,6 +37,7 @@ const validMap = `{"claims":[{"statement":"Claim","claim_type":"other","priority
 func TestStreamingPanelOrder(t *testing.T) {
 	started := make(chan struct{})
 	var checked atomic.Int32
+	roles := []string{"Literature", "Proof", "Code-Forensics", "Methodology (Claim 1)"}
 	lines := []string{"First claim", "Second claim", "Third claim", "Fourth claim"}
 	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -57,7 +58,12 @@ func TestStreamingPanelOrder(t *testing.T) {
 			if req.Effort != "high" {
 				t.Error("panel effort", req.Effort)
 			}
-			if strings.HasPrefix(system, challenge) || strings.HasPrefix(system, critic) {
+			if system == synthesisPrompt {
+				if checked.Load() != int32(len(lines)) || !strings.Contains(req.Messages[1].Content, `"id":"F2"`) || !strings.Contains(req.Messages[1].Content, `"id":"Q2"`) {
+					t.Error("synthesis ran before final findings and clarity IDs")
+				}
+				answer = validSynthesis
+			} else if strings.HasPrefix(system, challenge) || strings.HasPrefix(system, critic) {
 				_, tail, _ := strings.Cut(req.Messages[1].Content, "\nCandidate ")
 				var f harness.Finding
 				if err := json.NewDecoder(strings.NewReader(tail)).Decode(&f); err != nil {
@@ -74,11 +80,11 @@ func TestStreamingPanelOrder(t *testing.T) {
 				if f.Claim == lines[1] || f.Claim == lines[3] {
 					outcome = "clarity"
 				}
-				answer = fmt.Sprintf(`{"outcome":%q,"reason":%q}`, outcome, f.Claim)
+				answer = fmt.Sprintf(`{"outcome":%q,"impact":"substantive","reason":%q}`, outcome, f.Claim)
 			} else {
 				i := 0
-				for j, role := range specialists {
-					if strings.HasPrefix(system, role.name+" reviewer") {
+				for j, role := range roles {
+					if strings.HasPrefix(system, strings.Fields(role)[0]+" reviewer") {
 						i = j
 					}
 				}
@@ -105,11 +111,12 @@ func TestStreamingPanelOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if checked.Load() != 4 || len(traces) != 9 || a.Online.Calls != 9 || a.Online.Prompt != 9 || len(a.Verification) != 4 {
+	wantCalls := 2 + len(roles) + len(lines)
+	if checked.Load() != int32(len(lines)) || len(traces) != wantCalls || a.Online.Calls != wantCalls || a.Online.Prompt != wantCalls || len(a.Verification) != len(lines) {
 		t.Fatal(checked.Load(), len(traces), a.Online, a.Verification)
 	}
 	for i, line := range lines {
-		if traces[i+1].Specialist != specialists[i].name || !strings.Contains(traces[i+5].Messages[1].Content, `"claim":"`+line+`"`) || a.Verification[i].Claim != line {
+		if traces[i+1].Specialist != roles[i] || !strings.Contains(traces[i+1+len(roles)].Messages[1].Content, `"claim":"`+line+`"`) || a.Verification[i].Claim != line {
 			t.Fatal("submission order", i, a.Verification)
 		}
 	}
@@ -177,13 +184,202 @@ func TestConcurrentGroundAndMap(t *testing.T) {
 				return
 			}
 			answer = validMap
-		} else if !strings.Contains(req.Messages[1].Content, "Reference 5 source") {
-			t.Error("specialist ran before grounding joined")
+		} else if req.Messages[0].Content == synthesisPrompt {
+			answer = validSynthesis
+		} else if entered.Load() != 6 || strings.Contains(req.Messages[1].Content, "Reference 5") {
+			t.Error("grounding incomplete or unanchored titles leaked into dossier")
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	})
 	a, _, err := Run(ctx, client, p, harness.Version{}, g, nil)
 	if err != nil || a.Grounding.Matches["crossref"] != 6 {
 		t.Fatal(err, a.Grounding)
+	}
+}
+
+func TestClaimAuditors(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	claims := ClaimMap{
+		{"first statement", "theoretical_bound", []string{"first premise"}, []string{"first target"}},
+		{"second statement", "efficiency_claim", []string{"second premise"}, []string{"second target"}},
+		{"third statement", "data_protocol", []string{"third premise"}, []string{"third target"}},
+	}
+	p := paper.Bundle{Venue: "venue", Rules: []string{"criteria"}, Lines: []string{"first anchor", "second anchor", "third anchor"}}
+	var v harness.Version
+	for _, claim := range claims {
+		v.Checks = append(v.Checks, harness.Check{CheckManifest: harness.CheckManifest{
+			ID: claim.Type, Kind: "review_principle", Status: "active", TargetRoles: []string{"methodology"},
+			Trigger: harness.Trigger{Venue: p.Venue, ClaimTypes: []string{claim.Type}}, Instruction: "inspect " + claim.Type,
+		}})
+	}
+	inactive := v.Checks[0]
+	inactive.ID, inactive.Status, inactive.Instruction = "inactive", "retired", "inactive principle"
+	v.Checks = append(v.Checks, inactive, harness.Check{CheckManifest: harness.CheckManifest{
+		ID: "anchor-rule", Kind: "llm_rule", Status: "active",
+		Trigger: harness.Trigger{Pattern: "(?i)anchor"}, Instruction: "check textual anchor rule",
+	}})
+	mapping, _ := json.Marshal(map[string]ClaimMap{"claims": claims})
+	var entered, checked atomic.Int32
+	ready, streaming := make(chan struct{}), make(chan struct{})
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model    string
+			Messages []llm.Message
+			Tools    json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		system, data := req.Messages[0].Content, req.Messages[1].Content
+		answer := `{"findings":[]}`
+		switch {
+		case system == mapPrompt:
+			answer = string(mapping)
+		case strings.HasPrefix(system, "Methodology reviewer"):
+			if req.Model != "auditor" || !strings.Contains(system, VenueCriteria(p.Venue, p.Rules)) || !strings.Contains(system, "methodology, experimental_design, assumption") || strings.Contains(system, "inactive principle") || !strings.Contains(system, "check textual anchor rule") {
+				t.Error("incorrect auditor routing", req.Model, system)
+			}
+			var id int
+			_, assignment, _ := strings.Cut(data, "Assigned Claim ")
+			if _, err := fmt.Sscanf(assignment, "%d:", &id); err != nil || id < 1 || id > len(claims) {
+				t.Error("missing assignment", data)
+				return
+			}
+			for j, claim := range claims {
+				raw, _ := json.Marshal(claim)
+				if strings.Contains(system, "inspect "+claim.Type) != (j+1 == id) || strings.Contains(data, string(raw)) != (j+1 == id) {
+					t.Error("misrouted claim or principle", id, claim.Type)
+				}
+			}
+			if entered.Add(1) == int32(len(claims)) {
+				close(ready)
+			}
+			// The last claim can finish only after all auditors have started.
+			// Earlier claims can finish only after its critic has started.
+			wait := streaming
+			if id == len(claims) {
+				wait = ready
+			}
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return
+			}
+			answer = fmt.Sprintf(`{"findings":[{"category":"assumption","claim_id":%d,"line_refs":[%d],"claim":%q,"severity":"major","evidence_type":"quote","evidence":"candidate %d","status":"verified"}]}`, id, id, p.Lines[id-1], id)
+		case strings.HasPrefix(system, critic):
+			if len(req.Messages) == 2 {
+				if checked.Add(1) == 1 {
+					if !strings.Contains(data, "candidate 3") {
+						t.Error("wrong first critic")
+					}
+					close(streaming)
+				}
+				if strings.Contains(data, "candidate 2") {
+					fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"read","type":"function","function":{"name":"read_lines","arguments":"{}"}}]}}]}`)
+					return
+				}
+			}
+			switch {
+			case strings.Contains(data, "candidate 3"):
+				answer = `{"outcome":"disproved","reason":"addressed"}`
+			case strings.Contains(data, "candidate 2"):
+				answer = `{"outcome":"verified","impact":"fatal","reason":"remaining","remaining_failure":"threat","claim_id":2,"unaddressed":true}`
+			default:
+				answer = `{"outcome":"unresolved","impact":"substantive","reason":"inconclusive"}`
+			}
+		case system == synthesisPrompt:
+			var evidence synthesisInput
+			if err := json.Unmarshal([]byte(data), &evidence); err != nil {
+				t.Error(err)
+				return
+			}
+			f, u := evidence.Fatal, evidence.Unresolved
+			if req.Model != "editor" || len(req.Tools) != 0 || len(f) != 1 || f[0].ID != "F1" || f[0].Core != 2 || f[0].Evidence != "remaining threat" || len(u) != 1 || u[0].ID != "F2" || u[0].Core != 1 || strings.Contains(data, "candidate 3") {
+				t.Error("incorrect synthesis input", req.Model, data)
+			}
+			answer = strings.Replace(validSynthesis, "Claim 1", "F1", 1)
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
+	})
+	members, err := NewPanel("methodology=auditor,synthesis=editor@high", "auto", "low")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, traces, err := Run(ctx, client, p, v, nil, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entered.Load() != 3 || checked.Load() != 3 || len(traces) != 5+2*len(claims) || a.Synthesis.Rationales[0].CitedIDs[0] != "F1" {
+		t.Fatal(entered.Load(), checked.Load(), len(traces), a.Synthesis)
+	}
+	for i := range claims {
+		if traces[4+i].Specialist != fmt.Sprintf("Methodology (Claim %d)", i+1) || traces[4+len(claims)+i].Specialist != "Anti-Nitpick Critic" || a.Verification[i].Claim != p.Lines[i] {
+			t.Error("unstable claim order", i, a.Verification)
+		}
+	}
+	if tr := traces[len(traces)-1]; tr.Specialist != "Synthesis" || tr.Model != "editor" || tr.Effort != "high" || tr.Usage.Calls != 1 {
+		t.Fatal("synthesis routing", tr)
+	}
+}
+
+func TestPartialPanelFailure(t *testing.T) {
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		system := req.Messages[0].Content
+		answer := `{"findings":[]}`
+		switch {
+		case system == mapPrompt:
+			answer = validMap
+		case system == synthesisPrompt:
+			if data := req.Messages[1].Content; !strings.Contains(data, `"failed_checks":1`) || !strings.Contains(data, `"unresolved_concerns":[]`) || strings.Contains(data, "bad request") {
+				t.Error("reviewer failure passed as a scientific concern", data)
+			}
+			answer = validSynthesis
+		case strings.HasPrefix(system, "Proof reviewer"):
+			answer = `{"findings":[{"claim":"anchor","severity":"major","line_refs":[1],"category":"math","evidence_type":"quote","status":"verified","evidence":"unchecked"}]}`
+		case strings.HasPrefix(system, "Code-Forensics reviewer"), strings.HasPrefix(system, challenge):
+			http.Error(w, "bad request", 400)
+			return
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	})
+	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"anchor"}}, harness.Version{}, nil, nil)
+	if err != nil || len(traces) != 7 || len(a.Findings) != 1 || a.Findings[0].Status != "unresolved" || !strings.Contains(a.Findings[0].Evidence, "bad request") || a.Friction[0].Kind != "specialist_failure" || a.Friction[1].Kind != "verification_failure" {
+		t.Fatal(err, a.Friction, a.Findings, len(traces))
+	}
+}
+
+func TestRepairFinalToolCall(t *testing.T) {
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		switch len(req.Messages) {
+		case 2:
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, `{"reason":"test","outcome":"verified"}`)
+		case 4:
+			if !strings.Contains(req.Messages[3].Content, "impact") || !strings.Contains(req.Messages[3].Content, "Finish now") {
+				t.Error(req.Messages)
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"late"}]}}]}`)
+		case 6:
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, `{"reason":"cleared","outcome":"disproved","impact":"none"}`)
+		default:
+			t.Error(req.Messages)
+		}
+	})
+	s := session{rounds: 1}
+	var d Decision
+	_, steps, _, err := s.ask(t.Context(), client, "review", "input", &Artifact{}, d.parse)
+	if err != nil || steps != 0 || d.Outcome != "disproved" || d.Impact != "" {
+		t.Fatal(err, d)
 	}
 }

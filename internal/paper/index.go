@@ -48,8 +48,8 @@ func htmlText(s string) string {
 }
 
 var (
-	texHead     = regexp.MustCompile(`^\\(?:sub)*section\*?\{(.+)\}`)
-	numbered    = regexp.MustCompile(`^(?:\d{1,2}|[A-Z])(?:\.\d+)*\.? +[A-Z][^;!?]{2,96}$`)
+	texHead     = regexp.MustCompile(`^\\(?:sub)*section\*?\s*(?:\[[^]]*\])?\s*\{((?:[^{}]|\{[^{}]*\})+)\}`)
+	numbered    = regexp.MustCompile(`^(?:\d{1,2}|[IVXLCDM]+|[A-Z])(?:\.\d+)*\.? +[A-Z][^;!?]{2,96}$`)
 	headingWord = regexp.MustCompile(`[[:alpha:]]{3}`)
 	caps        = regexp.MustCompile(`^[A-Z][ A-Z-]{5,70}$`)
 	caption     = regexp.MustCompile(`(?i)^(fig(?:ure)?\.?|table)\s+([A-Z]?\d+)[.:]\s+`)
@@ -58,20 +58,23 @@ var (
 )
 
 func heading(line string, following []string, pdf bool) string {
+	line = strings.Trim(line, "*_ ")
 	if !pdf && strings.HasPrefix(line, "#") {
-		return strings.TrimSpace(strings.TrimLeft(line, "#"))
+		return strings.Trim(strings.TrimLeft(line, "#"), "*_ ")
 	}
 	if m := texHead.FindStringSubmatch(line); m != nil {
-		return m[1]
+		return strings.TrimSpace(m[1])
 	}
-	switch strings.ToLower(strings.ReplaceAll(line, " ", "")) {
-	case "abstract", "\\begin{abstract}":
+	compact := strings.ToLower(strings.ReplaceAll(line, " ", ""))
+	if compact == "abstract" || abstractHeading.MatchString(line) {
 		return "Abstract"
+	}
+	switch compact {
 	case "references", "bibliography":
 		return "References"
 	case "appendix", "\\appendix":
 		return "Appendix"
-	case "introduction", "conclusion", "methods", "results", "discussion", "acknowledgments":
+	case "introduction", "conclusion", "conclusions", "limitations", "methods", "results", "discussion", "acknowledgments", "acknowledgements", "impactstatement":
 		return line
 	}
 	if strings.HasPrefix(line, `\begin{thebibliography}`) {
@@ -99,6 +102,16 @@ func heading(line string, following []string, pdf bool) string {
 	return ""
 }
 
+var smallCaps = regexp.MustCompile(`\b([A-Z]) ([A-Z]{2,})\b`)
+
+// HeadingText joins split small capitals without changing source anchors.
+func HeadingText(title string) string {
+	if strings.ToUpper(title) == title {
+		return smallCaps.ReplaceAllString(title, "$1$2")
+	}
+	return title
+}
+
 func isReferences(title string) bool {
 	title = strings.ToLower(title)
 	return strings.HasSuffix(title, "references") || strings.HasSuffix(title, "bibliography")
@@ -122,12 +135,12 @@ func (p *Bundle) index(text, dir string) error {
 		if i > 0 && strings.HasSuffix(p.Lines[i-1], ",") && numbered.MatchString(line) {
 			title = ""
 		}
-		// Numbered bibliography entries are not section headings.
-		if i := len(p.Sections); i > 0 && isReferences(p.Sections[i-1].Title) && entry.MatchString(line) {
+		// Do not infer headings from numbered entries or wrapped titles in a bibliography.
+		if i := len(p.Sections); i > 0 && isReferences(p.Sections[i-1].Title) && !isReferences(title) && !strings.HasPrefix(line, "#") && !texHead.MatchString(line) && !strings.HasPrefix(strings.ToLower(title), "appendix") {
 			title = ""
 		}
 		if title != "" {
-			if i := len(p.Sections); i > 0 {
+			if i := len(p.Sections); i > 0 && p.Sections[i-1].End == 0 {
 				p.Sections[i-1].End = n - 1
 			}
 			p.Sections = append(p.Sections, Section{Title: title, Start: n})
@@ -135,7 +148,14 @@ func (p *Bundle) index(text, dir string) error {
 				line = "## " + line
 			}
 		}
-		p.Lines = append(p.Lines, line)
+		if p.Parser == "tex" && strings.Contains(line, `\end{abstract}`) && len(p.Sections) > 0 {
+			p.Sections[len(p.Sections)-1].End = n
+		}
+		if p.Parser == "tex" {
+			p.Lines = append(p.Lines, raw)
+		} else {
+			p.Lines = append(p.Lines, line)
+		}
 		if strings.HasPrefix(line, `\begin{table`) {
 			table = true
 		}
@@ -195,7 +215,9 @@ func (p *Bundle) index(text, dir string) error {
 	if len(p.Sections) == 0 {
 		p.Sections = []Section{{Title: "Document", Start: 1}}
 	}
-	p.Sections[len(p.Sections)-1].End = len(p.Lines)
+	if last := &p.Sections[len(p.Sections)-1]; last.End == 0 {
+		last.End = len(p.Lines)
+	}
 	for _, sec := range p.Sections {
 		if isReferences(sec.Title) {
 			p.references(sec)

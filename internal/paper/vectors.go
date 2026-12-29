@@ -80,6 +80,8 @@ var (
 	contentsRRe  = regexp.MustCompile(`/Contents\s+(\d+)\s+\d+\s+R\b`)
 	resRefRe     = regexp.MustCompile(`/Resources\s+(\d+)\s+\d+\s+R\b`)
 	xobjRefRe    = regexp.MustCompile(`/XObject\s+(\d+)\s+\d+\s+R\b`)
+	namedRefRe   = regexp.MustCompile(`(/[^\s/<>\[\]()%]+)\s+(\d+)\s+\d+\s+R\b`)
+	matrixRe     = regexp.MustCompile(`/Matrix\s*\[([^\]]+)\]`)
 	ptexFileRe   = regexp.MustCompile(`/PTEX\.FileName\s*\(([^)]+)\)`)
 	bboxRe       = regexp.MustCompile(`/BBox\s*\[\s*([+-]?[\d.]+)\s+([+-]?[\d.]+)\s+([+-]?[\d.]+)\s+([+-]?[\d.]+)\s*\]`)
 	firstRe      = regexp.MustCompile(`/First\s+(\d+)`)
@@ -105,7 +107,7 @@ func parsePDFObjects(data []byte) map[int][]byte {
 	}
 	for _, id := range stmIDs {
 		body := objs[id]
-		raw, ok := decodePDFStream(body)
+		_, raw, ok := decodePDFStream(body)
 		if !ok {
 			continue
 		}
@@ -148,26 +150,26 @@ func parsePDFObjects(data []byte) map[int][]byte {
 	return objs
 }
 
-func decodePDFStream(body []byte) ([]byte, bool) {
+func decodePDFStream(body []byte) ([]byte, []byte, bool) {
 	m := streamBodyRe.FindSubmatchIndex(body)
 	if m == nil {
-		return nil, false
+		return nil, nil, false
 	}
 	header := body[:m[0]]
 	raw := body[m[2]:m[3]]
 	if !flateRe.Match(header) {
-		return raw, true
+		return header, raw, true
 	}
 	r, err := zlib.NewReader(bytes.NewReader(raw))
 	if err != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	defer r.Close()
 	out, err := io.ReadAll(io.LimitReader(r, 16<<20))
 	if err != nil && len(out) == 0 {
-		return nil, false
+		return nil, nil, false
 	}
-	return out, true
+	return header, out, true
 }
 
 func orderedPageObjects(objs map[int][]byte) []int {
@@ -251,31 +253,47 @@ type rawStream struct {
 	data   []byte
 }
 
+func pageContents(page []byte) []int {
+	var ids []int
+	if m := contentsARe.FindSubmatch(page); m != nil {
+		for _, ref := range refPattern.FindAllSubmatch(m[1], -1) {
+			id, _ := strconv.Atoi(string(ref[1]))
+			ids = append(ids, id)
+		}
+	} else if m := contentsRRe.FindSubmatch(page); m != nil {
+		id, _ := strconv.Atoi(string(m[1]))
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func xObjectDict(objs map[int][]byte, dict []byte) []byte {
+	res := dict
+	if m := resRefRe.FindSubmatch(dict); m != nil {
+		rid, _ := strconv.Atoi(string(m[1]))
+		res = objs[rid]
+	} else if sub := extractDictSlice(dict, "/Resources"); sub != nil {
+		res = sub
+	}
+	if m := xobjRefRe.FindSubmatch(res); m != nil {
+		xid, _ := strconv.Atoi(string(m[1]))
+		return objs[xid]
+	}
+	return extractDictSlice(res, "/XObject")
+}
+
 func collectPageStreams(objs map[int][]byte, pageID int) []rawStream {
 	pageBody := objs[pageID]
-	if len(pageBody) == 0 {
-		return nil
-	}
 	var out []rawStream
 	seen := map[int]bool{}
-
-	addContent := func(oid int) {
+	for _, oid := range pageContents(pageBody) {
 		if seen[oid] {
-			return
+			continue
 		}
 		seen[oid] = true
-		if raw, ok := decodePDFStream(objs[oid]); ok {
+		if _, raw, ok := decodePDFStream(objs[oid]); ok {
 			out = append(out, rawStream{obj: oid, data: raw})
 		}
-	}
-	if m := contentsARe.FindSubmatch(pageBody); m != nil {
-		for _, ref := range refPattern.FindAllSubmatch(m[1], -1) {
-			oid, _ := strconv.Atoi(string(ref[1]))
-			addContent(oid)
-		}
-	} else if m := contentsRRe.FindSubmatch(pageBody); m != nil {
-		oid, _ := strconv.Atoi(string(m[1]))
-		addContent(oid)
 	}
 
 	var walkResources func([]byte, int)
@@ -283,20 +301,7 @@ func collectPageStreams(objs map[int][]byte, pageID int) []rawStream {
 		if len(dict) == 0 || depth > 8 {
 			return
 		}
-		res := dict
-		if m := resRefRe.FindSubmatch(dict); m != nil {
-			rid, _ := strconv.Atoi(string(m[1]))
-			res = objs[rid]
-		} else if sub := extractDictSlice(dict, "/Resources"); sub != nil {
-			res = sub
-		}
-		var xobj []byte
-		if m := xobjRefRe.FindSubmatch(res); m != nil {
-			xid, _ := strconv.Atoi(string(m[1]))
-			xobj = objs[xid]
-		} else {
-			xobj = extractDictSlice(res, "/XObject")
-		}
+		xobj := xObjectDict(objs, dict)
 		for _, ref := range refPattern.FindAllSubmatch(xobj, -1) {
 			xid, _ := strconv.Atoi(string(ref[1]))
 			if seen[xid] {
@@ -318,14 +323,11 @@ func collectPageStreams(objs map[int][]byte, pageID int) []rawStream {
 					bbox = append(bbox, v)
 				}
 			}
-			if raw, ok := decodePDFStream(body); ok {
+			header, raw, ok := decodePDFStream(body)
+			if ok {
 				out = append(out, rawStream{obj: xid, source: src, bbox: bbox, data: raw})
 			}
 			// Recurse into nested Form XObjects (e.g., subfigures).
-			header := body
-			if sm := streamBodyRe.FindIndex(body); sm != nil {
-				header = body[:sm[0]]
-			}
 			walkResources(header, depth+1)
 		}
 	}
@@ -675,6 +677,35 @@ func alphaCount(s string) int {
 	return n
 }
 
+// PDF uses row vectors. m.then(n) applies m in local space, then n.
+type pdfMatrix [6]float64
+
+var pdfIdentity = pdfMatrix{1, 0, 0, 1, 0, 0}
+
+func (m pdfMatrix) then(n pdfMatrix) pdfMatrix {
+	return pdfMatrix{
+		m[0]*n[0] + m[1]*n[2], m[0]*n[1] + m[1]*n[3],
+		m[2]*n[0] + m[3]*n[2], m[2]*n[1] + m[3]*n[3],
+		m[4]*n[0] + m[5]*n[2] + n[4], m[4]*n[1] + m[5]*n[3] + n[5],
+	}
+}
+
+func formMatrix(header []byte) pdfMatrix {
+	var m pdfMatrix
+	match := matrixRe.FindSubmatch(header)
+	if match == nil {
+		return pdfIdentity
+	}
+	values := strings.Fields(string(match[1]))
+	if len(values) != len(m) {
+		return pdfIdentity
+	}
+	for i, v := range values {
+		m[i], _ = strconv.ParseFloat(v, 64)
+	}
+	return m
+}
+
 // ScanHiddenText inspects PDF content streams for text rendered invisibly
 // (3 Tr), white-on-white fill, or micro-font (<= 1.5 pt) on pages that also
 // contain ordinary visible text.
@@ -685,34 +716,44 @@ func ScanHiddenText(data []byte) []HiddenSpan {
 	for pageIdx, pageID := range pages {
 		visibleAlpha := 0
 		hiddenByReason := map[string][]string{}
-		for _, rs := range collectPageStreams(objs, pageID) {
-			type tstate struct {
-				tr       int
-				fontSize float64
-				fillLum  float64
+		type tstate struct {
+			tr                int
+			fontSize, fillLum float64
+			ctm               pdfMatrix
+		}
+		type rect struct{ x0, y0, x1, y1 float64 }
+		var darkRects []rect
+		active := map[int]bool{}
+		var scan func([]byte, []byte, tstate)
+		scan = func(data, dict []byte, st tstate) {
+			forms := map[string]int{}
+			for _, ref := range namedRefRe.FindAllSubmatch(xObjectDict(objs, dict), -1) {
+				forms[string(ref[1])], _ = strconv.Atoi(string(ref[2]))
 			}
-			type rect struct{ x0, y0, x1, y1 float64 }
-			st := tstate{fontSize: 10.0, fillLum: 0.0}
+			var name string
 			var stack []tstate
-			var darkRects []rect
-			hasDarkFill := false
-			var lastRect [4]float64
-			hasRect := false
+			// Bound each subpath in page coordinates as its points are constructed.
+			var path []rect
+			addPoint := func(x, y float64, move bool) {
+				m := st.ctm
+				x, y = x*m[0]+y*m[2]+m[4], x*m[1]+y*m[3]+m[5]
+				if move {
+					path = append(path, rect{x, y, x, y})
+					return
+				}
+				if len(path) > 0 {
+					r := &path[len(path)-1]
+					r.x0, r.y0 = min(r.x0, x), min(r.y0, y)
+					r.x1, r.y1 = max(r.x1, x), max(r.y1, y)
+				}
+			}
 			inText := false
-			tx, ty := 0.0, 0.0
+			tm := pdfIdentity
 			var nums []float64
 			var pendingStrings []string
 			inArray := false
 
-			onDarkBg := func() bool {
-				if !hasDarkFill {
-					return false
-				}
-				// Embedded figure Form XObjects commonly transform coordinates via cm
-				// and draw white labels over dark bars or heatmap cells.
-				if rs.source != "" {
-					return true
-				}
+			onDarkBg := func(tx, ty float64) bool {
 				for _, r := range darkRects {
 					if tx >= r.x0-6 && tx <= r.x1+6 && ty >= r.y0-6 && ty <= r.y1+6 {
 						return true
@@ -726,13 +767,15 @@ func ScanHiddenText(data []byte) []HiddenSpan {
 				if s == "" {
 					return
 				}
+				trm := tm.then(st.ctm)
+				size := st.fontSize * math.Hypot(trm[2], trm[3])
 				reason := ""
 				switch {
 				case st.tr == 3:
 					reason = "invisible_render_mode"
-				case st.fillLum >= 0.98 && !onDarkBg():
+				case st.fillLum >= 0.98 && !onDarkBg(trm[4], trm[5]):
 					reason = "white_on_white_text"
-				case st.fontSize > 0 && st.fontSize <= 1.5:
+				case size > 0 && size <= 1.5:
 					reason = "micro_font_text"
 				}
 				if reason == "" {
@@ -742,7 +785,11 @@ func ScanHiddenText(data []byte) []HiddenSpan {
 				}
 			}
 
-			for _, tok := range tokenizePDF(rs.data) {
+			for _, tok := range tokenizePDF(data) {
+				if strings.HasPrefix(tok, "/") {
+					name = tok
+					continue
+				}
 				if v, err := strconv.ParseFloat(tok, 64); err == nil {
 					nums = append(nums, v)
 					continue
@@ -764,47 +811,59 @@ func ScanHiddenText(data []byte) []HiddenSpan {
 						st = stack[len(stack)-1]
 						stack = stack[:len(stack)-1]
 					}
+				case "cm":
+					if len(nums) >= 6 {
+						st.ctm = pdfMatrix(nums[len(nums)-6:]).then(st.ctm)
+					}
+				case "Do":
+					id := forms[name]
+					body := objs[id]
+					if active[id] || len(active) >= 32 || !subtypeFrmRe.Match(body) {
+						break
+					}
+					if header, raw, ok := decodePDFStream(body); ok {
+						child := st
+						child.ctm = formMatrix(header).then(st.ctm)
+						// Guard the current path only: the same form may be
+						// painted again with a different transform.
+						active[id] = true
+						scan(raw, header, child)
+						delete(active, id)
+					}
 				case "BT":
 					inText = true
-					tx, ty = 0, 0
+					tm = pdfIdentity
 				case "ET":
 					inText = false
 					pendingStrings = pendingStrings[:0]
 				case "Tm":
 					if len(nums) >= 6 {
-						n := len(nums)
-						tx, ty = nums[n-2], nums[n-1]
+						tm = pdfMatrix(nums[len(nums)-6:])
 					}
 				case "Td", "TD":
 					if len(nums) >= 2 {
 						n := len(nums)
-						tx += nums[n-2]
-						ty += nums[n-1]
+						tm = pdfMatrix{1, 0, 0, 1, nums[n-2], nums[n-1]}.then(tm)
+					}
+				case "m", "l", "c", "v", "y":
+					for i := 0; i+1 < len(nums); i += 2 {
+						addPoint(nums[i], nums[i+1], tok == "m")
 					}
 				case "re":
-					if len(nums) >= 4 {
-						n := len(nums)
-						lastRect = [4]float64{nums[n-4], nums[n-3], nums[n-2], nums[n-1]}
-						hasRect = true
+					if len(nums) == 4 {
+						x, y, w, h := nums[0], nums[1], nums[2], nums[3]
+						addPoint(x, y, true)
+						addPoint(x+w, y, false)
+						addPoint(x+w, y+h, false)
+						addPoint(x, y+h, false)
 					}
 				case "f", "f*", "F", "B", "B*", "b", "b*":
 					if st.fillLum < 0.85 {
-						hasDarkFill = true
-						if hasRect {
-							x0, y0 := lastRect[0], lastRect[1]
-							x1, y1 := x0+lastRect[2], y0+lastRect[3]
-							if x0 > x1 {
-								x0, x1 = x1, x0
-							}
-							if y0 > y1 {
-								y0, y1 = y1, y0
-							}
-							darkRects = append(darkRects, rect{x0, y0, x1, y1})
-						}
+						darkRects = append(darkRects, path...)
 					}
-					hasRect = false
+					fallthrough
 				case "n", "S", "s":
-					hasRect = false
+					path = path[:0]
 				case "Tr":
 					if len(nums) >= 1 {
 						st.tr = int(nums[len(nums)-1])
@@ -813,19 +872,14 @@ func ScanHiddenText(data []byte) []HiddenSpan {
 					if len(nums) >= 1 {
 						st.fontSize = math.Abs(nums[len(nums)-1])
 					}
-				case "rg", "scn", "sc":
-					if len(nums) >= 3 {
-						n := len(nums)
-						st.fillLum = 0.2126*nums[n-3] + 0.7152*nums[n-2] + 0.0722*nums[n-1]
-					}
-				case "g":
-					if len(nums) >= 1 {
-						st.fillLum = nums[len(nums)-1]
-					}
-				case "k":
-					if len(nums) >= 4 {
-						n := len(nums)
-						c, m, y, k := nums[n-4], nums[n-3], nums[n-2], nums[n-1]
+				case "rg", "scn", "sc", "g", "k":
+					switch len(nums) {
+					case 1:
+						st.fillLum = nums[0]
+					case 3:
+						st.fillLum = 0.2126*nums[0] + 0.7152*nums[1] + 0.0722*nums[2]
+					case 4:
+						c, m, y, k := nums[0], nums[1], nums[2], nums[3]
 						r := (1 - c) * (1 - k)
 						g := (1 - m) * (1 - k)
 						b := (1 - y) * (1 - k)
@@ -847,6 +901,15 @@ func ScanHiddenText(data []byte) []HiddenSpan {
 				}
 			}
 		}
+		// A page's Contents array is one logical stream, including q/Q state.
+		page := objs[pageID]
+		var parts [][]byte
+		for _, id := range pageContents(page) {
+			if _, raw, ok := decodePDFStream(objs[id]); ok {
+				parts = append(parts, raw)
+			}
+		}
+		scan(bytes.Join(parts, []byte("\n")), page, tstate{fontSize: 10, ctm: pdfIdentity})
 		// Require ordinary visible text on the same page so scanned PDF/A
 		// invisible OCR layers are never misclassified as hidden injections.
 		if visibleAlpha < 40 {
@@ -889,7 +952,11 @@ func (p *Bundle) stripHiddenText() {
 		return
 	}
 	hiddenNorm := make([]string, 0, len(p.HiddenText))
+	var spans []*regexp.Regexp
 	for _, h := range p.HiddenText {
+		if span := strings.TrimSpace(h.Text); len(span) >= 20 {
+			spans = append(spans, regexp.MustCompile("(?i)"+regexp.QuoteMeta(span)))
+		}
 		toks := alphaTokens(h.Text)
 		if len(toks) > 0 {
 			hiddenNorm = append(hiddenNorm, " "+strings.Join(toks, " ")+" ")
@@ -915,14 +982,8 @@ func (p *Bundle) stripHiddenText() {
 		if cleared {
 			continue
 		}
-		for _, h := range p.HiddenText {
-			span := strings.TrimSpace(h.Text)
-			if len(span) >= 20 {
-				idx := strings.Index(strings.ToLower(p.Lines[i]), strings.ToLower(span))
-				if idx >= 0 {
-					p.Lines[i] = strings.TrimSpace(p.Lines[i][:idx] + " " + p.Lines[i][idx+len(span):])
-				}
-			}
+		for _, span := range spans {
+			p.Lines[i] = strings.TrimSpace(span.ReplaceAllString(p.Lines[i], " "))
 		}
 	}
 }
