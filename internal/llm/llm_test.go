@@ -183,3 +183,19 @@ func TestRetryDeadline(t *testing.T) {
 		t.Fatal(m, err)
 	}
 }
+
+func TestServiceUnavailableRetryAfter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "12")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, status, delay, err := new(Client).send(req)
+	if err == nil || status != http.StatusServiceUnavailable || delay != 12*time.Second {
+		t.Fatal(status, delay, err)
+	}
+}

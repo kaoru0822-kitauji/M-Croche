@@ -325,14 +325,22 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMes
 		}
 		var netErr net.Error
 		transient := status == 408 || errors.Is(err, errEmptyChoices) || errors.Is(err, syscall.EPIPE) || status == 429 || status >= 500 || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.As(err, &netErr) && netErr.Timeout()
-		if attempt >= 4 || !transient {
+		// A service outage affects concurrent reviewers. Back off together
+		// within the original request deadline, including any Retry-After.
+		unavailable := status == http.StatusServiceUnavailable
+		limit := 4
+		if unavailable {
+			limit = 8
+		}
+		if attempt >= limit || !transient {
 			if status != 0 && status != 200 {
 				return Message{}, fmt.Errorf("chat HTTP %d: %w", status, err)
 			}
 			return Message{}, fmt.Errorf("chat request or response failed: %w", err)
 		}
-		delay := max(retryAfter, time.Second<<attempt) + rand.N(500*time.Millisecond)
-		if status == 429 {
+		delay := max(retryAfter, min(time.Minute, time.Second<<attempt)) + rand.N(500*time.Millisecond)
+		log.Printf("chat request failed (HTTP %d), retry %d/%d in %s: %v", status, attempt+1, limit, delay.Round(time.Millisecond), err)
+		if status == http.StatusTooManyRequests || unavailable {
 			chatLimit.cool(delay)
 		}
 		timer := time.NewTimer(delay)
@@ -355,7 +363,7 @@ func (c *Client) send(req *http.Request) (Message, Usage, int, time.Duration, er
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
 		var ra time.Duration
-		if res.StatusCode == http.StatusTooManyRequests {
+		if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable {
 			ra = parseRetryAfter(res.Header.Get("Retry-After"), 30*time.Second)
 		}
 		snippet, err := io.ReadAll(io.LimitReader(res.Body, 512))
