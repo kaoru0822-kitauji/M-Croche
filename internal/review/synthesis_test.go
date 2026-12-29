@@ -209,6 +209,8 @@ func TestScoreAnchors(t *testing.T) {
 	for _, anchor := range []string{
 		"Originality (1–4)", "overturning a field assumption", "Presentation (1–4)", "minor reporting omissions",
 		"When comparisons are empty", "Do not cap Originality or Significance", "independent verified integrity defects",
+		"Exclude localized_fixable findings from this test", "name the affected measurement",
+		"Justify any propagation by naming the dependency", "incomplete verification and omitted raw proofs in this summary affect Confidence only",
 		"even with zero fatal findings", "weigh only the surviving contribution", "provisional pre-audit claims",
 		"1 critical flaws invalidate core claims", "3 solid core", "4 rigorous and well-supported",
 		"2 narrow or incremental", "3 solid sub-area advance", "4 field-shifting insight",
@@ -228,7 +230,7 @@ func TestTieredSynthesisInput(t *testing.T) {
 	long := strings.Repeat("界", 801) + " The local correction restores the proof."
 	a := Artifact{Claims: ClaimMap{{Statement: "Claim"}}, Findings: []harness.Finding{
 		{ID: "F1", Status: "verified", Severity: "major", Impact: "localized_fixable"},
-		{ID: "F2", Status: "verified", Severity: "major", Track: L1, Impact: "fatal"},
+		{ID: "F2", Status: "verified", Severity: "major", Track: L1, Impact: "fatal", Lines: []int{2}},
 		{ID: "F3", Status: "verified", Severity: "minor", Track: L2},
 		{ID: "F4", Status: "unresolved", Impact: "fatal"},
 		{ID: "F5", Status: "verified", Severity: "minor", Track: L1},
@@ -250,7 +252,7 @@ func TestTieredSynthesisInput(t *testing.T) {
 			t.Fatalf("missing or out of order: %s", key)
 		}
 	}
-	if strings.Contains(string(raw), `"severity"`) || strings.Contains(string(raw), "omit this") || !strings.Contains(in.Conclusion, "Scope and limitations.") {
+	if !strings.Contains(string(raw), `"line_refs":[2]`) || strings.Contains(string(raw), `"severity"`) || strings.Contains(string(raw), "omit this") || !strings.Contains(in.Conclusion, "Scope and limitations.") {
 		t.Fatal("unexpected synthesis fields")
 	}
 	counts := in.Summary.ByImpact
