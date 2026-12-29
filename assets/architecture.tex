@@ -1,0 +1,267 @@
+\documentclass[border=10pt]{standalone}
+\usepackage{amsmath, mathtools}
+\usepackage{fontspec}
+\usepackage{unicode-math}
+\setsansfont{FiraSans-Regular.otf}[
+  BoldFont=FiraSans-SemiBold.otf,
+  ItalicFont=FiraSans-Italic.otf,
+  BoldItalicFont=FiraSans-SemiBoldItalic.otf
+]
+\setmonofont{FiraMono-Regular.otf}[Scale=0.84]
+\setmathfont{NewCMMath-Book.otf}
+\renewcommand{\familydefault}{\sfdefault}
+
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, shapes.geometric, calc, backgrounds}
+
+% M-Croche Palette (Dark-Mode Safe Academic Canvas)
+\definecolor{Navy}{HTML}{16263B}
+\definecolor{Ink}{HTML}{222B35}
+\definecolor{Muted}{HTML}{5C6B7A}
+\definecolor{Canvas}{HTML}{FAFAFA}
+\definecolor{Coral}{HTML}{C84B31}
+\definecolor{Teal}{HTML}{1F6E8C}
+\definecolor{Sage}{HTML}{2E7D5B}
+\definecolor{Amber}{HTML}{B45309}
+\definecolor{SoftBlue}{HTML}{EEF3F8}
+\definecolor{SoftCoral}{HTML}{FDF1EE}
+\definecolor{SoftSage}{HTML}{EDF6F1}
+\definecolor{BorderGray}{HTML}{CBD5E1}
+
+\newcommand{\boxfont}{\fontsize{6.6pt}{8.0pt}\selectfont}
+\newcommand{\tinyfont}{\fontsize{5.6pt}{6.8pt}\selectfont}
+\newcommand{\secfont}{\fontsize{8.2pt}{9.6pt}\selectfont\bfseries}
+\newcommand{\hdrfont}{\fontsize{5.8pt}{7.0pt}\selectfont\bfseries}
+
+\tikzset{
+  evobox/.style={
+    rounded corners=4.5pt, draw=#1, fill=#1!8, line width=0.9pt,
+    align=center, inner sep=4.5pt, font=\boxfont
+  },
+  evoleft/.style={
+    rounded corners=4pt, draw=#1, fill=#1!8, line width=0.85pt,
+    align=left, inner sep=4.5pt, font=\boxfont
+  },
+  evoarr/.style={
+    -{Stealth[length=2.0mm, width=1.4mm]}, line width=0.95pt, draw=#1
+  },
+  evoarr/.default=Navy!80
+}
+
+\newcommand{\badge}[2]{%
+  \fcolorbox{#1!55}{#1!14}{\boxfont\bfseries\textcolor{#1}{#2}}%
+}
+
+\begin{document}
+\begin{tikzpicture}[font=\sffamily]
+  % Outer clean light card background (dark-mode safe on GitHub)
+  \fill[Canvas, rounded corners=10pt] (-0.55, -5.95) rectangle (17.55, 6.95);
+  \draw[BorderGray, line width=0.8pt, rounded corners=10pt] (-0.55, -5.95) rectangle (17.55, 6.95);
+
+  % Header bar
+  \node[anchor=west, font=\fontsize{12pt}{14pt}\selectfont\bfseries, text=Navy] at (-0.15, 6.44)
+    {M-Croche Architecture};
+  \node[anchor=east, font=\fontsize{7.5pt}{9pt}\selectfont, text=Muted] at (17.15, 6.44)
+    {Multi-Agent L1/L2/L3 Review Pipeline \quad$\cdot$\quad Dual-Loop Gated Self-Evolution};
+  \draw[Coral!80, line width=1.1pt] (-0.15, 6.08) -- (17.15, 6.08);
+
+  % =========================================================================
+  % TOP SECTION: MULTI-AGENT L1 / L2 / L3 REVIEW PIPELINE
+  % =========================================================================
+  \node[anchor=west, font=\secfont, text=Navy] at (-0.12, 5.72)
+    {A. Single-Submission Review Pipeline (L1 Forensics $\to$ L2 Claim Critique $\to$ L3 Grounded Verdict)};
+
+  % Column stage headers
+  \node[font=\hdrfont, text=Muted] at (1.28, 5.34) {1. INGEST \& INDEX};
+  \node[font=\hdrfont, text=Muted] at (4.58, 5.34) {2. NOVELTY PASS};
+  \node[font=\hdrfont, text=Muted] at (8.42, 5.34) {3. PARALLEL AUDIT PANEL};
+  \node[font=\hdrfont, text=Muted] at (12.50, 5.34) {4. STREAMING VERIFY};
+  \node[font=\hdrfont, text=Muted] at (15.85, 5.34) {5. L3 VERDICT};
+
+  % --- Stage 1 (x = 0.05 .. 2.50) ---
+  \node[evobox=Navy, text width=2.34cm, minimum height=1.12cm] (ingest) at (1.28, 4.38) {
+    \textbf{\textcolor{Navy}{Blind Ingestion}}\\[2pt]
+    Raw \texttt{.tex}/PDF, \texttt{code/}\\
+    \texttt{Blind} $\cdot$ \texttt{HiddenText}\\
+    Seed checks (0 LLM)
+  };
+  \node[evobox=Navy, text width=2.30cm, minimum height=1.16cm] (cmap) at (1.28, 2.60) {
+    \textbf{\textcolor{Navy}{ClaimMap}} {\tinyfont(1 call)}\\[2pt]
+    3--5 claims $\cdot$ type\\
+    strengths $\cdot$ queries\\
+    \textcolor{Muted}{\tinyfont No tools (index only)}
+  };
+  \node[evobox=Sage, text width=2.30cm, minimum height=1.12cm] (ground) at (1.28, 0.78) {
+    \textbf{\textcolor{Sage}{Dated Discovery}}\\[2pt]
+    OpenAlex $\cdot$ Crossref\\
+    arXiv + \texttt{FieldGraph}\\
+    \textcolor{Muted}{\tinyfont \texttt{pub\_date < sub\_date}}
+  };
+  \draw[evoarr=Navy] (ingest.south) -- (cmap.north);
+  \node[font=\tinyfont\bfseries, text=Sage] at (1.28, 1.69) {$\parallel$ parallel};
+
+  % --- Stage 2 (x = 3.38 .. 5.78) ---
+  \node[evobox=Teal, text width=2.28cm, minimum height=2.45cm] (hist) at (4.58, 2.60) {
+    \textbf{\textcolor{Teal}{Historian \&}}\\[1pt]
+    \textbf{\textcolor{Teal}{Baseline Scout}}\\[4pt]
+    Mounts dated priors\\
+    Builds \texttt{Dossier} +\\
+    line-anchored\\
+    \texttt{Comparisons}\\[4pt]
+    \textcolor{Muted}{\tinyfont \texttt{fetch\_prior\_work}}\\
+    \textcolor{Muted}{\tinyfont \texttt{query\_graph}}
+  };
+  \draw[evoarr=Navy] (cmap.east) -- (hist.west);
+  \draw[evoarr=Sage, rounded corners=3pt] (ground.east) -- (2.94, 0.78) |- ([yshift=-0.76cm]hist.west);
+
+  % --- Stage 3 (x = 6.52 .. 10.32) ---
+  \draw[dashed, Navy!50, line width=0.85pt, rounded corners=6pt, fill=SoftBlue!40]
+    (6.52, 0.14) rectangle (10.32, 5.02);
+
+  \node[evoleft=Teal, text width=3.36cm, minimum height=0.88cm] (proof) at (8.42, 4.38) {
+    \textbf{\textcolor{Teal}{Proof}} {\tinyfont(L1 $\cdot$ math, numeric)}\\
+    \textcolor{Muted}{\tinyfont \texttt{run\_python} $\cdot$ \texttt{pdf\_vectors} $\cdot$ \texttt{page}}
+  };
+  \node[evoleft=Teal, text width=3.36cm, minimum height=0.88cm] (codef) at (8.42, 3.24) {
+    \textbf{\textcolor{Teal}{Code-Forensics}} {\tinyfont(L1 $\cdot$ code, data)}\\
+    \textcolor{Muted}{\tinyfont \texttt{run\_python} $\cdot$ \texttt{git\_history} $\cdot$ \texttt{code/*}}
+  };
+  \node[evoleft=Teal, text width=3.36cm, minimum height=0.88cm] (lit) at (8.42, 2.10) {
+    \textbf{\textcolor{Teal}{Literature}} {\tinyfont(L1 $\cdot$ citation, novelty)}\\
+    \textcolor{Muted}{\tinyfont \texttt{fetch\_prior\_work} $\cdot$ \texttt{query\_graph}}
+  };
+  \node[evoleft=Amber, text width=3.36cm, minimum height=1.00cm] (meth) at (8.42, 0.86) {
+    \textbf{\textcolor{Amber}{Methodology $\times K$}} {\tinyfont(L2 $\cdot$ 1 / claim)}\\
+    \textcolor{Muted}{\tinyfont Design, controls, assumptions}\\
+    \textcolor{Muted}{\tinyfont \texttt{read/search} $\cdot$ \texttt{inspect\_figure/page}}
+  };
+  \draw[evoarr=Teal] (hist.east) -- (6.52, 2.60);
+
+  % --- Stage 4 (x = 11.15 .. 13.85) ---
+  \draw[dashed, Coral!65, line width=0.85pt, rounded corners=6pt, fill=SoftCoral!35]
+    (11.15, 0.14) rectangle (13.85, 5.02);
+  \node[anchor=north, font=\hdrfont, text=Coral] at (12.50, 4.92) {12-Way Worker Pool};
+
+  \node[evobox=Teal, text width=2.26cm, minimum height=1.56cm] (ver) at (12.50, 3.44) {
+    \textbf{\textcolor{Teal}{Track A:}}\\[1pt]
+    \textbf{\textcolor{Teal}{Skeptical Verifier}}\\[3pt]
+    L1 falsification\\
+    \textcolor{Muted}{\tinyfont Mandatory \texttt{run\_python}}\\
+    \textcolor{Muted}{\tinyfont Optional \texttt{run\_lean}}
+  };
+  \node[evobox=Amber, text width=2.26cm, minimum height=1.56cm] (crit) at (12.50, 1.26) {
+    \textbf{\textcolor{Amber}{Track B:}}\\[1pt]
+    \textbf{\textcolor{Amber}{Anti-Nitpick Critic}}\\[3pt]
+    L2 load-bearing check\\
+    \textcolor{Muted}{\tinyfont Obscurities $\to$ \texttt{Clarity}}\\
+    \textcolor{Muted}{\tinyfont 3-tier impact + dedup}
+  };
+  \draw[evoarr=Teal]  (10.32, 3.44) -- (11.15, 3.44);
+  \node[anchor=south, font=\hdrfont, text=Teal] at (10.73, 3.47) {L1};
+  \draw[evoarr=Amber] (10.32, 1.26) -- (11.15, 1.26);
+  \node[anchor=south, font=\hdrfont, text=Amber] at (10.73, 1.29) {L2};
+
+  % --- Stage 5 (x = 14.70 .. 17.00) ---
+  \node[evobox=Coral, text width=2.16cm, minimum height=2.90cm] (syn) at (15.85, 2.60) {
+    \textbf{\textcolor{Coral}{Synthesis}}\\[1pt]
+    \textbf{\textcolor{Coral}{(L3 Area Chair)}}\\[4pt]
+    Single LLM call\\
+    No tools\\[3pt]
+    Tiered JSON:\\
+    \texttt{Fatal} $\succ$ \texttt{Sub}\\
+    $\succ$ \texttt{Loc/Clarity}\\[4pt]
+    \badge{Coral}{Scores + Verdict}
+  };
+  \draw[evoarr=Coral] (13.85, 2.60) -- (syn.west);
+  \node[anchor=south, font=\tinyfont\bfseries, text=Coral] at (14.27, 2.65) {\texttt{F1..Fk}};
+  \node[anchor=north, font=\tinyfont\bfseries, text=Muted] at (14.27, 2.55) {\texttt{Q1..Qm}};
+
+  % Subtle horizontal divider between Panel A and Panel B
+  \draw[BorderGray, dashed, line width=0.8pt] (-0.15, -0.32) -- (17.15, -0.32);
+
+  % =========================================================================
+  % BOTTOM SECTION: DUAL-LOOP GATED SELF-EVOLUTION & ISOLATED EVALUATOR
+  % =========================================================================
+  \node[anchor=west, font=\secfont, text=Navy] at (-0.12, -0.70)
+    {B. Dual-Loop Gated Self-Evolution (Fixed Model Weights; Evolve External \texttt{FieldGraph} \& \texttt{Harness} $v_t \to v_{t+1}$)};
+
+  % Fast Loop container
+  \draw[dashed, Navy!60, line width=0.85pt, rounded corners=6pt, fill=SoftBlue!45]
+    (-0.10, -3.02) rectangle (17.10, -1.04);
+  \node[anchor=west, font=\hdrfont, text=Navy] at (0.08, -1.24)
+    {FAST LOOP (Per-Submission, Zero Expert): Learn strictly from sanitized observable process friction};
+
+  \node[evobox=Navy, text width=2.68cm, minimum height=1.24cm] (fl1) at (1.50, -2.18) {
+    \textbf{1. Review ($v_t$)}\\[2pt]
+    Run Panel A above\\
+    $\Rightarrow$ \texttt{review.json}
+  };
+  \node[evobox=Teal, text width=2.76cm, minimum height=1.24cm] (fl2) at (4.98, -2.18) {
+    \textbf{2. Friction \& Sanitize}\\[2pt]
+    \texttt{evolve.Sanitize} strips\\
+    paper IDs, names \& data
+  };
+  \node[evobox=Amber, text width=2.92cm, minimum height=1.24cm] (fl3) at (8.58, -2.18) {
+    \textbf{3. Propose Update}\\[2pt]
+    \texttt{FieldGraph} edge or\\
+    \texttt{code}/\texttt{llm\_rule}/\texttt{principle}
+  };
+  \node[evobox=Coral, text width=2.84cm, minimum height=1.24cm] (fl4) at (12.24, -2.18) {
+    \textbf{4. Multi-Axis Gate}\\[2pt]
+    Identity + Activation +\\
+    Targeted + Paired anchors
+  };
+  \node[evobox=Sage, text width=2.42cm, minimum height=1.24cm] (fl5) at (15.62, -2.18) {
+    \textbf{5. Adopt $v_{t+1}$}\\[2pt]
+    Promote if pass;\\
+    keep $v_t$ backup
+  };
+
+  \draw[evoarr=Navy]  (fl1.east) -- (fl2.west);
+  \draw[evoarr=Teal]  (fl2.east) -- (fl3.west);
+  \draw[evoarr=Amber] (fl3.east) -- (fl4.west);
+  \draw[evoarr=Coral] (fl4.east) -- (fl5.west);
+
+  % Slow Loop container (bottom left)
+  \draw[dashed, Coral!65, line width=0.85pt, rounded corners=6pt, fill=SoftCoral!32]
+    (-0.10, -5.62) rectangle (11.15, -3.56);
+  \node[anchor=west, font=\hdrfont, text=Coral] at (0.08, -3.76)
+    {SLOW LOOP (Periodic Expert Audits): Catch silent false negatives \& false-alarm creep};
+
+  \node[evobox=Coral, text width=3.02cm, minimum height=1.24cm] (sl1) at (1.72, -4.72) {
+    \textbf{1. Blind Audit Queue}\\[2pt]
+    \texttt{sample} random + disputed;\\
+    experts annotate blind
+  };
+  \node[evobox=Amber, text width=3.12cm, minimum height=1.24cm] (sl2) at (5.52, -4.72) {
+    \textbf{2. Check Ledger}\\[2pt]
+    Log overturned FAs in\\
+    \texttt{check\_ledger.json}; retire
+  };
+  \node[evobox=Teal, text width=3.02cm, minimum height=1.24cm] (sl3) at (9.32, -4.72) {
+    \textbf{3. Targeted Fixes}\\[2pt]
+    Propose rebuttal / venue\\
+    rules via the \emph{same} Gate
+  };
+  \draw[evoarr=Coral] (sl1.east) -- (sl2.west);
+  \draw[evoarr=Amber] (sl2.east) -- (sl3.west);
+
+  % Isolated Evaluator container (bottom right)
+  \draw[dashed, Sage!80, line width=0.85pt, rounded corners=6pt, fill=SoftSage!55]
+    (11.65, -5.62) rectangle (17.10, -3.56);
+  \node[anchor=west, font=\hdrfont, text=Sage] at (11.85, -3.76)
+    {ONE-WAY ISOLATED EVALUATOR};
+  \node[evobox=Sage, text width=4.90cm, minimum height=1.24cm] (ev) at (14.37, -4.76) {
+    \textbf{\texttt{internal/eval} (Static Import Barrier)}\\[2pt]
+    Hidden labels \& scores $\cdot$ \textbf{zero} agent/evolver read access\\
+    OS sandbox (\texttt{sandbox-exec}/\texttt{bwrap}) $\cdot$ \texttt{pub < sub}
+  };
+
+  % Clean connectors in wide corridor (y = -3.02 .. -3.56) with zero label collisions
+  \draw[evoarr=Teal, dashed, rounded corners=3pt] (9.32, -3.56) -- (9.32, -3.29) -- (12.24, -3.29) -- (12.24, -3.02);
+  \node[font=\tinyfont\bfseries, text=Teal, fill=Canvas, inner sep=1.5pt] at (10.78, -3.29) {same gate};
+
+  \draw[evoarr=Sage, dashed] (15.62, -3.02) -- (15.62, -3.56);
+  \node[anchor=west, font=\tinyfont\bfseries, text=Sage, fill=Canvas, inner sep=1.5pt] at (15.72, -3.29) {frozen review};
+\end{tikzpicture}
+\end{document}

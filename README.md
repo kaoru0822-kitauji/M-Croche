@@ -1,6 +1,10 @@
 # M-Croche
 
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 **Gated Self-Evolution for Scientific Peer Review**
+
+*Named after Claude Debussy's famously independent critic alter ego, Monsieur Croche.*
 
 M-Croche is a Go (standard-library-only) framework for automated scientific peer review that tests whether a fixed-weight LLM reviewer can improve across submissions by evolving two external, versioned artifacts under an independent adoption gate:
 
@@ -13,81 +17,22 @@ Every proposed update must pass an independent **gate** before it is promoted to
 
 ## Architecture
 
-### Fast Loop — Per-Submission Self-Evolution (No Expert Required)
+![M-Croche Architecture](assets/architecture.png)
 
-```mermaid
-flowchart TD
-    IN["Input: New paper — manuscript, code, and venue review criteria"]
-    OUT["Output: Paper review — findings, supporting evidence, and unresolved questions"]
-    EVAL["Independent evaluator — score once and keep scores hidden from agents"]
-
-    subgraph FAST["Fast loop · No expert required"]
-        S1["1. Review the paper — use v_t to find prior work and check main claims"]
-        S2["2. Verify each concern — read sources, check proofs, inspect figures, or rerun code"]
-        S3{"3. Update? — observable friction or missing prior work / check?"}
-        S4A["4a. Update the field graph — link a claim to an earlier result and record its assumptions"]
-        S4B["4b. Evolve the harness — route to deterministic_code, llm_rule, or none"]
-        S5{"5. Gate — do new and old tests pass?"}
-        S6["6. Adopt the update — use v_t+1 and keep v_t as backup"]
-
-        S1 --> S2 --> S3
-        S3 -- "No: use v_t on next paper" --> S1
-        S3 -- "Yes: missing prior work" --> S4A
-        S3 -- "Yes: missing check" --> S4B
-        S4A --> S5
-        S4B --> S5
-        S5 -- "No: retry once, then keep v_t" --> S1
-        S5 -- "Yes" --> S6
-        S6 -- "Next paper: use v_t+1" --> S1
-    end
-
-    IN --> S1
-    S2 --> OUT --> EVAL
-```
-
-### Slow Loop — Periodic Expert Audits
-
-```mermaid
-flowchart TD
-    AIN["Input: Audit sample — randomly sampled papers and disputed reviews"]
-    AOUT["Output: Report for the editor — confirmed errors and points of disagreement"]
-    HUM["Human judgment — editors weigh novelty and scientific importance"]
-
-    subgraph SLOW["Slow loop · Expert feedback"]
-        A1["1. Review independently — experts record concerns before reading the AI report"]
-        A2["2. Compare reviews — check disputed claims and venue rules"]
-        A3{"3. Update? — can we verify a correction?"}
-        A4A["4a. Update the field graph — add a missing paper or correct a claim"]
-        A4B["4b. Evolve the harness — add a targeted rule or retire overturned checks"]
-        A5{"5. Gate — does the fix apply only where needed?"}
-        A6["6. Adopt the update — use v_t+1 in the fast loop and keep v_t as backup"]
-
-        A1 --> A2 --> A3
-        A3 -- "No: continue with v_t" --> A1
-        A3 -- "Yes: missing evidence" --> A4A
-        A3 -- "Yes: missed review step" --> A4B
-        A4A --> A5
-        A4B --> A5
-        A5 -- "No: keep v_t" --> A1
-        A5 -- "Yes" --> A6
-        A6 -- "Next audit: use v_t+1" --> A1
-    end
-
-    AIN --> A1
-    A2 --> AOUT -.-> HUM
-```
+- **Panel A — Single-Submission L1/L2/L3 Review Pipeline:** Blind ingestion (raw `.tex`/PDF + `code/` + deterministic seed checks) feeds `ClaimMap` in parallel with temporally filtered prior-work discovery (`pub_date < sub_date`). `Historian & Baseline Scout` mounts dated priors into a `Domain & Baseline Dossier` and line-anchored `Comparisons`. Three L1 specialists (`Proof`, `Code-Forensics`, `Literature`) and $K$ claim-sharded L2 `Methodology` auditors stream candidates into a 12-way verification pool (`Track A: Skeptical Verifier` + `Track B: Anti-Nitpick Critic`), followed by a single tool-free `L3 Synthesis` verdict grounded strictly in verified finding IDs.
+- **Panel B — Dual-Loop Gated Self-Evolution:** The **Fast Loop** learns per submission from sanitized observable process friction (`evolve.Sanitize`) without expert labels; the **Slow Loop** incorporates periodic blind expert audits and `check_ledger.json` false-alarm tracking. Both loops promote updates through the same multi-axis adoption gate, while `internal/eval` remains physically isolated behind a static one-way import barrier.
 
 ---
 
 ## Core Components
 
-- **Full-Manuscript Ingestion (`internal/paper/`)**: Loads Markdown or full PDF manuscripts alongside multi-file code repositories and supplementary attachments. Supports pluggable PDF converters (`pdftotext`, `pymupdf4llm`, `marker`, `mineru`), renders page figures via `pdftoppm`, and indexes sections, line anchors, and bibliography entries.
+- **Full-Manuscript Ingestion (`internal/paper/`)**: Prefers raw recursive LaTeX (`.tex` root with `\documentclass`) alongside companion PDF manuscripts, multi-file code repositories, and supplementary attachments. Performs double-blind author redaction, CTM-aware PDF hidden-text scanning, vector curve extraction, figure/page rendering via `pdftoppm`, and section/reference indexing.
 - **Seed Forensic Plugins (`checks/v0/`)**: Four built-in deterministic Python plugins executed over a JSON subprocess ABI inside an OS sandbox (`sandbox-exec` on macOS, `bwrap` on Linux, read-only and network-disabled):
   - `invalid-probability` — flags out-of-range probabilities and invalid distributions
   - `paperconan` — detects copied, linearly scaled, or anomalous numeric table columns
   - `refchecker` — checks extracted references against temporally filtered OpenAlex + Crossref records (including dated retractions)
   - `rngdetect` — detects pseudorandom synthetic numeric sequences
-- **Concurrent Specialist Panel & Skeptical Verifier (`internal/review/`)**: Runs three specialists (`Literature`, `Proof`, `Code-Forensics`) concurrently with long-document navigation, multimodal `inspect_figure`, temporal `query_graph`, and sandboxed `run_python`, followed by an independent skeptical verification pass that drops unanchored or unsupported claims.
+- **Multi-Agent L1/L2/L3 Review & Verification (`internal/review/`)**: Maps core claims (`ClaimMap`), discovers dated external abstracts (`OpenAlex`, `Crossref`, `arXiv` under `pub_date < sub_date`), runs `Historian & Baseline Scout`, dispatches three L1 forensic specialists (`Proof`, `Code-Forensics`, `Literature`) plus $K$ claim-sharded L2 `Methodology` auditors with sandboxed `run_python`/`run_lean`, PDF vector/page tools, and git-history inspection, streams candidates into a 12-way `Skeptical Verifier` + `Anti-Nitpick Critic` pool with three-tier impact (`fatal` / `substantive` / `localized_fixable`), and renders a whitelist-checked `L3 Synthesis` verdict.
 - **Gated Evolution & Maintenance (`internal/evolve/`, `internal/gate/`)**:
   - Strips paper-specific identifiers and literals before evolution (`evolve.Sanitize`).
   - Routes Fast Loop proposals by failure mechanism to `deterministic_code`, `llm_rule`, or `none`.
@@ -204,3 +149,9 @@ CGO_ENABLED=0 go build -o .local/bin/m-croche ./cmd/m-croche
 go list -m all
 go list -f '{{.Imports}}' ./internal/eval
 ```
+
+---
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
