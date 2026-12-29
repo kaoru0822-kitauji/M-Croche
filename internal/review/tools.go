@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/Mila/Holmes/internal/graph"
@@ -30,6 +31,7 @@ type session struct {
 	results                                map[string]harness.Output
 	files                                  map[string]string
 	python, vision, verifier, leanVerified bool
+	rounds                                 int
 }
 
 func (s session) allowed(name string) bool {
@@ -66,7 +68,7 @@ func (s session) tools() json.RawMessage {
 		props := map[string]any{}
 		for _, f := range strings.Fields(fields) {
 			kind := "string"
-			if f == "start" || f == "end" || f == "timeout_sec" || f == "page" {
+			if f == "start" || f == "end" || f == "timeout_sec" || f == "page" || f == "context" {
 				kind = "integer"
 			}
 			props[f] = map[string]string{"type": kind}
@@ -79,7 +81,7 @@ func (s session) tools() json.RawMessage {
 	}
 	add("read_section", "Read a section by outline title. Continue with read_lines if clipped.", "title", "title")
 	add("read_lines", "Read numbered lines inclusive. Omit file for manuscript or use inventory path.", "file start end")
-	add("search_text", "Find literal text. Omit file for manuscript. Optional start line.", "q file start", "q")
+	add("search_text", "Find literal text. Omit file for manuscript. Optional start line and context lines before/after each hit (default 2 for up to 10 hits, otherwise 0).", "q file start context", "q")
 	add("inspect_figure", "Inspect the PNG for a figure or table by inventory ID.", "id", "id")
 	add("inspect_page", "Render and inspect a 1-based PDF page as PNG for garbled formulas, proofs, or uncaptioned figures/tables.", "page", "page")
 	add("inspect_pdf_vectors", "Extract vector plot curves, RGB colors, and axis gridlines from a 1-based PDF page. Stages full coordinates at pdf/page_<N>_vectors.json for run_python and returns a compact summary.", "page", "page")
@@ -103,7 +105,24 @@ func clip(s string, n int) string {
 	return s[:n] + "\n[clipped]"
 }
 
-func (s session) lines(file, q string, start, end int) (string, error) {
+const readLimit = 24000
+
+// Append inclusive ranges in manuscript order, merging overlapping windows.
+func numberedWindows(lines []string, hits []int, radius, start, end, limit int) string {
+	var b strings.Builder
+	for _, hit := range hits {
+		for n := max(start, hit-radius); n <= min(end, hit+radius); n++ {
+			fmt.Fprintf(&b, "%d: %s\n", n, lines[n-1])
+			if b.Len() > limit {
+				return clip(b.String(), limit)
+			}
+		}
+		start = hit + radius + 1
+	}
+	return b.String()
+}
+
+func (s session) lines(file, q string, start, end int, radius *int, limit int) (string, error) {
 	lines := s.p.Lines
 	if file != "" && file != "manuscript" {
 		text, ok := s.files[file]
@@ -112,16 +131,33 @@ func (s session) lines(file, q string, start, end int) (string, error) {
 		}
 		lines = strings.Split(text, "\n")
 	}
-	var b strings.Builder
-	for n := max(1, start); n <= len(lines) && (end <= 0 || n <= end); n++ {
-		if q == "" || strings.Contains(strings.ToLower(lines[n-1]), strings.ToLower(q)) {
-			fmt.Fprintf(&b, "%d: %s\n", n, lines[n-1])
-			if b.Len() > 8000 {
-				break
-			}
+	start = max(1, start)
+	if end <= 0 || end > len(lines) {
+		end = len(lines)
+	}
+	if start > end {
+		return "", nil
+	}
+	if q == "" {
+		return numberedWindows(lines, []int{start}, end-start, start, end, limit), nil
+	}
+	q = strings.ToLower(q)
+	var hits []int
+	for n := start; n <= end; n++ {
+		if strings.Contains(strings.ToLower(lines[n-1]), q) {
+			hits = append(hits, n)
 		}
 	}
-	return clip(b.String(), 8000), nil
+	contextLines := 0
+	if radius != nil {
+		if *radius < 0 {
+			return "", errors.New("context must be nonnegative")
+		}
+		contextLines = min(*radius, len(lines))
+	} else if len(hits) <= 10 {
+		contextLines = 2
+	}
+	return numberedWindows(lines, hits, contextLines, start, end, limit), nil
 }
 
 func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
@@ -129,6 +165,7 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 		ID, Title, File, Q, Code string
 		Action, Commit, Path     string
 		Start, End, Page         int
+		Context                  *int
 		Timeout                  int `json:"timeout_sec"`
 	}
 	name := c.Function.Name
@@ -146,7 +183,7 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 			return "", nil, errors.New("prior outside selected sources")
 		}
 		s.p.Lines = lines
-		text, err := s.lines("", arg.Q, arg.Start, arg.End)
+		text, err := s.lines("", arg.Q, arg.Start, arg.End, new(int), 8000)
 		return text, nil, err
 	case "query_graph":
 		v = s.graph.Query(s.p.Date, arg.Q)
@@ -159,13 +196,19 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 	case "read_section":
 		for _, sec := range s.p.Sections {
 			if strings.EqualFold(sec.Title, arg.Title) {
-				text, err := s.lines("", "", sec.Start, sec.End)
+				text, err := s.lines("", "", sec.Start, sec.End, nil, readLimit)
 				return text, nil, err
 			}
 		}
 		return "", nil, errors.New("use an exact section title")
-	case "read_lines", "search_text":
-		text, err := s.lines(arg.File, arg.Q, arg.Start, arg.End)
+	case "read_lines":
+		text, err := s.lines(arg.File, "", arg.Start, arg.End, nil, readLimit)
+		return text, nil, err
+	case "search_text":
+		if arg.Q == "" {
+			return "", nil, errors.New("search text required")
+		}
+		text, err := s.lines(arg.File, arg.Q, arg.Start, arg.End, arg.Context, 8000)
 		return text, nil, err
 	case "run_lean":
 		b, err := sandbox.RunLean(ctx, arg.Code)
@@ -198,40 +241,41 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 		if err != nil {
 			return "", nil, err
 		}
-		info, err := os.Stat(path)
-		if err != nil || info.Size() > 6<<20 {
-			return "", nil, errors.New("PNG unavailable")
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return "", nil, err
-		}
-		if _, err := png.DecodeConfig(bytes.NewReader(b)); err != nil {
-			return "", nil, errors.New("PNG unavailable")
-		}
-		return fmt.Sprintf("Page %d of %d", arg.Page, s.p.PageCount), b, nil
+		return inspectPNG(path, fmt.Sprintf("Page %d of %d", arg.Page, s.p.PageCount))
 	case "inspect_figure":
 		for _, f := range slices.Concat(s.p.Figures, s.p.Tables) {
-			if f.ID != arg.ID || f.Path == "" {
+			if f.ID != arg.ID {
 				continue
 			}
-			info, err := os.Stat(f.Path)
-			if err != nil || info.Size() > 6<<20 {
-				break
+			path := f.Path
+			if path == "" && f.Page > 0 {
+				var err error
+				path, err = paper.PagePNG(s.p.PDFDir, f.Page)
+				if err != nil {
+					return "", nil, err
+				}
 			}
-			b, err := os.ReadFile(f.Path)
-			if err != nil {
-				break
-			}
-			if _, err := png.DecodeConfig(bytes.NewReader(b)); err != nil {
-				break
-			}
-			return f.Caption, b, nil
+			return inspectPNG(path, f.Caption)
 		}
 		return "", nil, errors.New("PNG unavailable")
 	}
 	b, err := json.Marshal(v)
 	return clip(string(b), 8000), nil, err
+}
+
+func inspectPNG(path, caption string) (string, []byte, error) {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() > 6<<20 {
+		return "", nil, errors.New("PNG unavailable")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err := png.DecodeConfig(bytes.NewReader(b)); err != nil {
+		return "", nil, errors.New("PNG unavailable")
+	}
+	return caption, b, nil
 }
 
 func (s session) brief() string {
@@ -249,8 +293,8 @@ func (s session) brief() string {
 			break
 		}
 	}
-	abstract, _ := s.lines("", "", start, end)
-	b.WriteString(clip(abstract, 2200))
+	abstract, _ := s.lines("", "", start, end, nil, 2200)
+	b.WriteString(abstract)
 	b.WriteString("\nSections\n")
 	for i, sec := range p.Sections {
 		if i == 50 && len(p.Sections) > 60 {
@@ -282,4 +326,42 @@ func (s session) brief() string {
 	checks, _ := json.Marshal(s.results)
 	fmt.Fprintf(&b, "Automated checks %s", clip(string(checks), 3000))
 	return clip(b.String(), 20000)
+}
+
+type toolResult struct {
+	content string
+	image   []byte
+	err     error
+	skipped bool
+}
+
+// Stage vectors before concurrent readers of the session's file map. The
+// caller folds all results and conversation state in the original call order.
+func (s session) runTools(ctx context.Context, calls []llm.Call, budget int) []toolResult {
+	results := make([]toolResult, len(calls))
+	run := func(i int) {
+		r := &results[i]
+		r.content, r.image, r.err = s.tool(ctx, calls[i])
+	}
+	for i, c := range calls {
+		budget -= len(c.Function.Arguments)
+		if i >= 8 || budget < 0 {
+			results[i].skipped = true
+		} else if c.Function.Name == "inspect_pdf_vectors" {
+			run(i)
+		}
+	}
+	var wg sync.WaitGroup
+	for i, c := range calls {
+		if results[i].skipped || c.Function.Name == "inspect_pdf_vectors" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			run(i)
+		}()
+	}
+	wg.Wait()
+	return results
 }

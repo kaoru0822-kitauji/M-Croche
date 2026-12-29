@@ -47,6 +47,8 @@ func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (
 	return tr, nil
 }
 
+const manuscriptForensics = "Check manuscript reproducibility, hyperparameter consistency and data protocol alignment across the methods, results and appendices. No repository or attachments are available."
+
 type specialty struct{ name, categories, task string }
 
 var specialists = []specialty{

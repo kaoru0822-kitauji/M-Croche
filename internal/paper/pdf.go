@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Mila/Holmes/internal/store"
@@ -136,30 +137,52 @@ func rebaseImages(markdown, prefix string) string {
 	})
 }
 
-// PagePNG renders a 1-based PDF page as PNG inside the parser cache directory.
+// PNGPath locates an extracted image or the page cache without rendering.
+func (f Figure) PNGPath(dir string) string {
+	if f.Path != "" || dir == "" || f.Page < 1 {
+		return f.Path
+	}
+	return pagePath(dir, f.Page)
+}
+
+func pagePath(dir string, page int) string {
+	return filepath.Join(dir, "figures", fmt.Sprintf("page-%d.png", page))
+}
+
+var rendering sync.Map
+
+// PagePNG renders a 1-based PDF page once, even for concurrent inspections.
 func PagePNG(dir string, page int) (string, error) {
 	if dir == "" || page < 1 {
 		return "", errors.New("invalid page or PDF cache directory")
 	}
-	return pagePNG(dir, page)
+	path := pagePath(dir, page)
+	render := sync.OnceValues(func() (string, error) {
+		return renderPage(dir, page, path)
+	})
+	current, loaded := rendering.LoadOrStore(path, render)
+	if !loaded {
+		defer rendering.Delete(path)
+	}
+	return current.(func() (string, error))()
 }
 
-// Render the caption page for vector plots and tables that have no embedded bitmap.
-func pagePNG(dir string, page int) (string, error) {
-	prefix := filepath.Join(dir, "figures", fmt.Sprintf("page-%d", page))
-	if _, err := os.Stat(prefix + ".png"); err == nil {
-		return prefix + ".png", nil
+func renderPage(dir string, page int, path string) (string, error) {
+	if _, err := os.Stat(path); err == nil {
+		return path, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(prefix), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	n := fmt.Sprint(page)
-	cmd := exec.CommandContext(ctx, "pdftoppm", "-png", "-f", n, "-l", n, "-singlefile", "-scale-to", "1440", filepath.Join(dir, "input.pdf"))
+	cmd := exec.CommandContext(ctx, "pdftoppm", "-png", "-f", n, "-l", n, "-singlefile", "-scale-to", "1024", filepath.Join(dir, "input.pdf"))
 	b, err := cmd.Output()
 	if err != nil {
 		return "", err
 	}
-	return prefix + ".png", store.Write(prefix+".png", b)
+	return path, store.Write(path, b)
 }

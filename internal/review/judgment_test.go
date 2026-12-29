@@ -16,6 +16,7 @@ import (
 )
 
 func TestJudgmentIsolation(t *testing.T) {
+	t.Setenv("HOLMES_VERIFIER_CONCURRENCY", "4")
 	var inFlight atomic.Int32
 	ready := map[string]chan struct{}{adjudicator: make(chan struct{}), comparePrompt: make(chan struct{})}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

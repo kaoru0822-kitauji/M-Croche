@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -122,7 +125,17 @@ func connect(p endpoint, key string) (*Client, error) {
 	return &Client{pin: p, key: key, Effort: os.Getenv("HOLMES_REASONING_EFFORT")}, nil
 }
 
-var transport = &http.Client{Timeout: 6 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var transport = func() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConns = 64
+	t.MaxIdleConnsPerHost = 32
+	t.IdleConnTimeout = 90 * time.Second
+	return &http.Client{
+		Transport:     t,
+		Timeout:       6 * time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}()
 
 func NewReviewer(name, vision string) (*Client, error) {
 	if vision != "auto" && vision != "on" && vision != "off" {
@@ -180,6 +193,77 @@ func payload(messages []Message) []any {
 	}
 	return out
 }
+
+var chatLimit = newRateGuard(12)
+
+type rateGuard struct {
+	once     sync.Once
+	def      int
+	sem      chan struct{}
+	mu       sync.Mutex
+	cooldown time.Time
+}
+
+func newRateGuard(def int) *rateGuard { return &rateGuard{def: def} }
+
+func (g *rateGuard) slots() chan struct{} {
+	g.once.Do(func() {
+		n := g.def
+		if raw := os.Getenv("HOLMES_LLM_CONCURRENCY"); raw != "" {
+			if v, err := strconv.Atoi(raw); err == nil && v >= 1 {
+				n = v
+			}
+		}
+		g.sem = make(chan struct{}, n)
+	})
+	return g.sem
+}
+
+func (g *rateGuard) acquire(ctx context.Context) error {
+	for {
+		g.mu.Lock()
+		wait := time.Until(g.cooldown)
+		g.mu.Unlock()
+		if wait <= 0 {
+			break
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	select {
+	case g.slots() <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (g *rateGuard) release() { <-g.slots() }
+
+func (g *rateGuard) cool(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	until := time.Now().Add(d)
+	g.mu.Lock()
+	if until.After(g.cooldown) {
+		g.cooldown = until
+	}
+	g.mu.Unlock()
+}
+
+func parseRetryAfter(h string, capDur time.Duration) time.Duration {
+	if sec, err := strconv.Atoi(strings.TrimSpace(h)); err == nil && sec > 0 {
+		return min(time.Duration(sec)*time.Second, capDur)
+	}
+	return 0
+}
+
 func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMessage, meter *Usage) (Message, error) {
 	body := map[string]any{"model": c.pin.Model, "messages": payload(messages), "max_tokens": c.maxTokens(), "temperature": 0.3, "top_p": 0.95}
 	// Optional for OpenAI-compatible reasoning endpoints with costly tool turns.
@@ -202,8 +286,12 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMes
 		}
 		req.Header.Set("Authorization", "Bearer "+c.key)
 		req.Header.Set("Content-Type", "application/json")
+		if err := chatLimit.acquire(ctx); err != nil {
+			return Message{}, err
+		}
 		start := time.Now()
-		msg, u, status, err := c.send(req)
+		msg, u, status, retryAfter, err := c.send(req)
+		chatLimit.release()
 		if err == nil {
 			u.Seconds = time.Since(start).Seconds()
 			meter.Add(u)
@@ -218,28 +306,38 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMes
 		}
 		var netErr net.Error
 		transient := status == 429 || status >= 500 || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.As(err, &netErr) && netErr.Timeout()
-		if attempt >= 3 || !transient {
+		if attempt >= 4 || !transient {
 			if status != 0 && status != 200 {
 				return Message{}, fmt.Errorf("chat HTTP %d", status)
 			}
 			return Message{}, fmt.Errorf("chat request or response failed (%T)", err)
 		}
+		delay := max(retryAfter, time.Second<<attempt) + rand.N(500*time.Millisecond)
+		if status == 429 {
+			chatLimit.cool(delay)
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return Message{}, ctx.Err()
-		case <-time.After(time.Second << attempt):
+		case <-timer.C:
 		}
 	}
 }
 
-func (c *Client) send(req *http.Request) (Message, Usage, int, error) {
+func (c *Client) send(req *http.Request) (Message, Usage, int, time.Duration, error) {
 	res, err := transport.Do(req)
 	if err != nil {
-		return Message{}, Usage{}, 0, err
+		return Message{}, Usage{}, 0, 0, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return Message{}, Usage{}, res.StatusCode, errors.New("chat request rejected")
+		var ra time.Duration
+		if res.StatusCode == http.StatusTooManyRequests {
+			ra = parseRetryAfter(res.Header.Get("Retry-After"), 30*time.Second)
+		}
+		return Message{}, Usage{}, res.StatusCode, ra, errors.New("chat request rejected")
 	}
 	var reply struct {
 		Choices []struct {
@@ -257,10 +355,10 @@ func (c *Client) send(req *http.Request) (Message, Usage, int, error) {
 		} `json:"usage"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&reply); err != nil {
-		return Message{}, Usage{}, 200, err
+		return Message{}, Usage{}, 200, 0, err
 	}
 	if len(reply.Choices) == 0 {
-		return Message{}, Usage{}, 200, errors.New("no chat choices")
+		return Message{}, Usage{}, 200, 0, errors.New("no chat choices")
 	}
 	u := reply.Usage.Usage
 	u.Cached = max(u.Cached, reply.Usage.PromptDetails.Cached)
@@ -270,7 +368,7 @@ func (c *Client) send(req *http.Request) (Message, Usage, int, error) {
 	if u.USD == 0 {
 		u.USD = (float64(u.Prompt)*c.pin.InputRate + float64(u.Completion)*c.pin.OutputRate) / 1e6
 	}
-	return reply.Choices[0].Message, u, 200, nil
+	return reply.Choices[0].Message, u, 200, 0, nil
 }
 
 func Decode(content string, dst any) error {

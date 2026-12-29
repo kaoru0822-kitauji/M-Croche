@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestChat(t *testing.T) {
@@ -109,5 +110,39 @@ func TestDecodeSingleObject(t *testing.T) {
 		if err := Decode(s, &struct{}{}); err == nil {
 			t.Errorf("accepted %q", s)
 		}
+	}
+}
+
+func TestKeepAlivePool(t *testing.T) {
+	pool := transport.Transport.(*http.Transport)
+	if pool.DisableKeepAlives || pool.MaxIdleConns != 64 || pool.MaxIdleConnsPerHost != 32 || pool.IdleConnTimeout != 90*time.Second {
+		t.Fatal("unexpected chat connection pool settings")
+	}
+}
+
+func TestRateGuard(t *testing.T) {
+	g := newRateGuard(2)
+	if err := g.acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	g.release()
+	g.release()
+	g.cool(40 * time.Millisecond)
+	start := time.Now()
+	if err := g.acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	g.release()
+	if time.Since(start) < 30*time.Millisecond {
+		t.Fatal("cooldown did not pace acquire")
+	}
+	if d := parseRetryAfter("3", 30*time.Second); d != 3*time.Second {
+		t.Fatal("retry-after", d)
+	}
+	if d := parseRetryAfter("999", 30*time.Second); d != 30*time.Second {
+		t.Fatal("retry-after cap", d)
 	}
 }

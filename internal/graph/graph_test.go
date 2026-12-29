@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
 
@@ -81,23 +82,24 @@ func TestSearchTemporalCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := g.provider(t.Context(), "crossref", srv.URL, "2021-02-01", "topic")
+	search := g.NewSearchSession()
+	rows, err := search.provider(t.Context(), "crossref", srv.URL, "2021-02-01", "topic")
 	if err != nil || len(rows) != 1 {
 		t.Fatal(rows, err)
 	}
 	srv.Close()
 	g.Offline = true
-	rows, err = g.provider(t.Context(), "crossref", srv.URL, "2020-01-02", "topic")
+	rows, err = search.provider(t.Context(), "crossref", srv.URL, "2020-01-02", "topic")
 	if err != nil || len(rows) != 1 || rows[0].ID != "old" {
 		t.Fatal(rows, err)
 	}
 	for _, q := range []string{"topic", "missing"} {
-		if rows, err := g.provider(t.Context(), "crossref", srv.URL, "2020-01-01", q); err != nil || len(rows) != 0 {
+		if rows, err := search.provider(t.Context(), "crossref", srv.URL, "2020-01-01", q); err != nil || len(rows) != 0 {
 			t.Fatal(rows, err)
 		}
 	}
 	g.Offline = false
-	rows, err = g.provider(t.Context(), "crossref", srv.URL, "2020-01-01", "offline")
+	rows, err = search.provider(t.Context(), "crossref", srv.URL, "2020-01-01", "offline")
 	if err == nil || len(rows) != 0 {
 		t.Fatal(rows, err)
 	}
@@ -120,7 +122,7 @@ func TestOpenAlexCutoff(t *testing.T) {
 		date  string
 		count int
 	}{{"2025-01-01", 3}, {"2024-03-01", 2}, {"2024-02-29", 1}, {"2024-02-28", 1}} {
-		rows, err := g.provider(t.Context(), "openalex", srv.URL, tc.date, "topic")
+		rows, err := g.NewSearchSession().provider(t.Context(), "openalex", srv.URL, tc.date, "topic")
 		if err != nil || len(rows) != tc.count || rows[0].Retracted != (tc.count == 3) {
 			t.Fatal(rows, err)
 		}
@@ -224,5 +226,87 @@ func TestSearchTransientDegradation(t *testing.T) {
 	cancel()
 	if _, err := g.Search(ctx, "2024-01-01", "cancelled query"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestProviderCircuitLifetime(t *testing.T) {
+	var cross, alex atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("search") {
+			alex.Add(1)
+			fmt.Fprint(w, `{"results":[{"id":"A","title":"Other","publication_date":"2020-01-01"}]}`)
+			return
+		}
+		switch cross.Add(1) {
+		case 3:
+			fmt.Fprint(w, `{"message":{"items":[{"DOI":"C","title":["Cached"],"published":{"date-parts":[[2021,1,1]]}}]}}`)
+		case 4, 6:
+			w.WriteHeader(http.StatusTooManyRequests)
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer srv.Close()
+	g, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.providerBase = map[string]string{"crossref": srv.URL, "openalex": srv.URL}
+	s := g.NewSearchSession()
+	for i := 1; i <= 9; i++ {
+		rows, err := s.Search(t.Context(), "2022-01-01", fmt.Sprint(i))
+		if err != nil || len(rows) == 0 || rows[len(rows)-1].ID != "A" {
+			t.Fatal(rows, err)
+		}
+	}
+	if cross.Load() != 7 || alex.Load() != 9 {
+		t.Fatal(cross.Load(), alex.Load())
+	}
+	for date, want := range map[string]int{"2022-01-01": 2, "2021-01-01": 1} {
+		rows, err := s.Search(t.Context(), date, "3")
+		if err != nil || len(rows) != want {
+			t.Fatal(rows, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.Search(ctx, "2022-01-01", "3"); err != context.Canceled {
+		t.Fatal(err)
+	}
+	if _, err := g.NewSearchSession().Search(t.Context(), "2022-01-01", "new"); err != nil || cross.Load() != 8 {
+		t.Fatal(cross.Load(), err)
+	}
+}
+
+func TestSearchSessionPacingAnd429Tolerance(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("search") {
+			fmt.Fprint(w, `{"results":[]}`)
+			return
+		}
+		if hits.Add(1) <= 4 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		fmt.Fprint(w, `{"message":{"items":[{"DOI":"ok","title":["Recovered"],"published":{"date-parts":[[2021,1,1]]}}]}}`)
+	}))
+	defer srv.Close()
+	g, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.providerBase = map[string]string{"crossref": srv.URL, "openalex": srv.URL}
+	s := g.NewSearchSession()
+	// Four consecutive 429s must NOT prematurely trip the circuit; the 5th recovers.
+	for i := 1; i <= 5; i++ {
+		rows, err := s.Search(t.Context(), "2022-01-01", fmt.Sprintf("q%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 5 && (len(rows) != 1 || rows[0].ID != "ok") {
+			t.Fatalf("expected recovery on 5th query after 4x429, got %+v", rows)
+		}
 	}
 }
