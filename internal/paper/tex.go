@@ -73,18 +73,41 @@ func loadTeX(dir string, candidates, bib []string) (string, string, error) {
 	if len(candidates) == 0 {
 		return "", "", nil
 	}
-	name := candidates[0]
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", "", err
+	}
+	defer root.Close()
+	name := ""
 	for _, entry := range []string{"manuscript.tex", "main.tex", "tex/manuscript.tex", "tex/main.tex"} {
 		if slices.Contains(candidates, entry) {
 			name = entry
 			break
 		}
 	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return "", "", err
+	if name == "" {
+		var beginDoc string
+		for _, cand := range candidates {
+			b, err := fs.ReadFile(root.FS(), cand)
+			if err != nil {
+				continue
+			}
+			s := string(b)
+			if strings.Contains(s, `\documentclass`) {
+				name = cand
+				break
+			}
+			if beginDoc == "" && strings.Contains(s, `\begin{document}`) {
+				beginDoc = cand
+			}
+		}
+		if name == "" {
+			name = beginDoc
+		}
+		if name == "" {
+			name = candidates[0]
+		}
 	}
-	defer root.Close()
 	data, err := fs.ReadFile(root.FS(), name)
 	if err != nil {
 		return "", "", err

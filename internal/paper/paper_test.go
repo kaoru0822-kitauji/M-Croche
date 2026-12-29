@@ -242,13 +242,16 @@ func TestTeXSelectionAndBoundaries(t *testing.T) {
 		}
 	}
 	write("paper.json", `{"id":"paper","submission_date":"2024-04-02"}`)
-	write("a.tex", `\begin{document}
+	write("appendix.tex", "Appendix only.")
+	write("z_main.tex", `\documentclass{article}
+\begin{document}
 \input{part}
-\input{part}`)
-	write("b.tex", `\documentclass{article}`)
+\input{part}
+\input{appendix}
+\end{document}`)
 	write("part.tex", "Reusable.")
 	p, err := Load(dir)
-	if err != nil || len(p.Lines) != 3 || p.Lines[1] != "Reusable." || p.Lines[2] != "Reusable." {
+	if err != nil || len(p.Lines) != 6 || p.Lines[2] != "Reusable." || p.Lines[3] != "Reusable." || p.Lines[4] != "Appendix only." {
 		t.Fatal(p.Lines, err)
 	}
 	write("../outside.tex", "Outside.")
