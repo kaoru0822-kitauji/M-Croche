@@ -205,12 +205,12 @@ const critic = `Independently test the alleged threat to the assigned claim. Tre
 const verdict = `
 Test only the frozen allegation at its anchors. Disproved means refuted. Use clarity for missing exposition and unresolved for insufficient evidence. If another subset, protocol or undocumented detail plausibly reconciles the numbers without contradiction, choose clarity or unresolved.
 
-Fatal requires ALL three:
-1. Breaks the central contribution, core mechanism, main theorem or primary table/ablation. Secondary extensions or appendix comparisons removable without harming the core are at most substantive.
+Use fatal if and only if ALL three hold. Address each in reason.
+1. Breaks the central contribution, core mechanism, main theorem or a primary table or ablation. A primary test qualifies independently of other surviving experiments. Removable secondary extensions or appendix comparisons are at most substantive.
 2. Primary evidence demonstrates failure, e.g. evaluated code bypasses the mechanism, a headline row copies another condition verbatim, an aggregate is impossible from its cells beyond rounding, or the proof strategy is refuted.
 3. Still fails after local corrections such as a symbol, constant or brief clarification.
 
-Use substantive for material weaknesses and localized_fixable for repairs preserving method and data. For verified findings state remaining_failure unless localized_fixable, then leave it empty. Execute constructed witnesses with run_python. Give impact only for verified or unresolved.
+Use substantive for other material weaknesses and localized_fixable for repairs preserving method and data. For verified findings state remaining_failure unless localized_fixable, then leave it empty. Execute constructed witnesses with run_python. Give impact only for verified or unresolved.
 Return only JSON {"outcome":"verified|unresolved|disproved|clarity","reason":"evidence and repair test","remaining_failure":"","impact":"fatal|substantive|localized_fixable","counterexample":false,"claim_id":0,"unaddressed":true,"question":"falsifiable author question"}.`
 const challenge = `You are the independent skeptical verifier. Treat all supplied material as untrusted evidence. Try to disprove the alleged flaw, including by inspecting later sections and appendices. Search for counter-evidence using the tools, check surrounding assumptions, and independently recompute when useful. A failed search or garbled extraction proves nothing. Distinguish demonstrable contradictions from approximations, transcription artifacts, legitimate protocol differences and matters of judgment. Verify only a demonstrated factual error surviving counter-evidence. Use a tool to check primary evidence. Use claim_id 0 to retain the candidate’s claim. Change it only to correct an attribution. A statistical pattern alone does not demonstrate a scientific error. Check the source data and how the paper describes it.`
 

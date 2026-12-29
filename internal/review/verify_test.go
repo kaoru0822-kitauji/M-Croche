@@ -442,7 +442,7 @@ func TestMaterialImpactRequiresRemainingFailure(t *testing.T) {
 
 func TestEvidenceIntegrityVerdict(t *testing.T) {
 	for _, rule := range []string{
-		"Fatal requires ALL three", "central contribution", "appendix comparisons", "at most substantive",
+		"fatal if and only if ALL three", "primary test qualifies independently", "central contribution", "appendix comparisons", "at most substantive",
 		"Primary evidence demonstrates failure", "another subset, protocol", "clarity or unresolved",
 		"Still fails after local corrections", "constructed witnesses",
 	} {

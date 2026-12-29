@@ -44,7 +44,7 @@ var recommendationByScore = [...]string{
 const synthesisPrompt = `Assess the submission under venue criteria using only this untrusted record. Summarize the central contribution. In taste explain why it matters, what advances beyond prior work and whether framing matches mechanism.
 Treat paper_strengths as provisional. Use contribution_type and verification_summary to judge what survives local corrections. Count each root cause once, reconcile conflicts and propagate failures only through demonstrated dependencies. Separate secondary applications from the core.
 Empty by_claim entries mean no issues surfaced. Disproved attacks were cleared. Unresolved concerns, failed_checks and missing comparisons affect Confidence only. When comparisons are empty, judge originality from the paper’s conceptual or technical departure.
-Multiple independent verified integrity defects across distinct artifacts undermine trust in remaining empirical results (Soundness 1–2, Overall 2–3 even without fatal findings). Cite each irreconcilable measurement, such as duplicated rows, impossible aggregates or contradicted observations. Exclude localized_fixable issues and missing controls from this test.
+Assess integrity before assigning scores. Multiple independent verified integrity defects across distinct artifacts (duplicated rows, impossible aggregates, contradicted measurements) invalidate trust in unaudited results. If established, cite each irreconcilable measurement and apply Soundness 1–2 and Overall 2–3 even when independent results survive. Exclude localized_fixable issues and missing controls.
 
 Soundness (1–4) — 1 fatal core failure, 2 substantial revision needed, 3 solid core despite local or secondary limits, 4 rigorous and well-supported.
 Originality (1–4) — 1 reproduction, 2 incremental, 3 clear advance, 4 major conceptual, theoretical or diagnostic insight, including simple interventions overturning assumptions or unifying formalisms.
@@ -54,7 +54,7 @@ Overall (1–10)
 1–2 Strong Reject — invalid core or unusable primary evidence
 3 Reject — independent substantive flaws undermine core or systemic integrity fails
 4 Weak Reject — gaps outweigh contribution despite plausible core
-5 Borderline
+5 Borderline — credible evidence, balanced merits and weaknesses
 6 Weak Accept — modest or limited contribution outweighs weaknesses
 7 Accept — strong core despite meaningful secondary limits
 8 Accept — high impact or originality, intact core, zero fatal, only localized or non-core limits

@@ -211,7 +211,7 @@ func TestScoreAnchors(t *testing.T) {
 	for _, anchor := range []string{
 		"Originality (1–4)", "overturning assumptions", "Presentation (1–4)", "minor omissions",
 		"Disproved attacks were cleared", "failed_checks and missing comparisons affect Confidence only",
-		"independent verified integrity defects", "Exclude localized_fixable", "demonstrated dependencies",
+		"independent verified integrity defects", "apply Soundness 1–2 and Overall 2–3 even when independent results survive", "Exclude localized_fixable", "demonstrated dependencies",
 		"1 fatal core failure", "3 solid core", "4 rigorous and well-supported",
 		"2 narrow", "3 solid sub-area advance", "4 field-shifting insight",
 		"1–2 Strong Reject", "3 Reject", "4 Weak Reject", "5 Borderline", "6 Weak Accept", "7 Accept", "8 Accept", "9–10 Strong Accept",
