@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Mila/Holmes/internal/harness"
-	"github.com/Mila/Holmes/internal/llm"
-	"github.com/Mila/Holmes/internal/paper"
+	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/llm"
+	"github.com/Mila/M-Croche/internal/paper"
 )
 
 func (s session) verify(ctx context.Context, client *llm.Client, a *Artifact, traces *[]Trace, brief string) error {
@@ -62,8 +62,8 @@ func TestSkepticalVerification(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HOLMES_API_BASE", srv.URL)
-	t.Setenv("HOLMES_API_KEY", "test")
+	t.Setenv("MCROCHE_API_BASE", srv.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
 	client, err := llm.New("test")
 	if err != nil {
 		t.Fatal(err)
@@ -137,8 +137,8 @@ func TestExecutedDiscovery(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HOLMES_API_BASE", srv.URL)
-	t.Setenv("HOLMES_API_KEY", "test")
+	t.Setenv("MCROCHE_API_BASE", srv.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
 	client, err := llm.New("test")
 	if err != nil {
 		t.Fatal(err)
@@ -193,7 +193,7 @@ func TestAnchoredPDFLineWrapAndSuperscript(t *testing.T) {
 }
 
 func TestVerifierBoundedConcurrency(t *testing.T) {
-	t.Setenv("HOLMES_VERIFIER_CONCURRENCY", "")
+	t.Setenv("MCROCHE_VERIFIER_CONCURRENCY", "")
 	ready := make(chan struct{})
 	var inFlight, maxInFlight atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -221,8 +221,8 @@ func TestVerifierBoundedConcurrency(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HOLMES_API_BASE", srv.URL)
-	t.Setenv("HOLMES_API_KEY", "test")
+	t.Setenv("MCROCHE_API_BASE", srv.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
 	client, err := llm.New("test")
 	if err != nil {
 		t.Fatal(err)

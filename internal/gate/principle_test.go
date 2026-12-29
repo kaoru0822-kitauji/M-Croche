@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Mila/Holmes/internal/evolve"
-	"github.com/Mila/Holmes/internal/harness"
-	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/M-Croche/internal/evolve"
+	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/llm"
 )
 
 func TestPrincipleLifecycle(t *testing.T) {
@@ -74,8 +74,8 @@ func TestPrincipleLifecycle(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HOLMES_API_BASE", server.URL)
-	t.Setenv("HOLMES_API_KEY", "test")
+	t.Setenv("MCROCHE_API_BASE", server.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
 	client, err := llm.New("test")
 	if err != nil {
 		t.Fatal(err)

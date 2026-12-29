@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Mila/Holmes/internal/store"
+	"github.com/Mila/M-Croche/internal/store"
 )
 
 type Attachment struct {

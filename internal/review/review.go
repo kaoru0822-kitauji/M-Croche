@@ -14,11 +14,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Mila/Holmes/internal/graph"
-	"github.com/Mila/Holmes/internal/harness"
-	"github.com/Mila/Holmes/internal/llm"
-	"github.com/Mila/Holmes/internal/paper"
-	"github.com/Mila/Holmes/internal/sandbox"
+	"github.com/Mila/M-Croche/internal/graph"
+	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/llm"
+	"github.com/Mila/M-Croche/internal/paper"
+	"github.com/Mila/M-Croche/internal/sandbox"
 )
 
 type Friction struct {

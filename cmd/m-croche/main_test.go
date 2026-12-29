@@ -13,12 +13,12 @@ import (
 	"sync/atomic"
 	"testing"
 
-	v0 "github.com/Mila/Holmes/checks/v0"
-	"github.com/Mila/Holmes/internal/graph"
-	"github.com/Mila/Holmes/internal/harness"
-	"github.com/Mila/Holmes/internal/loop"
-	"github.com/Mila/Holmes/internal/review"
-	"github.com/Mila/Holmes/internal/store"
+	v0 "github.com/Mila/M-Croche/checks/v0"
+	"github.com/Mila/M-Croche/internal/graph"
+	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/loop"
+	"github.com/Mila/M-Croche/internal/review"
+	"github.com/Mila/M-Croche/internal/store"
 )
 
 func TestAudit(t *testing.T) {
@@ -63,9 +63,9 @@ func TestAudit(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HOLMES_API_BASE", server.URL)
-	t.Setenv("HOLMES_API_KEY", "test")
-	t.Setenv("HOLMES_REASONING_EFFORT", "low")
+	t.Setenv("MCROCHE_API_BASE", server.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
+	t.Setenv("MCROCHE_REASONING_EFFORT", "low")
 	if err := run([]string{"audit", "--reasoning-effort", "high", "--run", root, "--expert", "../../testdata/stage2_audit.json"}); err != nil {
 		t.Fatal(err)
 	}
@@ -105,8 +105,8 @@ func TestAblationsAndTransfer(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HOLMES_API_BASE", server.URL)
-	t.Setenv("HOLMES_API_KEY", "test")
+	t.Setenv("MCROCHE_API_BASE", server.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
 	seed, err := v0.Checks()
 	if err != nil {
 		t.Fatal(err)

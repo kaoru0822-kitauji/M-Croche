@@ -1,8 +1,8 @@
-# Holmes
+# M-Croche
 
 **Gated Self-Evolution for Scientific Peer Review**
 
-Holmes is a Go (standard-library-only) framework for automated scientific peer review that tests whether a fixed-weight LLM reviewer can improve across submissions by evolving two external, versioned artifacts under an independent adoption gate:
+M-Croche is a Go (standard-library-only) framework for automated scientific peer review that tests whether a fixed-weight LLM reviewer can improve across submissions by evolving two external, versioned artifacts under an independent adoption gate:
 
 - **Field Graph (`graph/`)**: a time-stamped graph linking scientific claims to prior work and their stated assumptions, queried strictly with `source_date <= submission_date`.
 - **Review Harness (`versions/vN/`)**: a versioned bundle of deterministic Python forensic checks (executed inside an OS sandbox) and targeted LLM review rules, managed by a per-check ledger.
@@ -93,7 +93,7 @@ flowchart TD
   - Routes Fast Loop proposals by failure mechanism to `deterministic_code`, `llm_rule`, or `none`.
   - Evaluates candidates on three axes: **identity** (rejects no-op edits), **targeted** (self-contained positive / hard-negative / clean-negative cases), and **regression** (full deterministic suites for code checks; paired `v_t` vs. `v_t+1` checks on a rotating anchor set for LLM rules).
   - Tracks per-check triggers, skips, hits, errors, runtime, and expert-overturned false alarms in `check_ledger.json`, allowing maintenance edits to narrow, demote, or retire checks and rules.
-- **Isolated Evaluation (`internal/eval/`)**: Static one-way dependency isolation—no package outside `cmd/holmes` imports `internal/eval`. Computes precision, recall, false-alarm rate, forgetting rate, 95% bootstrap intervals, and separate online / offline / audit token and USD costs.
+- **Isolated Evaluation (`internal/eval/`)**: Static one-way dependency isolation—no package outside `cmd/m-croche` imports `internal/eval`. Computes precision, recall, false-alarm rate, forgetting rate, 95% bootstrap intervals, and separate online / offline / audit token and USD costs.
 
 ---
 
@@ -109,17 +109,17 @@ flowchart TD
 ## Build & Configuration
 
 ```bash
-CGO_ENABLED=0 go build -o .local/bin/holmes ./cmd/holmes
+CGO_ENABLED=0 go build -o .local/bin/m-croche ./cmd/m-croche
 ```
 
-Configure an OpenAI-compatible endpoint via `~/.config/holmes/endpoints.json`:
+Configure an OpenAI-compatible endpoint via `~/.config/m-croche/endpoints.json`:
 
 ```json
 {
   "my-model": {
     "endpoint": "https://api.example.com/v1",
     "model": "model-id",
-    "key_env": "HOLMES_API_KEY",
+    "key_env": "MCROCHE_API_KEY",
     "vision": true,
     "input_usd_per_million": 0.5,
     "output_usd_per_million": 2.0
@@ -127,7 +127,7 @@ Configure an OpenAI-compatible endpoint via `~/.config/holmes/endpoints.json`:
 }
 ```
 
-Alternatively, set `HOLMES_API_BASE` and `HOLMES_API_KEY` directly in the environment.
+Alternatively, set `MCROCHE_API_BASE` and `MCROCHE_API_KEY` directly in the environment.
 
 ---
 
@@ -135,10 +135,10 @@ Alternatively, set `HOLMES_API_BASE` and `HOLMES_API_KEY` directly in the enviro
 
 ```bash
 # Review a single paper directory (manuscript.pdf or manuscript.md + paper.json + optional code/)
-.local/bin/holmes review --paper testdata/real_smoke/a --out runs/single --reviewer-model my-model
+.local/bin/m-croche review --paper testdata/real_smoke/a --out runs/single --reviewer-model my-model
 
 # Run a chronological stream with gated self-evolution (resumable from checkpoint)
-.local/bin/holmes stream \
+.local/bin/m-croche stream \
   --papers testdata/real_smoke \
   --out runs/full \
   --reviewer-model my-model \
@@ -154,17 +154,17 @@ Alternatively, set `HOLMES_API_BASE` and `HOLMES_API_KEY` directly in the enviro
 #   --from-version <dir>  initialize v0 from an existing published version directory
 
 # Render a frozen review.json into a human-readable Markdown report for editors
-.local/bin/holmes render --review runs/full/reviews/001-adam/review.json --out runs/full/adam_report.md
+.local/bin/m-croche render --review runs/full/reviews/001-adam/review.json --out runs/full/adam_report.md
 
 # Sample random and disputed reviews for the Slow Loop audit queue
-.local/bin/holmes sample --run runs/full --out runs/full/audit_queue.json --random 1 --disputed 1
+.local/bin/m-croche sample --run runs/full --out runs/full/audit_queue.json --random 1 --disputed 1
 
 # Apply sanitized expert audit corrections and update check false-alarm counts
-.local/bin/holmes audit --run runs/full --expert testdata/stage2_audit.json --reviewer-model my-model --evolver-model my-model
+.local/bin/m-croche audit --run runs/full --expert testdata/stage2_audit.json --reviewer-model my-model --evolver-model my-model
 
 # Score a run or compare multiple arms on identical paper sequences
-.local/bin/holmes eval --run runs/full --labels testdata/real_labels.json
-.local/bin/holmes eval --compare runs/frozen,runs/full,runs/ungated --labels testdata/stage2_labels.json
+.local/bin/m-croche eval --run runs/full --labels testdata/real_labels.json
+.local/bin/m-croche eval --compare runs/frozen,runs/full,runs/ungated --labels testdata/stage2_labels.json
 ```
 
 ---
@@ -172,7 +172,7 @@ Alternatively, set `HOLMES_API_BASE` and `HOLMES_API_KEY` directly in the enviro
 ## Repository Layout
 
 ```text
-cmd/holmes/          CLI entrypoint (review, stream, gate, eval, audit, render, sample)
+cmd/m-croche/          CLI entrypoint (review, stream, gate, eval, audit, render, sample)
 checks/v0/           Embedded seed deterministic Python plugins
 internal/
   paper/             PDF/Markdown ingestion, figure rendering, section & reference indexing
@@ -198,7 +198,7 @@ testdata/            Stage 1, Stage 2, and real full-length paper smoke suites
 gofmt -l .
 go vet ./...
 go test -count=1 -race ./...
-CGO_ENABLED=0 go build -o .local/bin/holmes ./cmd/holmes
+CGO_ENABLED=0 go build -o .local/bin/m-croche ./cmd/m-croche
 
 # Verify zero third-party Go modules and one-way evaluator isolation
 go list -m all

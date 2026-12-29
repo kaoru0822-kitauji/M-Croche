@@ -10,10 +10,10 @@ import (
 	"slices"
 	"text/tabwriter"
 
-	"github.com/Mila/Holmes/internal/llm"
-	"github.com/Mila/Holmes/internal/loop"
-	"github.com/Mila/Holmes/internal/review"
-	"github.com/Mila/Holmes/internal/store"
+	"github.com/Mila/M-Croche/internal/llm"
+	"github.com/Mila/M-Croche/internal/loop"
+	"github.com/Mila/M-Croche/internal/review"
+	"github.com/Mila/M-Croche/internal/store"
 )
 
 type label struct {

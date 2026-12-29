@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Mila/Holmes/internal/store"
+	"github.com/Mila/M-Croche/internal/store"
 )
 
 type dateParts struct {
@@ -394,14 +394,14 @@ func fetchWorks(ctx context.Context, name, target string) ([]byte, error) {
 	}
 	// Keep the cache URL independent of the credentials used on the wire.
 	params := req.URL.Query()
-	agent := "Holmes/1.0"
-	if mail := os.Getenv("HOLMES_LITERATURE_MAILTO"); mail != "" {
+	agent := "M-Croche/1.0"
+	if mail := os.Getenv("MCROCHE_LITERATURE_MAILTO"); mail != "" {
 		agent += " (mailto:" + mail + ")"
 		if name != "arxiv" {
 			params.Set("mailto", mail)
 		}
 	}
-	if key := os.Getenv("HOLMES_OPENALEX_API_KEY"); name == "openalex" && key != "" {
+	if key := os.Getenv("MCROCHE_OPENALEX_API_KEY"); name == "openalex" && key != "" {
 		params.Set("api_key", key)
 	}
 	req.Header.Set("User-Agent", agent)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Launch 3 parallel Holmes arms (frozen, gated, ungated) in tmux with automatic
+# Launch 3 parallel M-Croche arms (frozen, gated, ungated) in tmux with automatic
 # checkpoint resume on transient upstream errors (e.g., HTTP 503).
 
 EFFORT=high
@@ -30,10 +30,10 @@ PAPERS_DIR="$1"
 OUT_ROOT="$2"
 MODEL="${3:-minimax-m4}"
 BLOCK_SIZE="${4:-5}"
-SESSION="${5:-holmes-flaws-100}"
+SESSION="${5:-m-croche-flaws-100}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BIN="${REPO_ROOT}/.local/bin/holmes"
+BIN="${REPO_ROOT}/.local/bin/m-croche"
 
 if [[ ! -x "${BIN}" ]]; then
   echo "missing binary ${BIN}; build it first" >&2

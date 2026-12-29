@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	v0 "github.com/Mila/Holmes/checks/v0"
-	"github.com/Mila/Holmes/internal/harness"
-	"github.com/Mila/Holmes/internal/paper"
+	v0 "github.com/Mila/M-Croche/checks/v0"
+	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/paper"
 )
 
 func TestMinLinesIgnoresEmptyAttachment(t *testing.T) {

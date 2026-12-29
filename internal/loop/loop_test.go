@@ -15,15 +15,15 @@ import (
 	"sync/atomic"
 	"testing"
 
-	v0 "github.com/Mila/Holmes/checks/v0"
-	"github.com/Mila/Holmes/internal/evolve"
-	"github.com/Mila/Holmes/internal/gate"
-	"github.com/Mila/Holmes/internal/graph"
-	"github.com/Mila/Holmes/internal/harness"
-	"github.com/Mila/Holmes/internal/llm"
-	"github.com/Mila/Holmes/internal/paper"
-	"github.com/Mila/Holmes/internal/review"
-	"github.com/Mila/Holmes/internal/store"
+	v0 "github.com/Mila/M-Croche/checks/v0"
+	"github.com/Mila/M-Croche/internal/evolve"
+	"github.com/Mila/M-Croche/internal/gate"
+	"github.com/Mila/M-Croche/internal/graph"
+	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/llm"
+	"github.com/Mila/M-Croche/internal/paper"
+	"github.com/Mila/M-Croche/internal/review"
+	"github.com/Mila/M-Croche/internal/store"
 )
 
 func TestResume(t *testing.T) {
@@ -48,8 +48,8 @@ func TestResume(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HOLMES_API_BASE", server.URL)
-	t.Setenv("HOLMES_API_KEY", "test")
+	t.Setenv("MCROCHE_API_BASE", server.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
 	client, err := llm.New("test")
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +93,7 @@ func TestEvaluatorIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v: %s", err, output)
 	}
-	if strings.Contains(string(output), "github.com/Mila/Holmes/internal/eval\n") {
+	if strings.Contains(string(output), "github.com/Mila/M-Croche/internal/eval\n") {
 		t.Fatal("agent depends on evaluator")
 	}
 }
@@ -140,8 +140,8 @@ func TestResumeBetweenUpdates(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HOLMES_API_BASE", server.URL)
-	t.Setenv("HOLMES_API_KEY", "test")
+	t.Setenv("MCROCHE_API_BASE", server.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
 	client, err := llm.New("test")
 	if err != nil {
 		t.Fatal(err)
@@ -259,8 +259,8 @@ func TestFastRuleRepair(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HOLMES_API_BASE", server.URL)
-	t.Setenv("HOLMES_API_KEY", "test")
+	t.Setenv("MCROCHE_API_BASE", server.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
 	client, err := llm.New("test")
 	if err != nil {
 		t.Fatal(err)
@@ -308,8 +308,8 @@ func TestGraphRepairCheckpoint(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HOLMES_API_BASE", server.URL)
-	t.Setenv("HOLMES_API_KEY", "test")
+	t.Setenv("MCROCHE_API_BASE", server.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
 	c, err := llm.New("test")
 	if err != nil {
 		t.Fatal(err)
@@ -357,8 +357,8 @@ func TestFreezePreservesFailedSynthesis(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HOLMES_API_BASE", srv.URL)
-	t.Setenv("HOLMES_API_KEY", "test")
+	t.Setenv("MCROCHE_API_BASE", srv.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
 	c, err := llm.New("test")
 	if err != nil {
 		t.Fatal(err)

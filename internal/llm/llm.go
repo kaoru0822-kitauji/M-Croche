@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Mila/Holmes/internal/store"
+	"github.com/Mila/M-Croche/internal/store"
 )
 
 type Usage struct {
@@ -82,7 +82,7 @@ func New(name string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, app := range []string{"holmes", "soft2mcp"} {
+	for _, app := range []string{"m-croche", "soft2mcp"} {
 		var pins map[string]endpoint
 		err = store.Read(filepath.Join(home, ".config", app, "endpoints.json"), &pins)
 		if errors.Is(err, os.ErrNotExist) {
@@ -112,7 +112,7 @@ func New(name string) (*Client, error) {
 		}
 		return connect(p, key)
 	}
-	return connect(endpoint{Base: os.Getenv("HOLMES_API_BASE"), Model: name}, os.Getenv("HOLMES_API_KEY"))
+	return connect(endpoint{Base: os.Getenv("MCROCHE_API_BASE"), Model: name}, os.Getenv("MCROCHE_API_KEY"))
 }
 
 func connect(p endpoint, key string) (*Client, error) {
@@ -124,7 +124,7 @@ func connect(p endpoint, key string) (*Client, error) {
 	if !strings.HasSuffix(p.Base, "/v1") {
 		p.Base += "/v1"
 	}
-	return &Client{pin: p, key: key, Effort: os.Getenv("HOLMES_REASONING_EFFORT")}, nil
+	return &Client{pin: p, key: key, Effort: os.Getenv("MCROCHE_REASONING_EFFORT")}, nil
 }
 
 var transport = func() *http.Client {
@@ -221,7 +221,7 @@ func newRateGuard(def int) *rateGuard { return &rateGuard{def: def} }
 func (g *rateGuard) slots() chan struct{} {
 	g.once.Do(func() {
 		n := g.def
-		if raw := os.Getenv("HOLMES_LLM_CONCURRENCY"); raw != "" {
+		if raw := os.Getenv("MCROCHE_LLM_CONCURRENCY"); raw != "" {
 			if v, err := strconv.Atoi(raw); err == nil && v >= 1 {
 				n = v
 			}

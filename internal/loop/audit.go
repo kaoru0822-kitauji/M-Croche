@@ -5,10 +5,10 @@ import (
 	"errors"
 	"path/filepath"
 
-	"github.com/Mila/Holmes/internal/evolve"
-	"github.com/Mila/Holmes/internal/harness"
-	"github.com/Mila/Holmes/internal/review"
-	"github.com/Mila/Holmes/internal/store"
+	"github.com/Mila/M-Croche/internal/evolve"
+	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/review"
+	"github.com/Mila/M-Croche/internal/store"
 )
 
 type AuditInput struct {

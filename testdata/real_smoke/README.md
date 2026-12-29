@@ -15,11 +15,11 @@ The Python tree in `b/code` is the authors' [MIT-licensed reference implementati
 Run from the repository root. Use Poppler's `pdftotext` and `pdftoppm` for stable line anchors. The reference extraction used Poppler 26.12.0. Other converters can give different line numbers. Omit the parser setting for automatic detection or choose `pymupdf4llm`, `marker` or `mineru`. The Python module and CLI converters are optional. Configure `"vision":true` on a compatible endpoint to enable PNG input or `false` to disable it. MiniMax-M4 defaults to enabled.
 
 ```sh
-export HOLMES_PDF_PARSER=pdftotext HOLMES_REASONING_EFFORT=low
-.local/bin/holmes stream --papers testdata/real_smoke --out runs/real_smoke --block-size 2 --reviewer-model minimax-m4 --evolver-model minimax-m4
-.local/bin/holmes render --review runs/real_smoke/reviews/001-adam/review.json --out runs/real_smoke/report_001.md
-.local/bin/holmes sample --run runs/real_smoke --random 1 --disputed 1 --out runs/real_smoke/audit_queue.json
-.local/bin/holmes eval --run runs/real_smoke --labels testdata/real_labels.json
+export MCROCHE_PDF_PARSER=pdftotext MCROCHE_REASONING_EFFORT=low
+.local/bin/m-croche stream --papers testdata/real_smoke --out runs/real_smoke --block-size 2 --reviewer-model minimax-m4 --evolver-model minimax-m4
+.local/bin/m-croche render --review runs/real_smoke/reviews/001-adam/review.json --out runs/real_smoke/report_001.md
+.local/bin/m-croche sample --run runs/real_smoke --random 1 --disputed 1 --out runs/real_smoke/audit_queue.json
+.local/bin/m-croche eval --run runs/real_smoke --labels testdata/real_labels.json
 ```
 
 The queue has identifiers only. After independent review, repeat `sample` with `--expert annotations.json` to create `editor_report.md` beside the queue. The annotations are a JSON object keyed by sampled paper ID. Each value is an array of objects with `category`, `line` and `comment`. An empty array records an expert review without concerns. Omitted papers are pending. A category and line match is only a suggestion for the editor. Raw annotations never enter the evolution loop.

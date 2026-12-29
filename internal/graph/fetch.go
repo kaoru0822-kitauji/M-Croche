@@ -13,7 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/Mila/Holmes/internal/store"
+	"github.com/Mila/M-Croche/internal/store"
 )
 
 type Fact struct {

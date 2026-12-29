@@ -91,7 +91,7 @@ class ScoreTest(unittest.TestCase):
         shutil.copy(Path(__file__).with_name(runner.name), runner)
         bin_dir = self.root / ".local/bin"
         bin_dir.mkdir(parents=True)
-        for name in ("tmux", "holmes"):
+        for name in ("tmux", "m-croche"):
             stub = bin_dir / name
             stub.write_text('#!/bin/bash\n[[ "$1" != has-session ]]\n')
             stub.chmod(0o755)

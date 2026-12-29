@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Mila/Holmes/internal/harness"
-	"github.com/Mila/Holmes/internal/llm"
-	"github.com/Mila/Holmes/internal/paper"
+	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/llm"
+	"github.com/Mila/M-Croche/internal/paper"
 )
 
 func TestJudgmentIsolation(t *testing.T) {
-	t.Setenv("HOLMES_VERIFIER_CONCURRENCY", "4")
+	t.Setenv("MCROCHE_VERIFIER_CONCURRENCY", "4")
 	var inFlight atomic.Int32
 	ready := map[string]chan struct{}{adjudicator: make(chan struct{}), comparePrompt: make(chan struct{})}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -69,8 +69,8 @@ func TestJudgmentIsolation(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HOLMES_API_BASE", server.URL)
-	t.Setenv("HOLMES_API_KEY", "test")
+	t.Setenv("MCROCHE_API_BASE", server.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
 	members, err := NewPanel("methodology=test@low,proof=test,verifier=test@medium", "auto", "high")
 	if err != nil || members["Verifier"].Effort != "medium" || members["Proof"].Effort != "high" || members["Methodology"].Effort != "low" {
 		t.Fatal(err)

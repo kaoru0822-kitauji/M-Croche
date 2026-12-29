@@ -6,8 +6,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Mila/Holmes/internal/graph"
-	"github.com/Mila/Holmes/internal/paper"
+	"github.com/Mila/M-Croche/internal/graph"
+	"github.com/Mila/M-Croche/internal/paper"
 )
 
 type Grounding struct {

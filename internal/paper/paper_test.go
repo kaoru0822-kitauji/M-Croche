@@ -89,7 +89,7 @@ func TestFullPDF(t *testing.T) {
 	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv("HOLMES_PDF_PARSER", "pdftotext")
+	t.Setenv("MCROCHE_PDF_PARSER", "pdftotext")
 	p, err := Load("../../testdata/real_smoke/c")
 	if err != nil {
 		t.Fatal(err)
@@ -314,7 +314,7 @@ func TestFailedTeXUsesCompanionPDF(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CACHE_HOME", dir)
-	t.Setenv("HOLMES_PDF_PARSER", "pdftotext")
+	t.Setenv("MCROCHE_PDF_PARSER", "pdftotext")
 	data, err := os.ReadFile("../../testdata/real_smoke/c/manuscript.pdf")
 	if err != nil {
 		t.Fatal(err)

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Mila/Holmes/internal/graph"
-	"github.com/Mila/Holmes/internal/harness"
-	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/M-Croche/internal/graph"
+	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/llm"
 )
 
 type Proposal struct {

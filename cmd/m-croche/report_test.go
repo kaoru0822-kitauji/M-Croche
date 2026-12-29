@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Mila/Holmes/internal/harness"
-	"github.com/Mila/Holmes/internal/loop"
-	"github.com/Mila/Holmes/internal/review"
-	"github.com/Mila/Holmes/internal/store"
+	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/loop"
+	"github.com/Mila/M-Croche/internal/review"
+	"github.com/Mila/M-Croche/internal/store"
 )
 
 func TestRenderSampleAndCompare(t *testing.T) {
@@ -84,7 +84,7 @@ func TestRenderSampleAndCompare(t *testing.T) {
 		t.Fatal(err)
 	}
 	comparison := read("editor_report.md")
-	if first != read("queue.json") || !strings.Contains(comparison, "Shared with F2") || !strings.Contains(comparison, "Expert only") || !strings.Contains(comparison, "Holmes only") {
+	if first != read("queue.json") || !strings.Contains(comparison, "Shared with F2") || !strings.Contains(comparison, "Expert only") || !strings.Contains(comparison, "M-Croche only") {
 		t.Fatal(comparison)
 	}
 }

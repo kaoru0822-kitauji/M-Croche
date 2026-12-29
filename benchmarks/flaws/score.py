@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Score Holmes runs against isolated FLAWS ground truth using FLAWS official matching."""
+"""Score M-Croche runs against isolated FLAWS ground truth using FLAWS official matching."""
 
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ def levenshtein_hit(
 
 
 def load_endpoint(name: str) -> tuple[str, str, str]:
-    for app in ("holmes", "soft2mcp"):
+    for app in ("m-croche", "soft2mcp"):
         cfg = Path.home() / ".config" / app / "endpoints.json"
         if not cfg.exists():
             continue
@@ -93,7 +93,7 @@ def load_endpoint(name: str) -> tuple[str, str, str]:
         if not key and ep.get("key_file"):
             key = Path(os.path.expanduser(ep["key_file"])).read_text(encoding="utf-8").strip()
         return base, model, key
-    raise RuntimeError(f"endpoint {name!r} not found in ~/.config/holmes or ~/.config/soft2mcp")
+    raise RuntimeError(f"endpoint {name!r} not found in ~/.config/m-croche or ~/.config/soft2mcp")
 
 
 def judge_prompt(true_spans: list[str], pred_spans: list[str]) -> str:
@@ -308,7 +308,7 @@ def score_run(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Score Holmes runs on FLAWS")
+    ap = argparse.ArgumentParser(description="Score M-Croche runs on FLAWS")
     ap.add_argument("--manifest", required=True, help="Isolated FLAWS ground-truth manifest JSON")
     ap.add_argument("--runs", required=True, help="Comma-separated run directories")
     ap.add_argument("--threshold", type=float, default=0.5, help="Levenshtein similarity threshold")

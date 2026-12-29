@@ -9,12 +9,12 @@ import (
 	"sync/atomic"
 	"testing"
 
-	v0 "github.com/Mila/Holmes/checks/v0"
-	"github.com/Mila/Holmes/internal/evolve"
-	"github.com/Mila/Holmes/internal/graph"
-	"github.com/Mila/Holmes/internal/harness"
-	"github.com/Mila/Holmes/internal/llm"
-	"github.com/Mila/Holmes/internal/paper"
+	v0 "github.com/Mila/M-Croche/checks/v0"
+	"github.com/Mila/M-Croche/internal/evolve"
+	"github.com/Mila/M-Croche/internal/graph"
+	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/llm"
+	"github.com/Mila/M-Croche/internal/paper"
 )
 
 func seedVersion(t *testing.T) harness.Version {
@@ -129,8 +129,8 @@ func TestPairedConfirmation(t *testing.T) {
 			}))
 			defer srv.Close()
 			t.Setenv("HOME", t.TempDir())
-			t.Setenv("HOLMES_API_BASE", srv.URL)
-			t.Setenv("HOLMES_API_KEY", "test")
+			t.Setenv("MCROCHE_API_BASE", srv.URL)
+			t.Setenv("MCROCHE_API_KEY", "test")
 			client, err := llm.New("test")
 			if err != nil {
 				t.Fatal(err)
@@ -173,8 +173,8 @@ func TestPairedSmallPoolWithAutomatedEvidence(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HOLMES_API_BASE", srv.URL)
-	t.Setenv("HOLMES_API_KEY", "test")
+	t.Setenv("MCROCHE_API_BASE", srv.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
 	client, err := llm.New("test")
 	if err != nil {
 		t.Fatal(err)
@@ -278,8 +278,8 @@ func TestLLMRuleGainAndMaintenance(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HOLMES_API_BASE", srv.URL)
-	t.Setenv("HOLMES_API_KEY", "test")
+	t.Setenv("MCROCHE_API_BASE", srv.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
 	client, err := llm.New("test")
 	if err != nil {
 		t.Fatal(err)

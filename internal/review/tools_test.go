@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Mila/Holmes/internal/llm"
-	"github.com/Mila/Holmes/internal/paper"
+	"github.com/Mila/M-Croche/internal/llm"
+	"github.com/Mila/M-Croche/internal/paper"
 )
 
 func toolCall(id, name, args string) llm.Call {

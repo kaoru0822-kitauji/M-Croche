@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/M-Croche/internal/llm"
 )
 
 const verifierConcurrency = 12
@@ -22,11 +22,11 @@ type judgmentPool struct {
 
 func newJudgmentPool(ctx context.Context) (*judgmentPool, error) {
 	limit := verifierConcurrency
-	if raw := os.Getenv("HOLMES_VERIFIER_CONCURRENCY"); raw != "" {
+	if raw := os.Getenv("MCROCHE_VERIFIER_CONCURRENCY"); raw != "" {
 		var err error
 		limit, err = strconv.Atoi(raw)
 		if err != nil || limit < 1 {
-			return nil, fmt.Errorf("HOLMES_VERIFIER_CONCURRENCY must be a positive integer")
+			return nil, fmt.Errorf("MCROCHE_VERIFIER_CONCURRENCY must be a positive integer")
 		}
 	}
 

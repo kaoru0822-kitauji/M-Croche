@@ -6,9 +6,9 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/Mila/Holmes/internal/harness"
-	"github.com/Mila/Holmes/internal/llm"
-	"github.com/Mila/Holmes/internal/review"
+	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/llm"
+	"github.com/Mila/M-Croche/internal/review"
 )
 
 // Maintenance limits each block to one edit. Narrow only to a prerequisite

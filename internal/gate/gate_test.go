@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	v0 "github.com/Mila/Holmes/checks/v0"
-	"github.com/Mila/Holmes/internal/graph"
-	"github.com/Mila/Holmes/internal/harness"
+	v0 "github.com/Mila/M-Croche/checks/v0"
+	"github.com/Mila/M-Croche/internal/graph"
+	"github.com/Mila/M-Croche/internal/harness"
 )
 
 func TestThreeAxes(t *testing.T) {

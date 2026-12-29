@@ -9,11 +9,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Mila/Holmes/internal/harness"
-	"github.com/Mila/Holmes/internal/loop"
-	"github.com/Mila/Holmes/internal/paper"
-	"github.com/Mila/Holmes/internal/review"
-	"github.com/Mila/Holmes/internal/store"
+	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/loop"
+	"github.com/Mila/M-Croche/internal/paper"
+	"github.com/Mila/M-Croche/internal/review"
+	"github.com/Mila/M-Croche/internal/store"
 )
 
 func render(path, out string) error {
@@ -201,7 +201,7 @@ func sample(root, out, expert string, k, m int) error {
 		}
 		for _, f := range selected[id].Findings {
 			if !matched[f.ID] {
-				fmt.Fprintf(&report, "- Holmes only · %s (%s) · %s %v · %s\n", f.ID, f.Status, f.Category, f.Lines, html.EscapeString(f.Evidence))
+				fmt.Fprintf(&report, "- M-Croche only · %s (%s) · %s %v · %s\n", f.ID, f.Status, f.Category, f.Lines, html.EscapeString(f.Evidence))
 			}
 		}
 		if len(rows) == 0 && len(selected[id].Findings) == 0 {

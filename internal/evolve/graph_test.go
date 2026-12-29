@@ -6,10 +6,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Mila/Holmes/internal/graph"
-	"github.com/Mila/Holmes/internal/llm"
-	"github.com/Mila/Holmes/internal/paper"
-	"github.com/Mila/Holmes/internal/review"
+	"github.com/Mila/M-Croche/internal/graph"
+	"github.com/Mila/M-Croche/internal/llm"
+	"github.com/Mila/M-Croche/internal/paper"
+	"github.com/Mila/M-Croche/internal/review"
 )
 
 func TestPostReviewMemory(t *testing.T) {
@@ -26,8 +26,8 @@ func TestPostReviewMemory(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("HOLMES_API_BASE", srv.URL)
-	t.Setenv("HOLMES_API_KEY", "test")
+	t.Setenv("MCROCHE_API_BASE", srv.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
 	c, err := llm.New("test")
 	if err != nil {
 		t.Fatal(err)

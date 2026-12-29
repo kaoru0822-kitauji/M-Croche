@@ -11,15 +11,15 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/Mila/Holmes/internal/eval"
-	"github.com/Mila/Holmes/internal/gate"
-	"github.com/Mila/Holmes/internal/graph"
-	"github.com/Mila/Holmes/internal/harness"
-	"github.com/Mila/Holmes/internal/llm"
-	"github.com/Mila/Holmes/internal/loop"
-	"github.com/Mila/Holmes/internal/paper"
-	"github.com/Mila/Holmes/internal/review"
-	"github.com/Mila/Holmes/internal/store"
+	"github.com/Mila/M-Croche/internal/eval"
+	"github.com/Mila/M-Croche/internal/gate"
+	"github.com/Mila/M-Croche/internal/graph"
+	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/llm"
+	"github.com/Mila/M-Croche/internal/loop"
+	"github.com/Mila/M-Croche/internal/paper"
+	"github.com/Mila/M-Croche/internal/review"
+	"github.com/Mila/M-Croche/internal/store"
 )
 
 func main() {
@@ -31,14 +31,14 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: holmes review|stream|gate|eval|audit|render|sample|rank|rebuttal|export-checks [flags]")
+		return errors.New("usage: m-croche review|stream|gate|eval|audit|render|sample|rank|rebuttal|export-checks [flags]")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	var effort string
 	parseModelFlags := func() error {
-		f.StringVar(&effort, "reasoning-effort", os.Getenv("HOLMES_REASONING_EFFORT"), "reasoning depth: low, medium or high")
+		f.StringVar(&effort, "reasoning-effort", os.Getenv("MCROCHE_REASONING_EFFORT"), "reasoning depth: low, medium or high")
 		if err := f.Parse(args[1:]); err != nil {
 			return err
 		}

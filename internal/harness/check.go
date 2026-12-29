@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Mila/Holmes/internal/graph"
-	"github.com/Mila/Holmes/internal/paper"
-	"github.com/Mila/Holmes/internal/sandbox"
-	"github.com/Mila/Holmes/internal/store"
+	"github.com/Mila/M-Croche/internal/graph"
+	"github.com/Mila/M-Croche/internal/paper"
+	"github.com/Mila/M-Croche/internal/sandbox"
+	"github.com/Mila/M-Croche/internal/store"
 )
 
 func ClaimType(t string) bool {

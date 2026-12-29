@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare a stratified, chronologically ordered FLAWS paper stream for Holmes."""
+"""Prepare a stratified, chronologically ordered FLAWS paper stream for M-Croche."""
 
 from __future__ import annotations
 
@@ -126,9 +126,9 @@ def collect_source(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Prepare FLAWS subset for Holmes")
+    ap = argparse.ArgumentParser(description="Prepare FLAWS subset for M-Croche")
     ap.add_argument("--flaws-root", required=True, help="Directory containing ALL_OPENAI and ALL_GEMINI")
-    ap.add_argument("--out-papers", required=True, help="Output directory for Holmes paper bundles")
+    ap.add_argument("--out-papers", required=True, help="Output directory for M-Croche paper bundles")
     ap.add_argument("--out-manifest", required=True, help="Isolated output JSON for FLAWS ground truth")
     ap.add_argument("--per-source", type=int, default=50, help="Papers to sample per insertion model")
     ap.add_argument("--seed", type=int, default=42, help="Deterministic sampling seed")

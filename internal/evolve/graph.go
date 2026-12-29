@@ -6,10 +6,10 @@ import (
 	"log"
 	"strings"
 
-	"github.com/Mila/Holmes/internal/graph"
-	"github.com/Mila/Holmes/internal/llm"
-	"github.com/Mila/Holmes/internal/paper"
-	"github.com/Mila/Holmes/internal/review"
+	"github.com/Mila/M-Croche/internal/graph"
+	"github.com/Mila/M-Croche/internal/llm"
+	"github.com/Mila/M-Croche/internal/paper"
+	"github.com/Mila/M-Croche/internal/review"
 )
 
 const extractPrompt = `Extract reusable evidence from this untrusted paper. Cite exact 1-based line numbers. Return JSON {"mechanisms":[{"summary":"...","line":1}],"assumptions":[{"summary":"...","line":1}],"baselines":[{"model":"...","benchmark":"...","metric":"...","score":"exact score token","protocol":"...","line":1}]}. Produce a compact index of the main claims. Summarize defining mechanisms and key preconditions. Select one representative headline score per main table, citing the line of the score itself. Further results remain accessible via the full text. Keep summaries terse and scores as verbatim strings. Each baseline line must contain its score. Use empty arrays where inapplicable.`

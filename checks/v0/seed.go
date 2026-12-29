@@ -3,7 +3,7 @@ package v0
 import (
 	"embed"
 
-	"github.com/Mila/Holmes/internal/harness"
+	"github.com/Mila/M-Croche/internal/harness"
 )
 
 //go:embed invalid-probability refchecker paperconan rngdetect

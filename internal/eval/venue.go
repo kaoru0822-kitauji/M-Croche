@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Mila/Holmes/internal/loop"
-	"github.com/Mila/Holmes/internal/review"
-	"github.com/Mila/Holmes/internal/store"
+	"github.com/Mila/M-Croche/internal/loop"
+	"github.com/Mila/M-Croche/internal/review"
+	"github.com/Mila/M-Croche/internal/store"
 )
 
 // VenueInvariance compares each labelled factual finding on the same manuscript,

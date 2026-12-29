@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Mila/Holmes/internal/store"
+	"github.com/Mila/M-Croche/internal/store"
 )
 
 const AnchorCount = 8

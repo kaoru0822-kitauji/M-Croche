@@ -115,9 +115,9 @@ func TestProviderCredentialsAndCache(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		q := r.URL.Query()
-		agent, address, key := "Holmes/1.0", "", ""
+		agent, address, key := "M-Croche/1.0", "", ""
 		if q.Get("search") == "configured" || q.Get("query.bibliographic") == "configured" {
-			agent, address = "Holmes/1.0 (mailto:"+mail+")", mail
+			agent, address = "M-Croche/1.0 (mailto:"+mail+")", mail
 			if r.URL.Path == "/openalex" {
 				key = "test-key"
 			}
@@ -135,8 +135,8 @@ func TestProviderCredentialsAndCache(t *testing.T) {
 	g.providerBase = map[string]string{"crossref": srv.URL + "/crossref", "openalex": srv.URL + "/openalex"}
 	search := func(query, address, key string) {
 		t.Helper()
-		t.Setenv("HOLMES_LITERATURE_MAILTO", address)
-		t.Setenv("HOLMES_OPENALEX_API_KEY", key)
+		t.Setenv("MCROCHE_LITERATURE_MAILTO", address)
+		t.Setenv("MCROCHE_OPENALEX_API_KEY", key)
 		if rows, err := g.Search(t.Context(), "2021-01-01", query); err != nil || len(rows) != 2 {
 			t.Fatal(rows, err)
 		}

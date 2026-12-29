@@ -16,7 +16,7 @@ import (
 )
 
 func TestChat(t *testing.T) {
-	t.Setenv("HOLMES_REASONING_EFFORT", "low")
+	t.Setenv("MCROCHE_REASONING_EFFORT", "low")
 	for _, status := range []int{401, 403, 404, 408, 200, 429, 503, 400, 0} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			var calls atomic.Int32
@@ -81,7 +81,7 @@ func TestReviewerVisionPrecedence(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("TEST_VISION_KEY", "test")
-	dir := filepath.Join(home, ".config", "holmes")
+	dir := filepath.Join(home, ".config", "m-croche")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}

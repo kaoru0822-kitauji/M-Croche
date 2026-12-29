@@ -103,7 +103,7 @@ func RunLean(ctx context.Context, code string) ([]byte, error) {
 }
 
 func Run(ctx context.Context, entry []string, files map[string]string, input []byte, timeout time.Duration) ([]byte, error) {
-	dir, err := os.MkdirTemp("", "holmes-check-*")
+	dir, err := os.MkdirTemp("", "m-croche-check-*")
 	if err != nil {
 		return nil, err
 	}

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/M-Croche/internal/llm"
 )
 
 type Panel map[string]*llm.Client

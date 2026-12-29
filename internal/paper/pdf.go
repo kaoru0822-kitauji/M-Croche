@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Mila/Holmes/internal/store"
+	"github.com/Mila/M-Croche/internal/store"
 )
 
 func (p *Bundle) loadPDF(path string) (string, error) {
@@ -26,7 +26,7 @@ func (p *Bundle) loadPDF(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	base := filepath.Join(cache, "holmes", "papers", fmt.Sprintf("%x", sha256.Sum256(data)))
+	base := filepath.Join(cache, "m-croche", "papers", fmt.Sprintf("%x", sha256.Sum256(data)))
 	p.PageCount = pdfPageCount(data)
 	p.HiddenText = ScanHiddenText(data)
 	if p.Parser == "tex" {
@@ -42,12 +42,12 @@ func (p *Bundle) loadPDF(path string) (string, error) {
 func parsePDF(path, base string, data []byte) (string, string, string, error) {
 	var err error
 	names := []string{"pymupdf4llm", "marker", "mineru", "pdftotext"}
-	if name := os.Getenv("HOLMES_PDF_PARSER"); name != "" {
+	if name := os.Getenv("MCROCHE_PDF_PARSER"); name != "" {
 		switch name {
 		case "marker", "mineru", "pymupdf4llm", "pdftotext":
 			names = []string{name, "pdftotext"}
 		default:
-			return "", "", "", errors.New("unknown HOLMES_PDF_PARSER")
+			return "", "", "", errors.New("unknown MCROCHE_PDF_PARSER")
 		}
 	}
 	for _, name := range names {

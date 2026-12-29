@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Mila/Holmes/internal/harness"
-	"github.com/Mila/Holmes/internal/llm"
+	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/llm"
 )
 
 func (p Proposal) Next(v harness.Version) harness.Version {
