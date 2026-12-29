@@ -160,7 +160,7 @@ func (s *session) literature(ctx context.Context, c *llm.Client, a *Artifact, re
 		if err != nil {
 			return nil, err
 		}
-		query := s.p.Title + " " + strings.Join(claims, " ") + " " + strings.Join(targets, " ") + " " + strings.Join(a.PriorQueries, " ")
+		query := slices.Concat([]string{s.p.Title}, claims, targets, a.PriorQueries)
 		for _, n := range graph.RankPriors(append(hits, references...), query) {
 			if register(n) {
 				nodes = append(nodes, n)

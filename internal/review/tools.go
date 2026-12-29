@@ -73,7 +73,11 @@ func (s session) tools() json.RawMessage {
 			if f == "start" || f == "end" || f == "timeout_sec" || f == "page" || f == "context" {
 				kind = "integer"
 			}
-			props[f] = map[string]string{"type": kind}
+			prop := map[string]any{"type": kind}
+			if name == "fetch_prior_work" && f == "id" {
+				prop["enum"] = slices.Sorted(maps.Keys(s.priors))
+			}
+			props[f] = prop
 		}
 		args := map[string]any{"type": "object", "properties": props}
 		if len(required) > 0 {
@@ -90,8 +94,8 @@ func (s session) tools() json.RawMessage {
 	add("inspect_git_history", "Inspect read-only git history of the attached code repository. action: log, deleted, or show (with commit and optional path).", "action commit path", "action")
 	add("run_lean", "Check Lean source in isolation. Compare the statement and assumptions with the original in claim_fidelity.", "code", "code")
 	add("run_python", "Python 3 stdlib and host packages (e.g., SymPy/NumPy) when installed, read-only staged files (attachments, figures/*.png, code/*, and any pdf/page_*_vectors.json from inspect_pdf_vectors), no network. Print reproducible checks. Timeout 1-10 seconds.", "code timeout_sec", "code")
-	add("query_graph", "Search available prior work.", "q", "q")
-	add("fetch_prior_work", "Read prior text by dossier source id. Optional start, end and literal q.", "id start end q", "id")
+	add("query_graph", "Search the local graph. External abstracts are available via fetch_prior_work.", "q", "q")
+	add("fetch_prior_work", "Read mounted prior text using an exact source ID including any version suffix. External sources contain title and abstract only. Optional start, end and literal q.", "id start end q", "id")
 	add("run_check", "Read the result of a listed automated check.", "id", "id")
 	b, _ := json.Marshal(tools)
 	return b
@@ -219,7 +223,7 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 	case "fetch_prior_work":
 		lines, ok := s.priors[arg.ID]
 		if !ok {
-			return "", nil, errors.New("prior outside selected sources")
+			return "", nil, fmt.Errorf("prior %q outside selected sources, use one of %q", arg.ID, slices.Sorted(maps.Keys(s.priors)))
 		}
 		s.p.Lines = lines
 		text, err := s.lines("", arg.Q, arg.Start, arg.End, new(int), 8000)

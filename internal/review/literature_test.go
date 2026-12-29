@@ -95,7 +95,7 @@ func TestExternalPriorDossier(t *testing.T) {
 		case "api.openalex.org":
 			status = 429
 		case "export.arxiv.org":
-			if q := r.URL.Query().Get("search_query"); !strings.Contains(q, "abs:routing AND abs:memory") {
+			if q := r.URL.Query().Get("search_query"); !strings.Contains(q, "(abs:routing AND abs:memory AND abs:compression)") {
 				t.Error(q)
 			}
 			body = `<feed>
@@ -119,12 +119,15 @@ func TestExternalPriorDossier(t *testing.T) {
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, `{"timeline":"earlier work","baseline_audit":"unknown","characterization":"extends","comparisons":[{"source":"arXiv:2301.00002v1","relation":"extends","claim_id":1,"prior_line":2,"reason":"shared memory routing"}]}`)
 	})
 	s := session{graph: g, p: paper.Bundle{Title: "Routing", ID: "paper_2201_00001", DOI: "https://doi.org/10.1234/A", Date: "2024-01-01"}}
-	a := Artifact{PriorQueries: []string{"routing memory"}, Claims: ClaimMap{{Statement: "memory routing"}}}
+	a := Artifact{PriorQueries: []string{"routing memory compression efficiency"}, Claims: ClaimMap{{Statement: "memory routing"}}}
 	if _, err := s.literature(t.Context(), client, &a, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(a.Grounding.Errors) != 1 || len(a.PriorIDs) != 1 || len(a.Comparisons) != 1 || a.Comparisons[0].Quote != "We route memory." || !strings.Contains(a.Dossier, "2023-01-02") {
 		t.Fatal(a)
+	}
+	if !strings.Contains(string(s.tools()), `"enum":["arXiv:2301.00002v1"]`) {
+		t.Fatal("prior tool omitted exact source IDs")
 	}
 	g.Offline = true
 	hits, err := g.NewSearchSession().Discover(t.Context(), s.p.Date, s.p.Title, a.PriorQueries)

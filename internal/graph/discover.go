@@ -21,6 +21,9 @@ func (s *SearchSession) Discover(ctx context.Context, date, title string, querie
 	var clauses []string
 	for _, q := range queries {
 		if words := terms(q); len(words) > 0 {
+			// Require only the leading concept in the provider search.
+			// Keep all qualifiers for ranking, where they cannot erase recall.
+			words = words[:min(3, len(words))]
 			clauses = append(clauses, "(abs:"+strings.Join(words, " AND abs:")+")")
 		}
 	}
@@ -55,11 +58,14 @@ func (s *SearchSession) Discover(ctx context.Context, date, title string, querie
 	return hits, nil
 }
 
-// Rank abstracts by cosine similarity to the submission's title and claims.
-func RankPriors(hits []Node, query string) []Node {
-	want := map[string]bool{}
-	for _, w := range terms(query) {
-		want[w] = true
+// Rank by cosine similarity. Terms shared by several claims or the title
+// and a search phrase carry more information than incidental words.
+func RankPriors(hits []Node, queries []string) []Node {
+	want := map[string]int{}
+	for _, q := range queries {
+		for _, w := range terms(q) {
+			want[w]++
+		}
 	}
 	type match struct {
 		node  Node
@@ -73,9 +79,7 @@ func RankPriors(hits []Node, query string) []Node {
 		words := terms(n.Text)
 		common := 0
 		for _, w := range words {
-			if want[w] {
-				common++
-			}
+			common += want[w]
 		}
 		if common > 0 {
 			ranked = append(ranked, match{n, float64(common) / math.Sqrt(float64(len(words)))})

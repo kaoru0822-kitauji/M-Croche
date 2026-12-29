@@ -415,3 +415,15 @@ second. Next.</summary></entry><entry><id>http://arxiv.org/abs/2212.00001v2</id>
 		t.Fatal("ambiguous abstract")
 	}
 }
+
+func TestRankPriorAbstracts(t *testing.T) {
+	hits := []Node{
+		{ID: "incidental", Title: "Control", Text: "Control\nRandom allocation."},
+		{ID: "central", Title: "Routing", Text: "Routing\nAdaptive memory using recurrent state."},
+		{ID: "metadata", Title: "Adaptive memory routing", Text: "Adaptive memory routing"},
+	}
+	got := RankPriors(hits, []string{"Memory routing", "Adaptive routing by random allocation", "Adaptive memory control"})
+	if len(got) != 2 || got[0].ID != "central" {
+		t.Fatal(got)
+	}
+}
