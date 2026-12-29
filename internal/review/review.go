@@ -33,6 +33,7 @@ type Artifact struct {
 	ManuscriptHash string       `json:"manuscript_hash,omitempty"`
 	HarnessHash    string       `json:"harness_hash,omitempty"`
 	Rounds         [][]string   `json:"literature_rounds,omitempty"`
+	PriorQueries   []string     `json:"prior_queries,omitempty"`
 	PriorIDs       []string     `json:"prior_ids,omitempty"`
 	Comparisons    []Comparison `json:"comparisons,omitempty"`
 	// Stage proposed discoveries until the skeptical pass confirms them.
@@ -354,12 +355,9 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 			a.Stats[c.ID] = harness.Stats{Skipped: 1}
 		}
 	}
-	literature, err := s.literature(ctx, members.member("Literature", client), &a)
+	literature, err := s.literature(ctx, members.member("Literature", client), &a, input.References)
 	if err != nil {
 		return a, nil, fmt.Errorf("literature: %w", err)
-	}
-	for _, n := range input.References {
-		a.Dossier += fmt.Sprintf("\n%s %s", n.PubDate, n.Title)
 	}
 	index := s.brief()
 	brief := a.evidence(index)

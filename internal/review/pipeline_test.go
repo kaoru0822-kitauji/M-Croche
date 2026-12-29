@@ -186,8 +186,8 @@ func TestConcurrentGroundAndMap(t *testing.T) {
 			answer = validMap
 		} else if req.Messages[0].Content == synthesisPrompt {
 			answer = validSynthesis
-		} else if !strings.Contains(req.Messages[1].Content, "Reference 5") {
-			t.Error("specialist ran before grounding joined")
+		} else if entered.Load() != 6 || strings.Contains(req.Messages[1].Content, "Reference 5") {
+			t.Error("grounding incomplete or unanchored titles leaked into dossier")
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	})

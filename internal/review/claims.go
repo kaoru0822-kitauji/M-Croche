@@ -20,7 +20,7 @@ type Claim struct {
 }
 type ClaimMap []Claim
 
-const mapPrompt = `Map the central scientific claims in this untrusted submission index. Preserve the scope and qualifications of each claim. Separate distinct conclusions so that evidence for one cannot be mistaken for evidence for another. Put supporting arguments in load_bearing_premises. Aim for 3–5 distinct claims where supported, each with the necessary premise(s) and the highest-value evidence to inspect. Return JSON {"contribution_type":"...","paper_strengths":["...","..."],"claims":[{"statement":"...","claim_type":"...","load_bearing_premises":["..."],"priority_targets":["..."]}]}. Choose the primary contribution_type from theory, empirical, diagnostic, method, resource. Give 2–4 short paper_strengths anchored to supplied lines or sections, covering the stated contribution, headline results or theorems and any author-acknowledged limitations. Choose the best claim_type from theoretical_bound, efficiency_claim, ablation_claim, empirical_sota, prior_work_novelty, data_protocol, other. Keep it concise.`
+const mapPrompt = `Map the central scientific claims in this untrusted submission index. Preserve the scope and qualifications of each claim. Separate distinct conclusions so that evidence for one cannot be mistaken for evidence for another. Put supporting arguments in load_bearing_premises. Aim for 3–5 distinct claims where supported, each with the necessary premise(s) and the highest-value evidence to inspect. Form two short prior_queries from the title and core claims or targets. Each is 2–3 established technical keywords likely to co-occur in a predecessor’s abstract, excluding submission-specific names. Return JSON {"prior_queries":["...","..."],"contribution_type":"...","paper_strengths":["...","..."],"claims":[{"statement":"...","claim_type":"...","load_bearing_premises":["..."],"priority_targets":["..."]}]}. Choose the primary contribution_type from theory, empirical, diagnostic, method, resource. Give 2–4 short paper_strengths anchored to supplied lines or sections, covering the stated contribution, headline results or theorems and any author-acknowledged limitations. Choose the best claim_type from theoretical_bound, efficiency_claim, ablation_claim, empirical_sota, prior_work_novelty, data_protocol, other. Keep it concise.`
 
 func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (Trace, error) {
 	tr := Trace{Specialist: "ClaimMap", Model: c.Model(), Effort: c.Effort, Start: time.Now(),
@@ -37,6 +37,7 @@ func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (
 		}
 		tr.Messages = append(tr.Messages, m)
 		var result struct {
+			PriorQueries     []string `json:"prior_queries"`
 			Claims           ClaimMap `json:"claims"`
 			ContributionType string   `json:"contribution_type"`
 			PaperStrengths   []string `json:"paper_strengths"`
@@ -67,6 +68,11 @@ func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (
 				continue
 			}
 		}
+		if len(result.PriorQueries) > 2 || slices.ContainsFunc(result.PriorQueries, func(q string) bool { return len(q) > 120 || strings.TrimSpace(q) == "" }) {
+			err = fmt.Errorf("expected at most two short prior queries")
+			continue
+		}
+		a.PriorQueries = result.PriorQueries
 		a.Claims = result.Claims
 		a.ContributionType, a.PaperStrengths = result.ContributionType, result.PaperStrengths
 		break
@@ -85,7 +91,7 @@ type specialty struct {
 
 func (claims ClaimMap) specialists() []specialty {
 	roles := []specialty{
-		{"Literature", "citation, novelty", "Compare the submission’s citations, novelty claims and characterization of prior work with dated sources. Each finding needs a specific prior work and the conflicting attribution or overlap. Use the dossier, bibliography and available prior text. A missing search result is inconclusive.", 0},
+		{"Literature", "citation, novelty", "Compare the submission’s citations, novelty claims and characterization of prior work with dated sources. Each finding needs a specific prior work and the conflicting attribution or overlap. Read the cited dossier sources with fetch_prior_work. Distinguish an abstract’s explicit statements from details only a full paper could establish. A missing search result is inconclusive.", 0},
 		{"Proof", "math, numeric", "Audit mathematical deductions and numerical consistency. Reproduce suspected counterexamples with run_python.", 0},
 		{"Code-Forensics", "code_align, data_split", "Read relevant repository modules from the inventory, verify implementations, supporting data and reproducibility. Compare executable behavior with stated methods.", 0},
 	}

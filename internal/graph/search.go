@@ -27,19 +27,20 @@ type dateParts struct {
 	Parts [][]int `json:"date-parts"`
 }
 type crossWork struct {
-	DOI       string
-	Titles    []string `json:"title"`
-	Author    []struct{ Family string }
-	Published dateParts
-	Updates   []struct {
+	DOI, Abstract string
+	Titles        []string `json:"title"`
+	Author        []struct{ Family string }
+	Published     dateParts
+	Updates       []struct {
 		Type    string
 		Updated dateParts
 	} `json:"updated-by"`
 }
 type alexWork struct {
 	ID, DOI, Title string
-	Date           string `json:"publication_date"`
-	Year           int    `json:"publication_year"`
+	Abstract       map[string][]int `json:"abstract_inverted_index"`
+	Date           string           `json:"publication_date"`
+	Year           int              `json:"publication_year"`
 	Authorships    []struct {
 		Author struct {
 			Name string `json:"display_name"`
@@ -87,6 +88,19 @@ func isoDate(date string) string {
 
 // Only provider payloads are cached. Reapply the temporal filter on every read.
 func decodeWorks(raw []byte, provider, asOf string) ([]Node, error) {
+	var hits []Node
+	add := func(n Node, summary string) {
+		if n.ID == "" || strings.TrimSpace(n.Title) == "" || !valid(n.PubDate) || n.PubDate >= asOf {
+			return
+		}
+		workText(&n, summary)
+		n.Provider = provider
+		hits = append(hits, n)
+	}
+	if provider == "arxiv" {
+		err := arxivWorks(raw, asOf, add)
+		return hits, err
+	}
 	var data struct {
 		alexWork
 		Message struct {
@@ -98,16 +112,6 @@ func decodeWorks(raw []byte, provider, asOf string) ([]Node, error) {
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return nil, err
 	}
-	var hits []Node
-	add := func(n Node) {
-		if n.ID == "" || n.Title == "" || !valid(n.PubDate) || n.PubDate >= asOf {
-			return
-		}
-		n.Text = n.Title
-		n.Provider = provider
-		n.Hash = fmt.Sprintf("%x", sha256.Sum256([]byte(n.Title)))
-		hits = append(hits, n)
-	}
 	if provider == "crossref" {
 		if data.Message.DOI != "" {
 			data.Message.Items = []crossWork{data.Message.crossWork}
@@ -116,7 +120,7 @@ func decodeWorks(raw []byte, provider, asOf string) ([]Node, error) {
 			if len(w.Titles) == 0 {
 				continue
 			}
-			n := Node{ID: w.DOI, Title: w.Titles[0], PubDate: w.Published.date(), SourceURL: "https://doi.org/" + w.DOI}
+			n := Node{ID: w.DOI, Title: plain(w.Titles[0]), PubDate: w.Published.date(), SourceURL: "https://doi.org/" + w.DOI}
 			for _, a := range w.Author {
 				n.Authors = append(n.Authors, a.Family)
 			}
@@ -125,7 +129,7 @@ func decodeWorks(raw []byte, provider, asOf string) ([]Node, error) {
 					n.Retracted = true
 				}
 			}
-			add(n)
+			add(n, plain(w.Abstract))
 		}
 	} else {
 		if data.ID != "" {
@@ -148,7 +152,11 @@ func decodeWorks(raw []byte, provider, asOf string) ([]Node, error) {
 			if updated := isoDate(strings.Split(w.Updated, "T")[0]); updated != "" && updated < asOf {
 				n.Retracted = w.Retracted
 			}
-			add(n)
+			summary, err := abstract(w.Abstract)
+			if err != nil {
+				return nil, err
+			}
+			add(n, summary)
 		}
 	}
 	return hits, nil
@@ -227,7 +235,11 @@ func (s *SearchSession) waitPace(ctx context.Context, provider string) (bool, er
 		}
 		wait := time.Until(s.next[provider])
 		if wait <= 0 {
-			s.next[provider] = time.Now().Add(s.pace)
+			pace := s.pace
+			if provider == "arxiv" && pace > 0 {
+				pace = 3 * time.Second
+			}
+			s.next[provider] = time.Now().Add(pace)
 			s.mu.Unlock()
 			return true, ctx.Err()
 		}
@@ -301,15 +313,7 @@ func (s *SearchSession) Search(ctx context.Context, date, q string) ([]Node, err
 			base = "https://api." + provider + ".org/works"
 		}
 		rows, err := s.provider(ctx, provider, base, date, q)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
 		if err != nil {
-			var status httpStatusError
-			if errors.As(err, &status) || transientProviderErr(ctx, err) {
-				log.Printf("literature %s query skipped: %v", provider, err)
-				continue
-			}
 			return nil, err
 		}
 		hits = append(hits, rows...)
@@ -321,7 +325,6 @@ func (s *SearchSession) Search(ctx context.Context, date, q string) ([]Node, err
 }
 
 func (s *SearchSession) provider(ctx context.Context, name, base, date, q string) ([]Node, error) {
-	g := s.g
 	params := url.Values{"query.bibliographic": {q}, "rows": {"4"}}
 	if name == "openalex" {
 		params = url.Values{"search": {q}, "per_page": {"4"}}
@@ -334,6 +337,11 @@ func (s *SearchSession) provider(ctx context.Context, name, base, date, q string
 		}
 		target += url.PathEscape(q)
 	}
+	return s.request(ctx, name, target, date)
+}
+
+func (s *SearchSession) request(ctx context.Context, name, target, date string) ([]Node, error) {
+	g := s.g
 	file := filepath.Join(g.dir, "cache", name, fmt.Sprintf("%x.json", sha256.Sum256([]byte(target))))
 	raw, err := os.ReadFile(file)
 	if err == nil {
@@ -350,8 +358,14 @@ func (s *SearchSession) provider(ctx context.Context, name, base, date, q string
 		return nil, err
 	}
 	hits, err := fetchWorks(ctx, name, target, date, file)
-	if ctx.Err() == nil {
-		s.record(ctx, name, err)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	s.record(ctx, name, err)
+	var status httpStatusError
+	if errors.As(err, &status) || transientProviderErr(ctx, err) {
+		log.Printf("literature %s query skipped: %v", name, err)
+		return nil, nil
 	}
 	return hits, err
 }
@@ -368,7 +382,9 @@ func fetchWorks(ctx context.Context, name, target, date, file string) ([]Node, e
 	agent := "Holmes/1.0"
 	if mail := os.Getenv("HOLMES_LITERATURE_MAILTO"); mail != "" {
 		agent += " (mailto:" + mail + ")"
-		params.Set("mailto", mail)
+		if name != "arxiv" {
+			params.Set("mailto", mail)
+		}
 	}
 	if key := os.Getenv("HOLMES_OPENALEX_API_KEY"); name == "openalex" && key != "" {
 		params.Set("api_key", key)

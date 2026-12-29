@@ -55,8 +55,8 @@ func TestResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	cfg := Config{Root: root, Block: 2, Reviewer: client, Evolver: client}
-	papers := []paper.Bundle{{ID: "first"}, {ID: "second"}}
+	cfg := Config{Root: root, Block: 2, Reviewer: client, Evolver: client, Offline: true}
+	papers := []paper.Bundle{{ID: "first", Date: "2024-01-01"}, {ID: "second", Date: "2024-01-01"}}
 	if err := Run(ctx, cfg, papers); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected interrupt: %v", err)
 	}

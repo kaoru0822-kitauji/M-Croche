@@ -28,6 +28,8 @@ type Bundle struct {
 
 	Authors      []string     `json:"authors,omitempty"`
 	Institutions []string     `json:"institutions,omitempty"`
+	DOI          string       `json:"doi,omitempty"`
+	Arxiv        string       `json:"arxiv,omitempty"`
 	ID           string       `json:"id"`
 	Title        string       `json:"title"`
 	Date         string       `json:"submission_date"`
@@ -118,14 +120,15 @@ func Load(dir string) (Bundle, error) {
 	}
 	// Only metadata may come from paper.json, never file references.
 	var meta struct {
-		Authors, Institutions []string
-		ID, Title, Venue      string
-		Date                  string   `json:"submission_date"`
-		Rules                 []string `json:"venue_rules"`
+		Authors, Institutions        []string
+		ID, Title, Venue, DOI, Arxiv string
+		Date                         string   `json:"submission_date"`
+		Rules                        []string `json:"venue_rules"`
 	}
 	if err := store.Read(filepath.Join(dir, "paper.json"), &meta); err != nil {
 		return p, err
 	}
+	p.DOI, p.Arxiv = meta.DOI, meta.Arxiv
 	p.Authors, p.Institutions = meta.Authors, meta.Institutions
 	p.ID, p.Title, p.Venue, p.Date, p.Rules = meta.ID, meta.Title, meta.Venue, meta.Date, meta.Rules
 	if _, err := time.Parse(time.DateOnly, p.Date); err != nil || !validID.MatchString(p.ID) {

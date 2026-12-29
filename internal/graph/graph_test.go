@@ -395,3 +395,23 @@ func TestRollingProviderLimit(t *testing.T) {
 		t.Fatal("lost technical acronyms")
 	}
 }
+
+func TestProviderAbstracts(t *testing.T) {
+	for name, raw := range map[string]string{
+		"openalex": `{"results":[{"id":"test","title":"Study","publication_date":"2023-01-01","abstract_inverted_index":{"Next.":[3],"First":[0],"&":[1],"second.":[2]}}]}`,
+		"crossref": `{"message":{"items":[{"DOI":"test","title":["Study"],"published":{"date-parts":[[2023,1,1]]},"abstract":"<jats:p>First &amp; <i>second.</i> Next.</jats:p>"}]}}`,
+		"arxiv": `<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Study</title><id>https://arxiv.org/abs/2301.00001v1</id><published>2023-01-01T12:00:00Z</published><summary>First &amp;
+second. Next.</summary></entry><entry><id>http://arxiv.org/abs/2212.00001v2</id><title>Revised</title><published>2022-12-01T12:00:00Z</published><updated>2023-01-02T12:00:00Z</updated></entry></feed>`,
+	} {
+		hits, err := decodeWorks([]byte(raw), name, "2023-01-02")
+		if err != nil || len(hits) != 1 || hits[0].Text != "Study\nFirst & second.\nNext." || hits[0].validate() != nil {
+			t.Fatal(name, hits, err)
+		}
+		if hits, err = decodeWorks([]byte(raw), name, "2023-01-01"); err != nil || len(hits) != 0 {
+			t.Fatal(name, hits, err)
+		}
+	}
+	if _, err := abstract(map[string][]int{"a": {0}, "b": {0}}); err == nil {
+		t.Fatal("ambiguous abstract")
+	}
+}
