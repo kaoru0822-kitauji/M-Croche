@@ -98,7 +98,7 @@ func TestSynthesisRepair(t *testing.T) {
 			}
 			a := Artifact{ID: "paper-id", Title: s.p.Title, VenueRules: []string{"venue rule"}, Claims: ClaimMap{{Statement: "Author Name premise"}}, Dossier: "timeline", Comparisons: []Comparison{{Quote: "prior quote"}}, Verification: []Decision{{Reason: "hidden decision"}}}
 			tr, err := s.synthesize(t.Context(), client, &a)
-			if (err == nil) != repair || (a.Synthesis != nil) != repair || tr.Usage.Calls != 2 || a.Online.Calls != 2 {
+			if len(a.Friction) != 1 || a.Friction[0].Kind != "synthesis_repair" || (err == nil) != repair || (a.Synthesis != nil) != repair || tr.Usage.Calls != 2 || a.Online.Calls != 2 {
 				t.Fatal(err, a.Synthesis, tr.Usage, a.Online)
 			}
 		})

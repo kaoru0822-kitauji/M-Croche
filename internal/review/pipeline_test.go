@@ -337,6 +337,9 @@ func TestPartialPanelFailure(t *testing.T) {
 		case system == mapPrompt:
 			answer = validMap
 		case system == synthesisPrompt:
+			if data := req.Messages[1].Content; !strings.Contains(data, `"failed_checks":1`) || !strings.Contains(data, `"unresolved_concerns":[]`) || strings.Contains(data, "bad request") {
+				t.Error("reviewer failure passed as a scientific concern", data)
+			}
 			answer = validSynthesis
 		case strings.HasPrefix(system, "Proof reviewer"):
 			answer = `{"findings":[{"claim":"anchor","severity":"major","line_refs":[1],"category":"math","evidence_type":"quote","status":"verified","evidence":"unchecked"}]}`

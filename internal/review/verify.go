@@ -343,7 +343,7 @@ func (v *verifier) submit(findings []harness.Finding) {
 		}
 		v.pool.submit(func(ctx context.Context) {
 			if err := v.check(ctx, f, raw, r); err != nil {
-				r.d = Decision{Claim: f.Claim, Track: track(f.Category), Core: f.Core, Outcome: "unresolved", Reason: "Verification failed: " + err.Error()}
+				r.d = Decision{Claim: f.Claim, Track: track(f.Category), Core: f.Core, Outcome: "failed", Reason: "Verification failed: " + err.Error()}
 				r.friction = append(r.friction, Friction{"verification_failure", f.Category, r.d.Reason, r.steps})
 				return
 			}
@@ -430,6 +430,13 @@ func (v *verifier) finish(a *Artifact, traces *[]Trace) error {
 			merge(a, f)
 		}
 		if d.Outcome == "disproved" || d.Outcome == "clarity" {
+			continue
+		}
+		if d.Outcome == "failed" {
+			// Preserve the failed decision and diagnostics, without promoting
+			// an unchecked allegation to evidence of a scientific concern.
+			f.Status, f.Impact, f.EvidenceType, f.Evidence = "unresolved", "", "verification_failure", d.Reason
+			merge(a, f)
 			continue
 		}
 		if d.Outcome == "unresolved" && f.Status == "verified" {
