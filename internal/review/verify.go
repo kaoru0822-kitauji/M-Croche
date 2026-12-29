@@ -390,7 +390,9 @@ func (v *verifier) finish(a *Artifact, traces *[]Trace) error {
 	err := v.pool.wait()
 	// Charge all work, including superseded submissions, in a stable order.
 	for _, key := range slices.Sorted(maps.Keys(v.results)) {
-		a.Online.Add(v.results[key].tr.Usage)
+		r := v.results[key]
+		a.Online.Add(r.tr.Usage)
+		a.Friction = append(a.Friction, r.friction...)
 	}
 	if err != nil {
 		return err
@@ -414,7 +416,6 @@ func (v *verifier) finish(a *Artifact, traces *[]Trace) error {
 		if d.Outcome == "dropped" {
 			continue
 		}
-		a.Friction = append(a.Friction, r.friction...)
 		*traces = append(*traces, r.tr)
 		if d.Core > 0 && d.Core <= len(a.Claims) {
 			f.Core = d.Core
@@ -450,5 +451,15 @@ func (v *verifier) finish(a *Artifact, traces *[]Trace) error {
 		}
 		merge(a, f)
 	}
+	// Reconcile only after both tracks have reported, independent of arrival order.
+	a.Clarity = slices.DeleteFunc(a.Clarity, func(q harness.Finding) bool {
+		for _, f := range a.Findings {
+			if f.Status == "verified" && q.Core > 0 && q.Core == f.Core && sharedAnchor(q, f) && duplicate(q, f) {
+				a.Friction = append(a.Friction, Friction{Kind: "panel_disagreement", Category: q.Category, Summary: fmt.Sprintf("Claim %d, lines %v: %s verified a defect where %s judged clarity: %s", q.Core, q.Lines, f.Category, q.Category, q.Evidence)})
+				return true
+			}
+		}
+		return false
+	})
 	return nil
 }

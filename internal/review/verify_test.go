@@ -452,3 +452,35 @@ func TestEvidenceIntegrityVerdict(t *testing.T) {
 		}
 	}
 }
+
+func TestCrossTrackReconciliation(t *testing.T) {
+	numeric := harness.Finding{Category: "numeric", Core: 1, Lines: []int{1}, Claim: "reported mean value"}
+	design := numeric
+	design.Category, design.Claim = "methodology", "the reported mean value includes repeated samples from every group"
+	assumption := design
+	assumption.Category = "assumption"
+	for _, outcome := range []string{"unresolved", "clarity"} {
+		for _, order := range [][]harness.Finding{{numeric, design, assumption}, {design, assumption, numeric}} {
+			base := Artifact{Claims: ClaimMap{{}}}
+			a := base.withSpecialists([]Artifact{{Findings: order}})
+			if len(a.Findings) != 2 {
+				t.Fatal(a.Findings)
+			}
+			pool, err := newJudgmentPool(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := verifier{pool: pool, results: map[string]*verification{
+				candidateKey(numeric): {d: Decision{Outcome: outcome, Reason: "limited measurement"}},
+				candidateKey(design):  {d: Decision{Outcome: "verified", Impact: "substantive", Reason: "confounded estimate"}},
+			}}
+			var traces []Trace
+			if err := v.finish(&a, &traces); err != nil {
+				t.Fatal(err)
+			}
+			if len(a.Verification) != 2 || len(a.Findings) != 1 || a.Findings[0].Track != L2 || a.Findings[0].Impact != "substantive" || len(a.Clarity) != 0 || len(a.Friction) != 1 || a.Friction[0].Kind != "panel_disagreement" {
+				t.Fatal(a)
+			}
+		}
+	}
+}

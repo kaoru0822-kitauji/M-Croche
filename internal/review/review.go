@@ -94,10 +94,14 @@ func wordSet(claim string) map[string]bool {
 	return m
 }
 
+func sharedAnchor(a, b harness.Finding) bool {
+	return slices.ContainsFunc(a.Lines, func(line int) bool { return slices.Contains(b.Lines, line) })
+}
+
 func duplicate(old, f harness.Finding) bool {
 	if old.Category == f.Category {
 		return strings.EqualFold(strings.TrimSpace(f.Claim), strings.TrimSpace(old.Claim)) ||
-			slices.ContainsFunc(f.Lines, func(l int) bool { return slices.Contains(old.Lines, l) })
+			sharedAnchor(old, f)
 	}
 	left, right := make(map[int]bool), make(map[int]bool)
 	for _, line := range old.Lines {
@@ -134,6 +138,9 @@ func duplicate(old, f harness.Finding) bool {
 			common++
 		}
 	}
+	if sameClaim && common >= 3 && float64(common) >= 0.70*float64(min(len(x), len(y))) {
+		return true
+	}
 	return common > 0 && float64(common) >= threshold*float64(len(x)+len(y)-common)
 }
 
@@ -157,12 +164,20 @@ func stronger(f, old harness.Finding) bool {
 }
 
 func merge(a *Artifact, f harness.Finding) {
+	mergeMatching(a, f, duplicate)
+}
+
+func sameTrackDuplicate(a, b harness.Finding) bool {
+	return track(a.Category) == track(b.Category) && duplicate(a, b)
+}
+
+func mergeMatching(a *Artifact, f harness.Finding, matches func(harness.Finding, harness.Finding) bool) {
 	dest := &a.Findings
 	if f.Status == "clarity" {
 		dest = &a.Clarity
 	}
 	for i, old := range *dest {
-		if !duplicate(old, f) {
+		if !matches(old, f) {
 			continue
 		}
 		if old.Status != f.Status {
@@ -311,7 +326,7 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 		}
 		a.Stats[c.ID] = stats
 		for _, f := range out.Findings {
-			merge(&a, f)
+			mergeMatching(&a, f, sameTrackDuplicate)
 		}
 	}
 	if len(p.HiddenText) > 0 {
@@ -329,7 +344,7 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 		if claim == "" {
 			claim = "PDF submission"
 		}
-		merge(&a, harness.Finding{
+		mergeMatching(&a, harness.Finding{
 			CheckID:      "pdf-hidden-text",
 			Impact:       "substantive",
 			Category:     "methodology",
@@ -339,7 +354,7 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 			EvidenceType: "check_plugin",
 			Evidence:     "Hidden text stripped from PDF content stream during ingestion: " + strings.Join(parts, "; "),
 			Status:       "verified",
-		})
+		}, sameTrackDuplicate)
 		a.Stats["pdf-hidden-text"] = harness.Stats{Triggers: 1, Hits: 1}
 	}
 	for _, claim := range a.Claims {
@@ -413,7 +428,7 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	}
 
 	// Only the collector merges findings. Replay completed batches in panel
-	// and claim order so duplicates are skipped before verification when possible.
+	// and claim order so only same-track duplicates compete before verification.
 	partial := make([]Artifact, len(specialists))
 	base := a
 	failed := 0
@@ -456,7 +471,7 @@ func (a Artifact) withSpecialists(partial []Artifact) Artifact {
 		a.Friction = append(a.Friction, r.Friction...)
 		maps.Copy(a.discoveries, r.discoveries)
 		for _, f := range r.Findings {
-			merge(&a, f)
+			mergeMatching(&a, f, sameTrackDuplicate)
 		}
 		if r.Edge != nil && a.Edge == nil {
 			a.Edge = r.Edge

@@ -311,7 +311,8 @@ func TestSameClaimOverlap(t *testing.T) {
 		{1, []int{1}, "reported mean value for all groups", true},
 		{2, []int{1}, "reported mean value for all groups", false},
 		{1, []int{1, 2}, "reported mean value for all groups in the final sample", true},
-		{1, []int{1, 1}, "reported mean value for all groups in the final sample", false},
+		{1, []int{1, 1}, "reported mean value for all groups in the final sample", true},
+		{1, []int{1}, "reported mean for all groups in the final sample", false},
 		{1, []int{1, 2}, "reported median for the other group", true},
 		{1, []int{3}, "reported mean value", false},
 	} {
