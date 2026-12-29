@@ -74,7 +74,7 @@ func heading(line string, following []string, pdf bool) string {
 		return "References"
 	case "appendix", "\\appendix":
 		return "Appendix"
-	case "introduction", "conclusion", "conclusions", "limitations", "methods", "results", "discussion", "acknowledgments":
+	case "introduction", "conclusion", "conclusions", "limitations", "methods", "results", "discussion", "acknowledgments", "acknowledgements", "impactstatement":
 		return line
 	}
 	if strings.HasPrefix(line, `\begin{thebibliography}`) {

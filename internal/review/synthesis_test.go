@@ -207,9 +207,12 @@ func TestBalancedSynthesis(t *testing.T) {
 
 func TestScoreAnchors(t *testing.T) {
 	for _, anchor := range []string{
+		"Originality (1–4)", "overturning a field assumption", "Presentation (1–4)", "minor reporting omissions",
+		"When comparisons are empty", "Do not cap Originality or Significance", "independent verified integrity defects",
+		"even with zero fatal findings", "weigh only the surviving contribution", "provisional pre-audit claims",
 		"1 critical flaws invalidate core claims", "3 solid core", "4 rigorous and well-supported",
 		"2 narrow or incremental", "3 solid sub-area advance", "4 field-shifting insight",
-		"1–2 Strong Reject", "3 Reject", "4 Weak Reject", "5 Borderline", "6 Weak Accept", "7–8 Accept", "9–10 Strong Accept",
+		"1–2 Strong Reject", "3 Reject", "4 Weak Reject", "5 Borderline", "6 Weak Accept", "7 Accept", "8 Accept", "9–10 Strong Accept",
 	} {
 		if !strings.Contains(synthesisPrompt, anchor) {
 			t.Errorf("missing score anchor %q", anchor)
@@ -274,5 +277,13 @@ func TestRomanSmallCaps(t *testing.T) {
 	in := s.synthesisInput(&Artifact{})
 	if in.Abstract != "Opening" || !strings.Contains(in.Conclusion, "Main result") {
 		t.Fatal(in.Abstract, clip(in.Conclusion, 40))
+	}
+}
+
+func TestByClaimIncludesUnchallengedClaims(t *testing.T) {
+	a := Artifact{Claims: ClaimMap{{}, {}}, Verification: []Decision{{Core: 1, Outcome: "disproved"}}}
+	got := a.verificationSummary().ByClaim
+	if got[1]["disproved"] != 1 || got[2] == nil || len(got[2]) != 0 {
+		t.Fatal(got)
 	}
 }

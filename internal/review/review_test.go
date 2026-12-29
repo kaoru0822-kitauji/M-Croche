@@ -390,3 +390,26 @@ func TestDistinctAnchorOverlap(t *testing.T) {
 		}
 	}
 }
+
+func TestClaimTypeRepair(t *testing.T) {
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		answer := strings.Replace(validMap, `"other"`, `"method"`, 1)
+		if len(req.Messages) > 2 {
+			msg := req.Messages[3].Content
+			if !strings.Contains(msg, `invalid claim_type "method"`) || !strings.Contains(msg, "other") {
+				t.Error(msg)
+			}
+			answer = validMap
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	})
+	var a Artifact
+	if _, err := a.mapClaims(t.Context(), client, ""); err != nil || len(a.Friction) != 1 || a.Claims[0].Type != "other" {
+		t.Fatal(a, err)
+	}
+}

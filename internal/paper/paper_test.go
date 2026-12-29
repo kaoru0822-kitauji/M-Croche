@@ -340,3 +340,15 @@ func TestWrappedBibliography(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestConclusionBoundary(t *testing.T) {
+	for _, end := range []string{"Acknowledgments", "Acknowledgements", "Impact Statement"} {
+		p := Bundle{Parser: "pdftotext"}
+		if err := p.index("6. Conclusion\nOur result.\n"+end+"\nFunding.", t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Sections) != 2 || p.Sections[0].End != 2 {
+			t.Fatal(p.Sections)
+		}
+	}
+}
