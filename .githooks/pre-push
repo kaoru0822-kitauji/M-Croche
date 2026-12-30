@@ -1,0 +1,11 @@
+#!/bin/sh
+
+while IFS= read -r update; do
+    # The remote ref precedes the final object ID. The source expression can contain spaces.
+    case "${update% *}" in
+        *" refs/heads/main")
+            echo "Push to remote main blocked. Push a feature branch and open a pull request." >&2
+            exit 1
+            ;;
+    esac
+done

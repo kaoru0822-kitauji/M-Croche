@@ -160,6 +160,21 @@ go list -f '{{.Imports}}' ./internal/eval
 
 ---
 
+## Contributing
+
+Enable the version-controlled Git hooks once per clone from the repository root.
+
+```sh
+git config --local core.hooksPath .githooks
+```
+
+Work on a feature branch, push it, and open a pull request targeting `main`.
+The [pre-push hook](.githooks/pre-push) rejects the entire push if any update
+targets `refs/heads/main` on any remote, including force pushes and deletions.
+This protection runs locally in clones with the hook enabled.
+
+---
+
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
