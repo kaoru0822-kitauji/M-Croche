@@ -29,27 +29,29 @@ type Friction struct {
 	Steps    int    `json:"steps_used,omitempty"`
 }
 type Options struct {
-	Panel  Panel
-	Budget *Budget
+	FieldGraph bool
+	Panel      Panel
+	Budget     *Budget
 }
 
 type Artifact struct {
-	Question        string       `json:"central_question"`
-	Contributions   []string     `json:"contributions"`
-	Omissions       []LineRange  `json:"lead_omissions,omitempty"`
-	Support         []Support    `json:"support,omitempty"`
-	Coverage        []Coverage   `json:"coverage,omitempty"`
-	Budget          *Budget      `json:"budget,omitempty"`
-	Incomplete      []Incomplete `json:"incomplete_checks,omitempty"`
-	ConfidenceLimit string       `json:"confidence_limit,omitempty"`
-	Venue           string       `json:"venue,omitempty"`
-	VenueRules      []string     `json:"venue_rules,omitempty"`
-	ManuscriptHash  string       `json:"manuscript_hash,omitempty"`
-	HarnessHash     string       `json:"harness_hash,omitempty"`
-	Rounds          [][]string   `json:"literature_rounds,omitempty"`
-	PriorQueries    []string     `json:"prior_queries,omitempty"`
-	PriorIDs        []string     `json:"prior_ids,omitempty"`
-	Comparisons     []Comparison `json:"comparisons,omitempty"`
+	Relations       []DatedRelation `json:"field_graph,omitempty"`
+	Question        string          `json:"central_question"`
+	Contributions   []string        `json:"contributions"`
+	Omissions       []LineRange     `json:"lead_omissions,omitempty"`
+	Support         []Support       `json:"support,omitempty"`
+	Coverage        []Coverage      `json:"coverage,omitempty"`
+	Budget          *Budget         `json:"budget,omitempty"`
+	Incomplete      []Incomplete    `json:"incomplete_checks,omitempty"`
+	ConfidenceLimit string          `json:"confidence_limit,omitempty"`
+	Venue           string          `json:"venue,omitempty"`
+	VenueRules      []string        `json:"venue_rules,omitempty"`
+	ManuscriptHash  string          `json:"manuscript_hash,omitempty"`
+	HarnessHash     string          `json:"harness_hash,omitempty"`
+	Rounds          [][]string      `json:"literature_rounds,omitempty"`
+	PriorQueries    []string        `json:"prior_queries,omitempty"`
+	PriorIDs        []string        `json:"prior_ids,omitempty"`
+	Comparisons     []Comparison    `json:"comparisons,omitempty"`
 	// Stage proposed discoveries until the skeptical pass confirms them.
 	discoveries map[string]Friction
 
@@ -268,6 +270,7 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	}
 	s, err := newSession(p, client, g)
 	s.budget = a.Budget
+	s.fieldGraph = opts.FieldGraph
 	if err != nil {
 		return a, nil, err
 	}

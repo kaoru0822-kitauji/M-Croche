@@ -41,6 +41,9 @@ func render(path, out string) error {
 		fmt.Fprintf(&b, "| Soundness | %d/4 |\n| Presentation | %d/4 |\n| Originality | %d/4 |\n| Significance | %d/4 |\n", s.Soundness, s.Presentation, s.Originality, s.Significance)
 		fmt.Fprintf(&b, "| Overall | %d/10 |\n| Confidence | %d/5 |\n| Recommendation | %s |\n\n", s.Overall, s.Confidence, html.EscapeString(s.Recommendation))
 		fmt.Fprintf(&b, "### L3 Synthesis\n\n%s\n\n### Rationales\n\n", html.EscapeString(assessment.Taste))
+		for _, r := range assessment.GraphNovelty {
+			fmt.Fprintf(&b, "Graph-based novelty — %s (%s)\n\n", html.EscapeString(r.Reason), html.EscapeString(strings.Join(r.CitedIDs, ", ")))
+		}
 		for _, v := range assessment.Consequences {
 			fmt.Fprintf(&b, "#### %s\n\nLoses support — %s (%s)\n\nRemains defensible — %s (%s)\n\n", v.Finding, html.EscapeString(v.Lost.Reason), html.EscapeString(strings.Join(v.Lost.CitedIDs, ", ")), html.EscapeString(v.Survives.Reason), html.EscapeString(strings.Join(v.Survives.CitedIDs, ", ")))
 		}
@@ -49,6 +52,13 @@ func render(path, out string) error {
 		}
 		for _, r := range assessment.Rationales {
 			fmt.Fprintf(&b, "- %s (%s)\n", html.EscapeString(r.Reason), html.EscapeString(strings.Join(r.CitedIDs, ", ")))
+		}
+		b.WriteByte('\n')
+	}
+	if len(a.Relations) > 0 {
+		b.WriteString("## FieldGraph sources\n\n")
+		for _, v := range a.Relations {
+			fmt.Fprintf(&b, "- %s · %s (%s) %s %s (%s) — “%s”\n", v.Citation, html.EscapeString(v.From), v.FromDate, v.Relation, html.EscapeString(v.To), v.SourceDate, html.EscapeString(v.Quote))
 		}
 		b.WriteByte('\n')
 	}

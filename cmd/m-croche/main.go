@@ -59,6 +59,7 @@ func run(args []string) error {
 	case "review", "stream":
 		var input string
 		stream := args[0] == "stream"
+		fieldGraph := f.Bool("l3-field-graph", false, "include dated FieldGraph relations in synthesis")
 		budget := f.String("budget", "", "per-paper YAML review budget")
 		spec := f.String("panel-models", "", "comma-separated role=model[@effort] assignments for claimmap,proof,methodology,code,literature,verifier,synthesis")
 		offline := f.Bool("offline", false, "use only local literature and cached prior papers")
@@ -97,7 +98,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		opts := review.Options{Panel: members}
+		opts := review.Options{Panel: members, FieldGraph: *fieldGraph}
 		if *budget != "" {
 			opts.Budget, err = review.LoadBudget(*budget)
 			if err != nil {

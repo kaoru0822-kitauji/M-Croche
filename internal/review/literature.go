@@ -15,6 +15,14 @@ import (
 	"github.com/Mila/M-Croche/internal/llm"
 )
 
+// The cited edge carries the verbatim quote and publication date of To.
+// The other endpoint's date is supplied alongside it for chronology.
+type DatedRelation struct {
+	Citation string `json:"citation_id"`
+	FromDate string `json:"from_date"`
+	graph.Edge
+}
+
 type Comparison struct {
 	Source   string `json:"source"`
 	Relation string `json:"relation"`
@@ -99,6 +107,7 @@ func (s *session) literature(ctx context.Context, c *llm.Client, a *Artifact, re
 	}
 	// Retrieve domain, method, then expand through dated neighbours.
 	var candidates []string
+	var relations []graph.Edge
 	for _, q := range []string{s.p.Title, strings.Join(claims, " "), strings.Join(targets, " ")} {
 		if len(a.Rounds) == 2 {
 			q += " " + strings.Join(candidates, " ")
@@ -109,6 +118,9 @@ func (s *session) literature(ctx context.Context, c *llm.Client, a *Artifact, re
 			ids = append(ids, n.ID)
 		}
 		for _, e := range hits.Edges {
+			if s.fieldGraph && !slices.Contains(relations, e) {
+				relations = append(relations, e)
+			}
 			for _, id := range []string{e.From, e.To} {
 				if !slices.Contains(ids, id) {
 					ids = append(ids, id)
@@ -152,6 +164,21 @@ func (s *session) literature(ctx context.Context, c *llm.Client, a *Artifact, re
 		return true
 	}
 	register(graph.Node{ID: s.p.ID, Title: s.p.Title, DOI: s.p.DOI, SourceURL: s.p.Arxiv})
+	// Reuse the historian's dated hits without changing comparison selection.
+	// Exclude either endpoint if it is a revision of the submission.
+	for _, e := range relations {
+		pair, err := s.graph.FetchPrior(s.p.Date, []string{e.From, e.To})
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(slices.Concat(workKeys(pair[0]), workKeys(pair[1])), func(k string) bool { return seen[k] }) {
+			continue
+		}
+		a.Relations = append(a.Relations, DatedRelation{Citation: fmt.Sprintf("G%d", len(a.Relations)+1), FromDate: pair[0].PubDate, Edge: e})
+		if len(a.Relations) == graph.MaxPrior {
+			break
+		}
+	}
 	nodes = slices.DeleteFunc(nodes, func(n graph.Node) bool { return !register(n) })
 	if len(nodes) < graph.MaxPrior {
 		search := s.graph.NewSearchSession()

@@ -122,6 +122,12 @@ Alternatively, set `MCROCHE_API_BASE` and `MCROCHE_API_KEY` directly in the envi
 
 ---
 
+## Whole-paper review
+
+The Lead Reviewer maps contributions and dependencies from the blinded manuscript. The review records omitted line ranges, specialist coverage and anchored support. L3 can inspect manuscript text for up to three tool rounds by default. It cites what each major finding weakens and what survives. Newly raised objections remain unresolved.
+
+Use `--l3-field-graph` with `review` or `stream` to include up to three relevant, verified relations from the run’s graph. Both papers, the quote source and the edge recording must predate submission. Each graph-based novelty judgment cites a dated relation. Without eligible edges the ordinary historian comparisons are unchanged.
+
 ## Per-paper review budgets
 
 Pass `--budget budget.yaml` to `review` or `stream`. Each new paper starts a fresh account. Without the flag, the existing role and process limits apply with no shared dollar or wall-time cap. The accepted YAML subset requires all fields below, two-space nesting and plain nonnegative decimal numbers. Only costs accept fractions.

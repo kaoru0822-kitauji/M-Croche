@@ -26,6 +26,7 @@ import (
 )
 
 type session struct {
+	fieldGraph                             bool
 	synthesis                              bool
 	executions                             map[string]bool
 	budget                                 *Budget

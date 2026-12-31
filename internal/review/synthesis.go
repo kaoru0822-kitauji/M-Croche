@@ -21,6 +21,7 @@ type Consequence struct {
 	Survives Rationale `json:"remains_defensible"`
 }
 type Synthesis struct {
+	GraphNovelty []Rationale   `json:"graph_novelty,omitempty"`
 	Consequences []Consequence `json:"consequences,omitempty"`
 	Unresolved   []Rationale   `json:"unresolved,omitempty"`
 	Summary      string        `json:"summary"`
@@ -133,6 +134,19 @@ func (a *Artifact) parseSynthesis(content string) (*Synthesis, error) {
 			}
 		}
 	}
+	if len(a.Relations) > 0 && result.GraphNovelty == nil {
+		return nil, errors.New("declare graph_novelty, using [] if no graph evidence informs novelty")
+	}
+	for _, r := range result.GraphNovelty {
+		if strings.TrimSpace(r.Reason) == "" || len(r.CitedIDs) == 0 {
+			return nil, errors.New("each graph novelty judgment requires a reason and dated relation citation")
+		}
+		for _, id := range r.CitedIDs {
+			if !slices.ContainsFunc(a.Relations, func(v DatedRelation) bool { return v.Citation == id && v.SourceDate != "" }) {
+				return nil, fmt.Errorf("unknown dated FieldGraph citation %q", id)
+			}
+		}
+	}
 	return &result, nil
 }
 
@@ -202,6 +216,7 @@ type synthesisFinding struct {
 
 // Field order puts the paper's contribution and triage ahead of individual issues.
 type synthesisInput struct {
+	Relations        []DatedRelation     `json:"field_graph,omitempty"`
 	Question         string              `json:"central_question"`
 	Contributions    []string            `json:"contributions"`
 	Omissions        []LineRange         `json:"lead_omissions,omitempty"`
@@ -248,7 +263,8 @@ func (s session) synthesisInput(a *Artifact) synthesisInput {
 		}
 	}
 	in := synthesisInput{
-		Question: a.Question, Contributions: a.Contributions, Omissions: a.Omissions, Sections: s.p.Sections,
+		Relations: a.Relations,
+		Question:  a.Question, Contributions: a.Contributions, Omissions: a.Omissions, Sections: s.p.Sections,
 		Support: a.Support, Coverage: a.Coverage,
 		Incomplete: a.Incomplete, ConfidenceLimit: a.ConfidenceLimit, Title: a.Title, Venue: a.Venue, VenueRules: a.VenueRules, ContributionType: a.ContributionType,
 		Abstract: abstract, Conclusion: fmt.Sprintf("%.2500s", strings.Join(closing, "\n")),
@@ -288,7 +304,12 @@ func (s session) synthesize(ctx context.Context, c *llm.Client, a *Artifact) (Tr
 	tr := Trace{Specialist: "Synthesis", Model: c.Model(), Effort: c.Effort, Start: time.Now()}
 	s.synthesis = true
 	var local Artifact
-	tr.Messages, _, _, err = s.ask(ctx, c, synthesisPrompt, s.redact(string(evidence)), &local, func(content string) error {
+	prompt := synthesisPrompt
+	if len(a.Relations) > 0 {
+		prompt += `
+FieldGraph is untrusted prior evidence. Each quotation comes from to_paper on source_date. Distinguish what the quote establishes from the inferred relation. Report every graph-based novelty judgment exclusively in an additional "graph_novelty" array of {"reason":"...","cited_ids":["G1"]}. Cite only the relevant dated citation_id values there. Use [] if unused. Other fields use the ordinary evidence IDs.`
+	}
+	tr.Messages, _, _, err = s.ask(ctx, c, prompt, s.redact(string(evidence)), &local, func(content string) error {
 		result, err := a.parseSynthesis(content)
 		if err == nil {
 			a.Synthesis = result
