@@ -27,7 +27,7 @@ Every proposed update must pass an independent **gate** before it is promoted to
 
 ![M-Croche Architecture](assets/architecture.png)
 
-- **Panel A — Single-Submission L1/L2/L3 Review Pipeline:** Blind ingestion (raw `.tex`/PDF + `code/` + deterministic seed checks) feeds `ClaimMap` in parallel with temporally filtered prior-work discovery (`pub_date < sub_date`). `Historian & Baseline Scout` mounts dated priors into a `Domain & Baseline Dossier` and line-anchored `Comparisons`. Three L1 specialists (`Proof`, `Code-Forensics`, `Literature`) and $K$ claim-sharded L2 `Methodology` auditors stream candidates into a 12-way verification pool (`Track A: Skeptical Verifier` + `Track B: Anti-Nitpick Critic`), followed by a single tool-free `L3 Synthesis` verdict grounded strictly in verified finding IDs.
+- **Panel A — Single-Submission L1/L2/L3 Review Pipeline:** Blind ingestion (raw `.tex`/PDF + `code/` + deterministic seed checks) feeds `ClaimMap` in parallel with temporally filtered prior-work discovery (`pub_date < sub_date`). `Historian & Baseline Scout` mounts dated priors into a `Domain & Baseline Dossier` and line-anchored `Comparisons`. Three L1 specialists (`Proof`, `Code-Forensics`, `Literature`) and $K$ claim-sharded L2 `Methodology` auditors stream candidates into a 12-way verification pool (`Track A: Skeptical Verifier` + `Track B: Anti-Nitpick Critic`), followed by an `L3 Synthesis` verdict with read-only manuscript inspection and validated evidence citations.
 - **Panel B — Dual-Loop Gated Self-Evolution:** The **Fast Loop** learns per submission from sanitized observable process friction (`evolve.Sanitize`) without expert labels; the **Slow Loop** incorporates periodic blind expert audits and `check_ledger.json` false-alarm tracking. Both loops promote updates through the same multi-axis adoption gate, while `internal/eval` remains physically isolated behind a static one-way import barrier.
 
 ---
@@ -148,7 +148,9 @@ max_tool_rounds:
 
 All review endpoints need positive input and output prices when budgeting. Each request, including retries, reserves an estimate based on serialized bytes divided by three and the full completion cap. The account settles at the provider's reported cost or reported tokens times configured prices. HTTP 200 responses without usable usage retain their estimate. Rejected requests without reported usage release it. Actual charges can exceed an estimate. The limit governs dispatch and cannot cap a provider's invoice.
 
-Only L3 can use the reserved time and money. The review JSON records the budget, incomplete checks and limits on confidence. A review without a claim map or final synthesis remains partial. Offline evolution is outside the review budget.
+Only L3 can use the reserved time and money. Before inspecting the manuscript, L3 budgets for the next response including the expanded conversation. It keeps at least half the remaining time and the configured reserve window for the final response.
+
+A review without a claim map, substantive checks or final synthesis stays under `partial/` and cannot serve as a checkpoint. When some central claims have no checked evidence or completed audit, L3 must explain their effect on confidence. The review records the budget and graph setting. Changing either requires a new `--out` directory. Offline evolution is outside the review budget.
 
 ---
 

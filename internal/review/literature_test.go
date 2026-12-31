@@ -186,7 +186,7 @@ func TestSynthesisFieldGraphCutoff(t *testing.T) {
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
 	})
 	run := func(enabled bool) Artifact {
-		a, _, err := Run(t.Context(), client, p, harness.Version{}, g, Options{FieldGraph: enabled})
+		a, _, err := Run(t.Context(), client, p, harness.Version{}, g, Options{Settings: Settings{FieldGraph: enabled}})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -6,10 +6,14 @@ import (
 	"sync"
 )
 
-var ErrBudget = errors.New("review cost budget exhausted")
+var ErrBudget = errors.New("review budget exhausted")
 
 func (c *Client) Priced() bool {
 	return c.pin.InputRate > 0 && c.pin.OutputRate > 0
+}
+
+func (c *Client) estimate(bytes int) float64 {
+	return (float64(bytes)/3*c.pin.InputRate + float64(c.maxTokens())*c.pin.OutputRate) / 1e6
 }
 
 type allowance struct {

@@ -56,6 +56,23 @@ func TestSynthesisSchema(t *testing.T) {
 	}
 }
 
+func TestConfidenceRequiresClaimCoverage(t *testing.T) {
+	a := Artifact{Claims: ClaimMap{{}, {}}, Coverage: []Coverage{{Claim: 1, Status: "completed"}, {Claim: 2, Status: "partial"}}, Support: []Support{{Claim: 2, Kind: "author_statement"}}}
+	if !a.assessCoverage() || len(a.Unassessed) != 1 || a.Unassessed[0] != 2 {
+		t.Fatal(a.Unassessed)
+	}
+	reason := `{"confidence_reason":{"reason":"No audit of the second claim","cited_ids":["Claim 2"]},`
+	reduced := strings.Replace(validSynthesis, `"confidence":5`, `"confidence":3`, 1)
+	for _, invalid := range []string{reason + validSynthesis[1:], reduced, strings.Replace(reason, "Claim 2", "Claim 1", 1) + reduced[1:]} {
+		if _, err := a.parseSynthesis(invalid); err == nil {
+			t.Fatal("accepted unjustified confidence", invalid)
+		}
+	}
+	if _, err := a.parseSynthesis(reason + reduced[1:]); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSynthesisRepair(t *testing.T) {
 	for _, repair := range []bool{true, false} {
 		t.Run(fmt.Sprintf("success=%t", repair), func(t *testing.T) {

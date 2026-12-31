@@ -251,7 +251,7 @@ func TestClaimAuditors(t *testing.T) {
 			}
 			for j, claim := range claims {
 				raw, _ := json.Marshal(claim)
-				if strings.Contains(system, "inspect "+claim.Type) != (j+1 == id) || strings.Contains(data, string(raw)) != (j+1 == id) {
+				if strings.Contains(system, claim.Question) || strings.Contains(system, "inspect "+claim.Type) != (j+1 == id) || strings.Contains(data, string(raw)) != (j+1 == id) {
 					t.Error("misrouted claim or principle", id, claim.Type)
 				}
 			}
@@ -400,7 +400,10 @@ func TestSharedReviewBudget(t *testing.T) {
 	var calls atomic.Int32
 	var stall atomic.Bool
 	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ Messages []llm.Message }
+		var req struct {
+			Messages []llm.Message
+			Tools    json.RawMessage
+		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
 			return
@@ -414,7 +417,11 @@ func TestSharedReviewBudget(t *testing.T) {
 			if !strings.Contains(req.Messages[1].Content, "incomplete_checks") || !strings.Contains(req.Messages[1].Content, "confidence_limit") {
 				t.Error("missing budget impact")
 			}
-			answer, cost = validSynthesis, 0.15
+			if len(req.Tools) != 0 {
+				t.Error("offered tools when only final synthesis fits")
+			}
+			answer = `{"confidence_reason":{"reason":"Limited audit of the control","cited_ids":["Claim 1"]},` + strings.Replace(validSynthesis[1:], `"confidence":5`, `"confidence":2`, 1)
+			cost = 0.15
 		default:
 			if stall.Load() {
 				<-r.Context().Done()
@@ -425,9 +432,10 @@ func TestSharedReviewBudget(t *testing.T) {
 	})
 	var b Budget
 	b.Cost, b.Reserve.Cost, b.Concurrent, b.Seconds = 0.45, 0.20, 4, 30
+	b.Rounds.Synthesis = 3
 	b.Rounds.Proof, b.Rounds.Verifier, b.Rounds.Methodology = 1, 1, 1
 	run := func() (Artifact, error) {
-		a, _, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"anchor"}}, harness.Version{}, nil, Options{Budget: &b})
+		a, _, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"anchor"}}, harness.Version{}, nil, Options{Settings: Settings{Budget: &b}})
 		return a, err
 	}
 	if _, err := run(); err == nil || calls.Load() != 0 {
@@ -454,27 +462,37 @@ func TestSharedReviewBudget(t *testing.T) {
 	}
 
 	// Hold one slot until the work deadline. Queued assignments must never
-	// reach the provider and L3 must still have a live context.
+	// reach the provider. No verdict is possible without an audit.
 	stall.Store(true)
 	b.Cost, b.Concurrent, b.Seconds, b.Reserve.Seconds = 3, 1, 4, 3
 	a, err := run()
-	if err != nil || calls.Load() != 9 || len(a.Incomplete) != 4 || a.Synthesis == nil {
+	if err == nil || calls.Load() != 8 || len(a.Incomplete) != 4 || a.Synthesis != nil || a.SynthesisError == "" {
 		t.Fatal(err, calls.Load(), a.Incomplete)
 	}
 }
 
 func TestSupportScopeAndSource(t *testing.T) {
-	s := session{p: paper.Bundle{Lines: []string{"The control used 10 epochs."}}, executions: map[string]bool{"calc": true}}
-	v := Support{Claim: 1, Line: 1, Quote: "10 epochs", Kind: "independent_confirmation", Execution: "calc", Check: "recomputed", Result: "matched", Scope: "one seed"}
+	s := session{p: paper.Bundle{Lines: []string{"The control used 10 epochs."}}, executions: map[string]string{
+		"calc":          `{"check":"epochs","result":"10","scope":"one seed"}`,
+		"unrelated":     `{"check":"rows","result":"10","scope":"one seed"}`,
+		"contradiction": `{"check":"epochs","result":"9","scope":"one seed"}`,
+	}}
+	v := Support{Claim: 1, Line: 1, Quote: "10 epochs", Kind: "independent_confirmation", Execution: "calc", Check: "epochs", Result: "10", Scope: "one seed"}
 	check := func(v Support) error {
 		return s.validateReport([]Support{v}, []Coverage{{Status: "completed", Check: "epochs"}}, 2, 1)
 	}
-	if err := check(v); err != nil {
+	records := []Support{v}
+	if err := s.validateReport(records, []Coverage{{Status: "completed", Check: "epochs"}}, 2, 1); err != nil {
 		t.Fatal(err)
+	}
+	in := s.synthesisInput(&Artifact{Support: records})
+	if in.Support[0].Output != s.executions["calc"] {
+		t.Fatal("missing execution evidence")
 	}
 	for _, change := range []func(*Support){
 		func(v *Support) { v.Claim = 2 }, func(v *Support) { v.Claim = 0 }, func(v *Support) { v.Line = 2 },
 		func(v *Support) { v.Quote = "12 epochs" }, func(v *Support) { v.Execution = "unknown" },
+		func(v *Support) { v.Execution = "unrelated" }, func(v *Support) { v.Execution = "contradiction" }, func(v *Support) { v.Scope = "all seeds" },
 		func(v *Support) { v.Scope = " " }, func(v *Support) { v.Check = "" }, func(v *Support) { v.Result = strings.Repeat("x", 201) },
 	} {
 		invalid := v

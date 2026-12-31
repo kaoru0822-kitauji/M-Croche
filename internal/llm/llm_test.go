@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -216,5 +217,35 @@ func TestBudgetDebitsRetry(t *testing.T) {
 	var u Usage
 	if _, err := c.Chat(ctx, nil, nil, &u); err != ErrBudget || u.USD != 0.1 || calls.Load() != 1 {
 		t.Fatal(err, u, calls.Load())
+	}
+}
+
+func TestInspectReservesExpandedFinalCall(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}],"usage":{"cost":0.10}}`)
+	}))
+	defer srv.Close()
+	c, err := connect(endpoint{Model: "test", Base: srv.URL, InputRate: 2, OutputRate: 10}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	_, synthesis := WithBudget(ctx, 1, 0.40, 0.20)
+	var u Usage
+	// Two short calls fit, but a large tool result would crowd out the verdict.
+	if _, err := c.Inspect(synthesis, nil, nil, &u, 120000, 0); err != ErrBudget {
+		t.Fatal(err)
+	}
+	if _, err := c.Inspect(synthesis, nil, nil, &u, 100, time.Minute); err != ErrBudget {
+		t.Fatal(err)
+	}
+	if _, err := c.Inspect(synthesis, nil, nil, &u, 100, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Chat(synthesis, nil, nil, &u); err != nil || calls.Load() != 2 {
+		t.Fatal(err, calls.Load())
 	}
 }

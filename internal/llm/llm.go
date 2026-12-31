@@ -277,6 +277,30 @@ func parseRetryAfter(h string, capDur time.Duration) time.Duration {
 }
 
 func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMessage, meter *Usage) (Message, error) {
+	return c.chat(ctx, messages, tools, meter, 0)
+}
+
+// Inspect leaves room for the enlarged conversation and one final answer.
+// The reduced ceiling applies to every attempt, including provider retries.
+func (c *Client) Inspect(ctx context.Context, messages []Message, tools json.RawMessage, meter *Usage, toolBytes int, finalTime time.Duration) (Message, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		left := time.Until(deadline)
+		if left <= finalTime {
+			return Message{}, ErrBudget
+		}
+		// Leave the configured window or half the remaining time, whichever is greater.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, min(left/2, left-finalTime), ErrBudget)
+		defer cancel()
+	}
+	msg, err := c.chat(ctx, messages, tools, meter, 3*c.maxTokens()+toolBytes)
+	if err != nil && context.Cause(ctx) == ErrBudget {
+		return Message{}, ErrBudget
+	}
+	return msg, err
+}
+
+func (c *Client) chat(ctx context.Context, messages []Message, tools json.RawMessage, meter *Usage, finalExtra int) (Message, error) {
 	body := map[string]any{"model": c.pin.Model, "messages": payload(messages), "max_tokens": c.maxTokens(), "temperature": 0.3, "top_p": 0.95}
 	// Optional for OpenAI-compatible reasoning endpoints with costly tool turns.
 	if effort := c.Effort; effort != "" {
@@ -301,8 +325,11 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMes
 		req.Header.Set("Authorization", "Bearer "+c.key)
 		req.Header.Set("Content-Type", "application/json")
 		l, limited := ctx.Value(limitKey{}).(limit)
-		estimate := (float64(len(b))/3*c.pin.InputRate + float64(c.maxTokens())*c.pin.OutputRate) / 1e6
+		estimate := c.estimate(len(b))
 		if limited {
+			if finalExtra > 0 {
+				l.ceiling -= c.estimate(len(b) + finalExtra)
+			}
 			if err := l.reserve(ctx, estimate); err != nil {
 				return Message{}, err
 			}

@@ -28,7 +28,7 @@ import (
 type session struct {
 	fieldGraph                             bool
 	synthesis                              bool
-	executions                             map[string]bool
+	executions                             map[string]string
 	budget                                 *Budget
 	redact                                 func(string) string
 	priors                                 map[string][]string
@@ -127,6 +127,7 @@ func clip(s string, n int) string {
 }
 
 const readLimit = 24000
+const maxToolCalls = 8
 
 // Append inclusive ranges in manuscript order, merging overlapping windows.
 func numberedWindows(lines []string, hits []int, radius, start, end, limit int) string {
@@ -463,7 +464,7 @@ func (s session) runTools(ctx context.Context, calls []llm.Call, budget int) []t
 		r.content, r.image, r.err = s.tool(ctx, calls[i])
 	}
 	for i, c := range calls {
-		if i >= 8 || budget < 0 {
+		if i >= maxToolCalls || budget < 0 {
 			results[i].skipped = true
 		} else if c.Function.Name == "inspect_pdf_vectors" {
 			run(i)

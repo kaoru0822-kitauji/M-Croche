@@ -48,7 +48,10 @@ func TestResume(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("MCROCHE_API_BASE", server.URL)
+	pin := map[string]any{"endpoint": server.URL, "key_env": "MCROCHE_API_KEY", "input_usd_per_million": 2, "output_usd_per_million": 10}
+	if err := store.JSON(filepath.Join(os.Getenv("HOME"), ".config", "m-croche", "endpoints.json"), map[string]any{"test": pin}); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("MCROCHE_API_KEY", "test")
 	client, err := llm.New("test")
 	if err != nil {
@@ -56,6 +59,9 @@ func TestResume(t *testing.T) {
 	}
 	root := t.TempDir()
 	cfg := Config{Root: root, Block: 2, Reviewer: client, Evolver: client, Offline: true}
+	budget := review.Budget{Cost: 3, Seconds: 60, Concurrent: 4}
+	budget.Rounds.Proof, budget.Rounds.Methodology, budget.Rounds.Verifier = 1, 1, 1
+	cfg.Review.Settings = review.Settings{FieldGraph: true, Budget: &budget}
 	papers := []paper.Bundle{{ID: "first", Date: "2024-01-01"}, {ID: "second", Date: "2024-01-01"}}
 	if err := Run(ctx, cfg, papers); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected interrupt: %v", err)
@@ -69,6 +75,23 @@ func TestResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	interrupted := calls.Load()
+	for _, flag := range []string{"--budget", "--l3-field-graph"} {
+		changed := cfg
+		if flag == "--budget" {
+			other := budget
+			other.Rounds.Synthesis++
+			changed.Review.Budget = &other
+		} else {
+			changed.Review.FieldGraph = false
+		}
+		streamErr := Run(t.Context(), changed, papers)
+		_, frozenErr := freeze(t.Context(), changed, papers[0], harness.Version{Name: before.Active}, nil, ReviewPath(root, 0, papers[0].ID))
+		for _, err := range []error{streamErr, frozenErr} {
+			if err == nil || !strings.Contains(err.Error(), flag) || !strings.Contains(err.Error(), "--out") {
+				t.Fatalf("expected %s mismatch, got %v", flag, err)
+			}
+		}
+	}
 	if err := Run(t.Context(), cfg, papers); err != nil {
 		t.Fatal(err)
 	}
@@ -343,6 +366,7 @@ func TestGraphRepairCheckpoint(t *testing.T) {
 }
 
 func TestFreezePreservesFailedSynthesis(t *testing.T) {
+	var skipped atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Messages []llm.Message }
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -350,6 +374,9 @@ func TestFreezePreservesFailedSynthesis(t *testing.T) {
 			return
 		}
 		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[],"claims":[{"depends_on":[],"independent_support":[],"focused_question":"Which control?","statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}],"central_question":"Does it work?","contributions":["Result"]}`
+		if skipped.Load() {
+			answer = strings.Replace(answer, `"completed"`, `"skipped"`, 1)
+		}
 		if strings.Contains(req.Messages[0].Content, "cited_ids") {
 			answer = `{"title":"invalid"}`
 		}
@@ -385,5 +412,19 @@ func TestFreezePreservesFailedSynthesis(t *testing.T) {
 	var last review.Trace
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil || len(lines) != 6 || last.Specialist != "Synthesis" || last.Usage.Calls != 3 {
 		t.Fatal(len(lines), last.Usage, err)
+	}
+
+	// A response from every specialist still provides no audit if all skipped.
+	skipped.Store(true)
+	p.HiddenText = nil
+	if _, err = freeze(t.Context(), Config{Reviewer: c}, p, harness.Version{Name: "v0"}, nil, path); err == nil {
+		t.Fatal("issued verdict without checks")
+	}
+	var partial review.Artifact
+	if err := store.Read(filepath.Join(dir, "review.json"), &partial); err != nil || len(partial.Coverage) != 4 || partial.Synthesis != nil || len(partial.Unassessed) != 1 || partial.Online.Calls != 5 {
+		t.Fatal(err, partial)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("saved unchecked paper as a completed review")
 	}
 }

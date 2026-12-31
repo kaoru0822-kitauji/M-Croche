@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -23,6 +24,7 @@ import (
 )
 
 type State struct {
+	review.Settings
 	GraphOnly           bool                     `json:"graph_only"`
 	HarnessOnly         bool                     `json:"harness_only"`
 	FromVersion         string                   `json:"from_version,omitempty"`
@@ -90,6 +92,20 @@ func ReviewPath(root string, index int, id string) string {
 	return filepath.Join(root, "reviews", fmt.Sprintf("%03d-%s", index+1, id), "review.json")
 }
 
+func checkSettings(saved, requested review.Settings) error {
+	var changed []string
+	if !reflect.DeepEqual(saved.Budget, requested.Budget) {
+		changed = append(changed, "--budget")
+	}
+	if saved.FieldGraph != requested.FieldGraph {
+		changed = append(changed, "--l3-field-graph")
+	}
+	if len(changed) > 0 {
+		return fmt.Errorf("review settings changed (%s), use a separate --out directory", strings.Join(changed, ", "))
+	}
+	return nil
+}
+
 func freeze(ctx context.Context, c Config, p paper.Bundle, v harness.Version, g *graph.Graph, path string) (review.Artifact, error) {
 	var a review.Artifact
 	err := store.Read(path, &a)
@@ -97,7 +113,7 @@ func freeze(ctx context.Context, c Config, p paper.Bundle, v harness.Version, g 
 		if a.ID != p.ID || a.Version != v.Name {
 			return a, errors.New("frozen review mismatch")
 		}
-		return a, nil
+		return a, checkSettings(a.Settings, c.Review.Settings)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return a, err
@@ -160,6 +176,7 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 			seed = harness.Version{Name: "v0", Checks: checks, Prompts: map[string]string{"reviewer": review.Prompt, "evolver": evolve.Prompt, "script": evolve.ScriptPrompt}}
 		}
 		s = State{
+			Settings:  c.Review.Settings,
 			GraphOnly: c.GraphOnly, HarnessOnly: c.HarnessOnly, FromVersion: c.FromVersion, SeedDigest: digest,
 			Ungated: c.Ungated, Frozen: frozen, Block: c.Block, Active: "v0",
 			Versions: []string{"v0"}, Ledger: map[string]harness.Stats{},
@@ -174,6 +191,9 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 			return err
 		}
 	} else if err != nil {
+		return err
+	}
+	if err := checkSettings(s.Settings, c.Review.Settings); err != nil {
 		return err
 	}
 	if s.GraphOnly != c.GraphOnly || s.HarnessOnly != c.HarnessOnly || s.FromVersion != c.FromVersion || s.SeedDigest != digest ||

@@ -98,7 +98,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		opts := review.Options{Panel: members, FieldGraph: *fieldGraph}
+		opts := review.Options{Panel: members, Settings: review.Settings{FieldGraph: *fieldGraph}}
 		if *budget != "" {
 			opts.Budget, err = review.LoadBudget(*budget)
 			if err != nil {
