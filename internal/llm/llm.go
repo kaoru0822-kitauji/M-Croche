@@ -277,6 +277,30 @@ func parseRetryAfter(h string, capDur time.Duration) time.Duration {
 }
 
 func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMessage, meter *Usage) (Message, error) {
+	return c.chat(ctx, messages, tools, meter, 0)
+}
+
+// Inspect leaves room for the enlarged conversation and one final answer.
+// The reduced ceiling applies to every attempt, including provider retries.
+func (c *Client) Inspect(ctx context.Context, messages []Message, tools json.RawMessage, meter *Usage, toolBytes int, finalTime time.Duration) (Message, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		left := time.Until(deadline)
+		if left <= finalTime {
+			return Message{}, ErrBudget
+		}
+		// Leave the configured window or half the remaining time, whichever is greater.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, min(left/2, left-finalTime), ErrBudget)
+		defer cancel()
+	}
+	msg, err := c.chat(ctx, messages, tools, meter, 3*c.maxTokens()+toolBytes)
+	if err != nil && context.Cause(ctx) == ErrBudget {
+		return Message{}, ErrBudget
+	}
+	return msg, err
+}
+
+func (c *Client) chat(ctx context.Context, messages []Message, tools json.RawMessage, meter *Usage, finalExtra int) (Message, error) {
 	body := map[string]any{"model": c.pin.Model, "messages": payload(messages), "max_tokens": c.maxTokens(), "temperature": 0.3, "top_p": 0.95}
 	// Optional for OpenAI-compatible reasoning endpoints with costly tool turns.
 	if effort := c.Effort; effort != "" {
@@ -300,15 +324,36 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools json.RawMes
 		}
 		req.Header.Set("Authorization", "Bearer "+c.key)
 		req.Header.Set("Content-Type", "application/json")
+		l, limited := ctx.Value(limitKey{}).(limit)
+		estimate := c.estimate(len(b))
+		if limited {
+			if finalExtra > 0 {
+				l.ceiling -= c.estimate(len(b) + finalExtra)
+			}
+			if err := l.reserve(ctx, estimate); err != nil {
+				return Message{}, err
+			}
+		}
 		if err := chatLimit.acquire(ctx); err != nil {
+			if limited {
+				l.settle(estimate, 0)
+			}
 			return Message{}, err
 		}
 		start := time.Now()
 		msg, u, status, retryAfter, err := c.send(req)
 		chatLimit.release()
-		if err == nil {
+		if limited {
+			if status == 200 && u.USD == 0 {
+				u.USD, u.Calls = estimate, 1
+			}
+			l.settle(estimate, u.USD)
+		}
+		if err == nil || limited && u.Calls > 0 {
 			u.Seconds = time.Since(start).Seconds()
 			meter.Add(u)
+		}
+		if err == nil {
 			return msg, nil
 		}
 		if ctx.Err() != nil {
@@ -361,17 +406,6 @@ func (c *Client) send(req *http.Request) (Message, Usage, int, time.Duration, er
 		return Message{}, Usage{}, 0, 0, err
 	}
 	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		var ra time.Duration
-		if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable {
-			ra = parseRetryAfter(res.Header.Get("Retry-After"), 30*time.Second)
-		}
-		snippet, err := io.ReadAll(io.LimitReader(res.Body, 512))
-		if err == nil {
-			_, err = io.Copy(io.Discard, res.Body)
-		}
-		return Message{}, Usage{}, res.StatusCode, ra, errors.Join(fmt.Errorf("request rejected: %s", strings.TrimSpace(string(snippet))), err)
-	}
 	var reply struct {
 		Choices []struct {
 			Message Message `json:"message"`
@@ -387,19 +421,36 @@ func (c *Client) send(req *http.Request) (Message, Usage, int, time.Duration, er
 			} `json:"completion_tokens_details"`
 		} `json:"usage"`
 	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&reply); err != nil {
+	var rejected error
+	var ra time.Duration
+	if res.StatusCode != 200 {
+		if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable {
+			ra = parseRetryAfter(res.Header.Get("Retry-After"), 30*time.Second)
+		}
+		data, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+		rejected = errors.Join(fmt.Errorf("request rejected: %s", strings.TrimSpace(string(data[:min(len(data), 512)]))), err)
+		if json.Unmarshal(data, &reply) != nil {
+			return Message{}, Usage{}, res.StatusCode, ra, rejected
+		}
+	} else if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&reply); err != nil {
 		return Message{}, Usage{}, 200, 0, err
-	}
-	if len(reply.Choices) == 0 {
-		return Message{}, Usage{}, 200, 0, errEmptyChoices
 	}
 	u := reply.Usage.Usage
 	u.Cached = max(u.Cached, reply.Usage.PromptDetails.Cached)
 	u.Reasoning = max(u.Reasoning, reply.Usage.CompletionDetails.Reasoning)
 	u.Calls = 1
 	u.USD = reply.Usage.Cost
-	if u.USD == 0 {
+	if u.USD <= 0 {
 		u.USD = (float64(u.Prompt)*c.pin.InputRate + float64(u.Completion)*c.pin.OutputRate) / 1e6
+	}
+	if rejected != nil {
+		if u.USD == 0 {
+			u = Usage{}
+		}
+		return Message{}, u, res.StatusCode, ra, rejected
+	}
+	if len(reply.Choices) == 0 {
+		return Message{}, u, 200, 0, errEmptyChoices
 	}
 	return reply.Choices[0].Message, u, 200, 0, nil
 }

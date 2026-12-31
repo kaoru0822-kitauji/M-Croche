@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,7 +34,7 @@ func reviewClient(t *testing.T, handler http.HandlerFunc) *llm.Client {
 	return client
 }
 
-const validMap = `{"claims":[{"statement":"Claim","claim_type":"other","priority_targets":["results"],"load_bearing_premises":["premise"]}]}`
+const validMap = `{"claims":[{"depends_on":[],"independent_support":[],"focused_question":"Which control?","statement":"Claim","claim_type":"other","priority_targets":["results"],"load_bearing_premises":["premise"]}],"central_question":"Does it work?","contributions":["Result"]}`
 
 func TestStreamingPanelOrder(t *testing.T) {
 	started := make(chan struct{})
@@ -101,13 +103,13 @@ func TestStreamingPanelOrder(t *testing.T) {
 				if i == 1 {
 					item += `,{"category":"code_align","claim":"Third claim","line_refs":[3],"severity":"major","evidence_type":"quote","status":"verified","evidence":"gap"}`
 				}
-				answer = `{"findings":[` + item + `]}`
+				answer = `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[` + item + `]}`
 			}
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"prompt_tokens":1}}`, answer)
 	})
 	client.Effort = "high"
-	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: lines}, harness.Version{}, nil, nil)
+	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: lines}, harness.Version{}, nil, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +177,7 @@ func TestConcurrentGroundAndMap(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		answer := `{"findings":[]}`
+		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[]}`
 		if req.Messages[0].Content == mapPrompt {
 			select {
 			case <-ready:
@@ -191,7 +193,7 @@ func TestConcurrentGroundAndMap(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	})
-	a, _, err := Run(ctx, client, p, harness.Version{}, g, nil)
+	a, _, err := Run(ctx, client, p, harness.Version{}, g, Options{})
 	if err != nil || a.Grounding.Matches["crossref"] != 6 {
 		t.Fatal(err, a.Grounding)
 	}
@@ -201,9 +203,9 @@ func TestClaimAuditors(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	claims := ClaimMap{
-		{"first statement", "theoretical_bound", []string{"first premise"}, []string{"first target"}},
-		{"second statement", "efficiency_claim", []string{"second premise"}, []string{"second target"}},
-		{"third statement", "data_protocol", []string{"third premise"}, []string{"third target"}},
+		{[]int{}, []string{}, "Question one", "first statement", "theoretical_bound", []string{"first premise"}, []string{"first target"}},
+		{[]int{1}, []string{}, "Question two", "second statement", "efficiency_claim", []string{"second premise"}, []string{"second target"}},
+		{[]int{}, []string{}, "Question three", "third statement", "data_protocol", []string{"third premise"}, []string{"third target"}},
 	}
 	p := paper.Bundle{Venue: "venue", Rules: []string{"criteria"}, Lines: []string{"first anchor", "second anchor", "third anchor"}}
 	var v harness.Version
@@ -219,7 +221,7 @@ func TestClaimAuditors(t *testing.T) {
 		ID: "anchor-rule", Kind: "llm_rule", Status: "active",
 		Trigger: harness.Trigger{Pattern: "(?i)anchor"}, Instruction: "check textual anchor rule",
 	}})
-	mapping, _ := json.Marshal(map[string]ClaimMap{"claims": claims})
+	mapping, _ := json.Marshal(map[string]any{"claims": claims, "central_question": "Does it work?", "contributions": []string{"Result"}})
 	var entered, checked atomic.Int32
 	ready, streaming := make(chan struct{}), make(chan struct{})
 	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -233,7 +235,7 @@ func TestClaimAuditors(t *testing.T) {
 			return
 		}
 		system, data := req.Messages[0].Content, req.Messages[1].Content
-		answer := `{"findings":[]}`
+		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[]}`
 		switch {
 		case system == mapPrompt:
 			answer = string(mapping)
@@ -249,7 +251,7 @@ func TestClaimAuditors(t *testing.T) {
 			}
 			for j, claim := range claims {
 				raw, _ := json.Marshal(claim)
-				if strings.Contains(system, "inspect "+claim.Type) != (j+1 == id) || strings.Contains(data, string(raw)) != (j+1 == id) {
+				if strings.Contains(system, claim.Question) || strings.Contains(system, "inspect "+claim.Type) != (j+1 == id) || strings.Contains(data, string(raw)) != (j+1 == id) {
 					t.Error("misrouted claim or principle", id, claim.Type)
 				}
 			}
@@ -267,7 +269,7 @@ func TestClaimAuditors(t *testing.T) {
 			case <-ctx.Done():
 				return
 			}
-			answer = fmt.Sprintf(`{"findings":[{"category":"assumption","claim_id":%d,"line_refs":[%d],"claim":%q,"severity":"major","evidence_type":"quote","evidence":"candidate %d","status":"verified"}]}`, id, id, p.Lines[id-1], id)
+			answer = fmt.Sprintf(`{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[{"category":"assumption","claim_id":%d,"line_refs":[%d],"claim":%q,"severity":"major","evidence_type":"quote","evidence":"candidate %d","status":"verified"}]}`, id, id, p.Lines[id-1], id)
 		case strings.HasPrefix(system, critic):
 			if len(req.Messages) == 2 {
 				if checked.Add(1) == 1 {
@@ -296,10 +298,10 @@ func TestClaimAuditors(t *testing.T) {
 				return
 			}
 			f, u := evidence.Fatal, evidence.Unresolved
-			if req.Model != "editor" || len(req.Tools) != 0 || len(f) != 1 || f[0].ID != "F1" || f[0].Core != 2 || f[0].Evidence != "remaining threat" || len(u) != 1 || u[0].ID != "F2" || u[0].Core != 1 || strings.Contains(data, "candidate 3") {
+			if req.Model != "editor" || len(req.Tools) == 0 || len(f) != 1 || f[0].ID != "F1" || f[0].Core != 2 || f[0].Evidence != "remaining threat" || len(u) != 1 || u[0].ID != "F2" || u[0].Core != 1 || strings.Contains(data, "candidate 3") {
 				t.Error("incorrect synthesis input", req.Model, data)
 			}
-			answer = strings.Replace(validSynthesis, "Claim 1", "F1", 1)
+			answer = strings.Replace(majorSynthesis, `"The premise is unsupported.","cited_ids":["Claim 1"]`, `"The premise is unsupported.","cited_ids":["F1"]`, 1)
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
 	})
@@ -307,7 +309,7 @@ func TestClaimAuditors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, traces, err := Run(ctx, client, p, v, nil, members)
+	a, traces, err := Run(ctx, client, p, v, nil, Options{Panel: members})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +334,7 @@ func TestPartialPanelFailure(t *testing.T) {
 			return
 		}
 		system := req.Messages[0].Content
-		answer := `{"findings":[]}`
+		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[]}`
 		switch {
 		case system == mapPrompt:
 			answer = validMap
@@ -340,17 +342,27 @@ func TestPartialPanelFailure(t *testing.T) {
 			if data := req.Messages[1].Content; !strings.Contains(data, `"failed_checks":1`) || !strings.Contains(data, `"unresolved_concerns":[]`) || strings.Contains(data, "bad request") {
 				t.Error("reviewer failure passed as a scientific concern", data)
 			}
-			answer = validSynthesis
+			var in synthesisInput
+			if err := json.Unmarshal([]byte(req.Messages[1].Content), &in); err != nil {
+				t.Error(err)
+				return
+			}
+			if len(in.Coverage) != 4 || in.Coverage[0].Status != "completed" || in.Coverage[2].Status != "failed" || in.Coverage[3].Status != "partial" || len(in.Support) != 1 || in.Support[0].ID != "S1" || in.Support[0].Reviewer != "Methodology (Claim 1)" {
+				t.Error("lost coverage or checked control", in.Coverage, in.Support)
+			}
+			answer = strings.Replace(validSynthesis, `"Claim 1"`, `"S1"`, 1)
+		case strings.HasPrefix(system, "Methodology reviewer"):
+			answer = `{"findings":[],"support":[{"claim_id":1,"kind":"specialist_check","line":1,"quote":"anchor","check":"matched budget control","result":"equal compute","scope":"reported runs"}],"coverage":[{"status":"partial","check":"control checked, training not rerun"}]}`
 		case strings.HasPrefix(system, "Proof reviewer"):
-			answer = `{"findings":[{"claim":"anchor","severity":"major","line_refs":[1],"category":"math","evidence_type":"quote","status":"verified","evidence":"unchecked"}]}`
+			answer = `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[{"claim":"anchor","severity":"major","line_refs":[1],"category":"math","evidence_type":"quote","status":"verified","evidence":"unchecked"}]}`
 		case strings.HasPrefix(system, "Code-Forensics reviewer"), strings.HasPrefix(system, challenge):
 			http.Error(w, "bad request", 400)
 			return
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	})
-	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"anchor"}}, harness.Version{}, nil, nil)
-	if err != nil || len(traces) != 7 || len(a.Findings) != 1 || a.Findings[0].Status != "unresolved" || !strings.Contains(a.Findings[0].Evidence, "bad request") || a.Friction[0].Kind != "specialist_failure" || a.Friction[1].Kind != "verification_failure" {
+	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"anchor"}}, harness.Version{}, nil, Options{})
+	if err != nil || a.Synthesis.Rationales[0].CitedIDs[0] != "S1" || len(traces) != 7 || len(a.Findings) != 1 || a.Findings[0].Status != "unresolved" || !strings.Contains(a.Findings[0].Evidence, "bad request") || a.Friction[0].Kind != "specialist_failure" || a.Friction[1].Kind != "verification_failure" {
 		t.Fatal(err, a.Friction, a.Findings, len(traces))
 	}
 }
@@ -381,5 +393,231 @@ func TestRepairFinalToolCall(t *testing.T) {
 	_, steps, _, err := s.ask(t.Context(), client, "review", "input", &Artifact{}, d.parse)
 	if err != nil || steps != 0 || d.Outcome != "disproved" || d.Impact != "" {
 		t.Fatal(err, d)
+	}
+}
+
+func TestSharedReviewBudget(t *testing.T) {
+	var calls atomic.Int32
+	var stall atomic.Bool
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []llm.Message
+			Tools    json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		calls.Add(1)
+		answer, cost := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[]}`, 0.16
+		switch req.Messages[0].Content {
+		case mapPrompt:
+			answer, cost = validMap, 0.02
+		case synthesisPrompt:
+			if !strings.Contains(req.Messages[1].Content, "incomplete_checks") || !strings.Contains(req.Messages[1].Content, "confidence_limit") {
+				t.Error("missing budget impact")
+			}
+			if len(req.Tools) != 0 {
+				t.Error("offered tools when only final synthesis fits")
+			}
+			answer = validSynthesis
+			if stall.Load() {
+				answer = `{"unassessed_claims":[1],"basis":"The deadline prevented checking the premise.","verdict":null}`
+			}
+			cost = 0.15
+		default:
+			if stall.Load() {
+				<-r.Context().Done()
+				return
+			}
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":%f}}`, answer, cost)
+	})
+	var b Budget
+	b.Cost, b.Reserve.Cost, b.Concurrent, b.Seconds = 0.45, 0.20, 4, 30
+	b.Rounds.Synthesis = 3
+	b.Rounds.Proof, b.Rounds.Verifier, b.Rounds.Methodology = 1, 1, 1
+	run := func() (Artifact, error) {
+		a, _, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"anchor"}}, harness.Version{}, nil, Options{Settings: Settings{Budget: &b}})
+		return a, err
+	}
+	if _, err := run(); err == nil || calls.Load() != 0 {
+		t.Fatal("unpriced dispatch", err)
+	}
+	dir := filepath.Join(os.Getenv("HOME"), ".config", "m-croche")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	pin := fmt.Sprintf(`{"test":{"endpoint":%q,"key_env":"MCROCHE_API_KEY","input_usd_per_million":2,"output_usd_per_million":10}}`, os.Getenv("MCROCHE_API_BASE"))
+	if err := os.WriteFile(filepath.Join(dir, "endpoints.json"), []byte(pin), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	client, err = llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		a, err := run()
+		if err != nil || calls.Load() != int32(3*i) || len(a.Incomplete) != 3 || a.Synthesis == nil || a.Online.USD < .329 || a.Online.USD > .331 {
+			t.Fatal(err, calls.Load(), a.Incomplete, a.Online)
+		}
+	}
+
+	// Hold one slot until the work deadline. Queued assignments must never
+	// reach the provider. No verdict is possible without an audit.
+	stall.Store(true)
+	b.Cost, b.Concurrent, b.Seconds, b.Reserve.Seconds = 3, 1, 4, 3
+	a, err := run()
+	if err == nil || calls.Load() != 9 || len(a.Incomplete) != 4 || a.Synthesis != nil || a.SynthesisError == "" {
+		t.Fatal(err, calls.Load(), a.Incomplete)
+	}
+}
+
+func TestSupportScopeAndSource(t *testing.T) {
+	s := session{p: paper.Bundle{Lines: []string{"The control used 10 epochs."}}, executions: map[string]execution{
+		"calc":          {output: `{"check":"epochs","result":"10","scope":"one seed"}`},
+		"unrelated":     {args: `{"code":"print(len(log))"}`, output: `{"check":"rows","result":"10","scope":"one seed"}`},
+		"contradiction": {output: `{"check":"epochs","result":"9","scope":"one seed"}`},
+	}}
+	v := Support{Claim: 1, Line: 1, Quote: "10 epochs", Kind: "observation", Comparison: "The log measures completed epochs for one run.", Execution: "calc", Check: "epochs", Result: "10", Scope: "one seed"}
+	check := func(v Support) error {
+		return s.validateReport([]Support{v}, []Coverage{{Status: "completed", Check: "epochs"}}, 2, 1)
+	}
+	records := []Support{v, v, v}
+	records[1].Execution, records[1].Check = "unrelated", "rows"
+	records[1].Comparison = "Ten rows confirm ten epochs."
+	records[2].Execution, records[2].Result = "contradiction", "9"
+	records[2].Comparison = "Only nine epochs were completed."
+	if err := s.validateReport(records, []Coverage{{Status: "completed", Check: "epochs"}}, 2, 1); err != nil {
+		t.Fatal(err)
+	}
+	a := Artifact{Claims: ClaimMap{{Statement: s.p.Lines[0]}}}.withSpecialists([]Artifact{{Support: records}})
+	if len(a.Support) != 0 || len(a.Observations) != 3 {
+		t.Fatal("execution provenance alone earned credit", a.Support)
+	}
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		for _, want := range []string{s.p.Lines[0], records[1].Comparison, "print(len(log))", `\"result\":\"9\"`} {
+			if !strings.Contains(req.Messages[1].Content, want) {
+				t.Error("missing comparison evidence", want)
+			}
+		}
+		answer := `{"E1":{"reason":"The completed count agrees for this seed.","judgment":"independent_confirmation"},"E2":{"reason":"Multiple rows per epoch are possible.","judgment":"not_comparable"},"E3":{"reason":"The same measure falls short.","judgment":"counterevidence"}}`
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
+	})
+	s.redact = func(text string) string { return text }
+	if _, err := s.compareExecutions(t.Context(), client, &a); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Support) != 1 || a.Support[0].Kind != "independent_confirmation" || a.Support[0].ID != "E1" || a.Support[0].Scope != "one seed" ||
+		len(a.Observations) != 2 || a.Observations[0].Kind != "not_comparable" || a.Observations[0].Assessment == "" || a.Observations[1].Kind != "counterevidence" {
+		t.Fatal(a.Support, a.Observations)
+	}
+	for _, id := range []string{"E1", "E2", "E3"} {
+		_, err := a.parseSynthesis(strings.Replace(validSynthesis, "Claim 1", id, 1))
+		if (err != nil) != (id == "E2") {
+			t.Errorf("citation %s: %v", id, err)
+		}
+	}
+	for _, change := range []func(*Support){
+		func(v *Support) { v.Kind = "independent_confirmation" }, func(v *Support) { v.Comparison = "" },
+		func(v *Support) { v.Claim = 2 }, func(v *Support) { v.Claim = 0 }, func(v *Support) { v.Line = 2 },
+		func(v *Support) { v.Quote = "12 epochs" }, func(v *Support) { v.Execution = "unknown" },
+		func(v *Support) { v.Execution = "unrelated" }, func(v *Support) { v.Execution = "contradiction" }, func(v *Support) { v.Scope = "all seeds" },
+		func(v *Support) { v.Scope = " " }, func(v *Support) { v.Check = "" }, func(v *Support) { v.Result = strings.Repeat("x", 201) },
+	} {
+		invalid := v
+		change(&invalid)
+		if check(invalid) == nil {
+			t.Errorf("accepted invalid support %+v", invalid)
+		}
+	}
+}
+
+// The verifier sees the same local gap in both manuscripts. Only L3 sees
+// the dependency map alongside the verified finding and its own fresh read.
+func TestLemmaReach(t *testing.T) {
+	const lemma = "Lemma: divide by x to cancel x."
+	const core = "The main theorem uses only the lemma."
+	const auxiliary = "The main theorem follows independently by induction. Only the auxiliary bound uses the lemma."
+	for _, proof := range []string{core, auxiliary} {
+		t.Run(proof, func(t *testing.T) {
+			lines := []string{"x can be zero.", lemma, proof, "The experiment measures accuracy."}
+			client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+				var req struct{ Messages []llm.Message }
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					return
+				}
+				system, data := req.Messages[0].Content, req.Messages[1].Content
+				answer := `{"findings":[],"coverage":[{"check":"premises","status":"completed"}],"support":[]}`
+				switch {
+				case system == mapPrompt:
+					var m struct {
+						Claims        ClaimMap `json:"claims"`
+						Question      string   `json:"central_question"`
+						Contributions []string `json:"contributions"`
+					}
+					if !strings.Contains(data, "3: "+proof) {
+						t.Error("missing main proof")
+					}
+					m.Question = "Does the theorem hold?"
+					m.Contributions = []string{"theorem", "experiment"}
+					for _, name := range []string{"lemma", "main theorem", "auxiliary bound", "experiment"} {
+						m.Claims = append(m.Claims, Claim{Statement: name, Type: "other", Targets: []string{"proof"}, Premises: []string{"domain"}, Question: "Check " + name, DependsOn: []int{}, Independent: []string{}})
+					}
+					if strings.Contains(data, core) {
+						m.Claims[1].DependsOn = []int{1}
+					} else {
+						m.Claims[2].DependsOn = []int{1}
+						m.Claims[1].Independent = []string{"L3 induction"}
+					}
+					raw, _ := json.Marshal(m)
+					answer = string(raw)
+				case strings.HasPrefix(system, "Proof reviewer"):
+					if !strings.Contains(data, "dependent claims") || !strings.Contains(data, "Does the theorem hold?") {
+						t.Error("missing whole argument")
+					}
+					answer = fmt.Sprintf(`{"findings":[{"claim_id":1,"claim":%q,"line_refs":[2],"category":"math","severity":"major","status":"verified","evidence_type":"quote","evidence":"zero allowed"}],"support":[],"coverage":[{"status":"completed","check":"division"}]}`, lemma)
+				case strings.HasPrefix(system, challenge), system == synthesisPrompt:
+					if len(req.Messages) == 2 {
+						fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"read","type":"function","function":{"name":"read_lines","arguments":"{\"start\":1,\"end\":4}"}}]}}]}`)
+						return
+					}
+					read := req.Messages[3].Content
+					if !strings.Contains(read, lemma) || !strings.Contains(read, proof) {
+						t.Error("missing primary evidence")
+					}
+					if system != synthesisPrompt {
+						answer = `{"outcome":"verified","impact":"substantive","reason":"Division by zero is undefined.","remaining_failure":"The lemma is unsupported."}`
+						break
+					}
+					var in synthesisInput
+					if err := json.Unmarshal([]byte(data), &in); err != nil || len(in.Substantive) != 1 || len(in.Claims) != 4 {
+						t.Error("missing verification or map", err)
+						return
+					}
+					lost, survives := "auxiliary bound", "main theorem survives by induction"
+					if len(in.Claims[1].DependsOn) > 0 && strings.Contains(read, core) {
+						lost, survives = "main proof unsupported", "experiment"
+					}
+					answer = strings.NewReplacer("Bound fails", lost, "Separate evidence", survives, `"Claim 1"`, `"Claim 4"`).Replace(majorSynthesis)
+				}
+				fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
+			})
+			a, _, err := Run(t.Context(), client, paper.Bundle{Lines: lines}, harness.Version{}, nil, Options{})
+			if err != nil || len(a.Findings) != 1 || a.Findings[0].Status != "verified" || len(a.Synthesis.Consequences) != 1 {
+				t.Fatal(err, a.Findings)
+			}
+			impact := a.Synthesis.Consequences[0]
+			if (impact.Lost.Reason == "main proof unsupported") != (proof == core) || (impact.Survives.Reason == "main theorem survives by induction") != (proof == auxiliary) {
+				t.Fatal(impact)
+			}
+		})
 	}
 }

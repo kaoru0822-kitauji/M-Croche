@@ -26,6 +26,19 @@ func render(path, out string) error {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Review of %s\n\n%s · %s\n\n", html.EscapeString(a.Title), a.ID, a.Version)
+	if a.SynthesisError != "" {
+		fmt.Fprintf(&b, "## Partial assessment\n\n%s\n\n", html.EscapeString(a.SynthesisError))
+	}
+	if a.Basis != "" {
+		fmt.Fprintf(&b, "## Basis for judgment\n\n%s\n\n", html.EscapeString(a.Basis))
+	}
+	if len(a.Incomplete) > 0 {
+		fmt.Fprintf(&b, "## Incomplete checks\n\n%s\n\n", a.ConfidenceLimit)
+		for _, item := range a.Incomplete {
+			fmt.Fprintf(&b, "- %s (%s)\n", html.EscapeString(item.Check), html.EscapeString(item.Reason))
+		}
+		b.WriteByte('\n')
+	}
 	if assessment := a.Synthesis; assessment != nil {
 		b.WriteString("## Overall Assessment & Scores\n\n")
 		fmt.Fprintf(&b, "%s\n\n", html.EscapeString(assessment.Summary))
@@ -34,8 +47,41 @@ func render(path, out string) error {
 		fmt.Fprintf(&b, "| Soundness | %d/4 |\n| Presentation | %d/4 |\n| Originality | %d/4 |\n| Significance | %d/4 |\n", s.Soundness, s.Presentation, s.Originality, s.Significance)
 		fmt.Fprintf(&b, "| Overall | %d/10 |\n| Confidence | %d/5 |\n| Recommendation | %s |\n\n", s.Overall, s.Confidence, html.EscapeString(s.Recommendation))
 		fmt.Fprintf(&b, "### L3 Synthesis\n\n%s\n\n### Rationales\n\n", html.EscapeString(assessment.Taste))
+		for _, r := range assessment.GraphNovelty {
+			fmt.Fprintf(&b, "Graph-based novelty — %s (%s)\n\n", html.EscapeString(r.Reason), html.EscapeString(strings.Join(r.CitedIDs, ", ")))
+		}
+		for _, v := range assessment.Consequences {
+			fmt.Fprintf(&b, "#### %s\n\nLoses support — %s (%s)\n\nRemains defensible — %s (%s)\n\n", v.Finding, html.EscapeString(v.Lost.Reason), html.EscapeString(strings.Join(v.Lost.CitedIDs, ", ")), html.EscapeString(v.Survives.Reason), html.EscapeString(strings.Join(v.Survives.CitedIDs, ", ")))
+		}
+		for _, r := range assessment.Unresolved {
+			fmt.Fprintf(&b, "Unresolved — %s (%s)\n\n", html.EscapeString(r.Reason), html.EscapeString(strings.Join(r.CitedIDs, ", ")))
+		}
 		for _, r := range assessment.Rationales {
 			fmt.Fprintf(&b, "- %s (%s)\n", html.EscapeString(r.Reason), html.EscapeString(strings.Join(r.CitedIDs, ", ")))
+		}
+		b.WriteByte('\n')
+	}
+	if len(a.Relations) > 0 {
+		b.WriteString("## FieldGraph sources\n\n")
+		for _, v := range a.Relations {
+			fmt.Fprintf(&b, "- %s · %s (%s) %s %s (%s) — “%s”\n", v.Citation, html.EscapeString(v.From), v.FromDate, v.Relation, html.EscapeString(v.To), v.SourceDate, html.EscapeString(v.Quote))
+		}
+		b.WriteByte('\n')
+	}
+	if evidence := slices.Concat(a.Support, a.Observations); len(evidence) > 0 {
+		b.WriteString("## Evidence\n\n")
+		for _, v := range evidence {
+			fmt.Fprintf(&b, "- %s · Claim %d · %s (%s, line %d) — %s. %s (%s)\n", v.ID, v.Claim, html.EscapeString(v.Kind), html.EscapeString(v.Reviewer), v.Line, html.EscapeString(v.Check), html.EscapeString(v.Result), html.EscapeString(v.Scope))
+			if v.Execution != "" {
+				fmt.Fprintf(&b, "  - Execution %s — %s\n  - Specialist — %s\n  - L3 — %s\n", html.EscapeString(v.Execution), html.EscapeString(v.Output), html.EscapeString(v.Comparison), html.EscapeString(v.Assessment))
+			}
+		}
+		b.WriteByte('\n')
+	}
+	if len(a.Coverage) > 0 {
+		b.WriteString("## Audit coverage\n\n")
+		for _, v := range a.Coverage {
+			fmt.Fprintf(&b, "- %s · %s — %s\n", html.EscapeString(v.Reviewer), html.EscapeString(v.Status), html.EscapeString(v.Check))
 		}
 		b.WriteByte('\n')
 	}

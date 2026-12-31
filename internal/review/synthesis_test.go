@@ -12,11 +12,18 @@ import (
 	"github.com/Mila/M-Croche/internal/paper"
 )
 
-const validSynthesis = `{"summary":"A proposed mechanism","taste":"Its scope exceeds the evidence.","scores":{"soundness":1,"presentation":4,"originality":3,"significance":2,"overall":4,"confidence":5,"recommendation":"Weak Reject"},"rationales":[{"reason":"The premise is unsupported.","cited_ids":["Claim 1"]}]}`
+const validVerdict = `{"summary":"A proposed mechanism","taste":"Its scope exceeds the evidence.","scores":{"soundness":1,"presentation":4,"originality":3,"significance":2,"overall":4,"confidence":5,"recommendation":"Weak Reject"},"rationales":[{"reason":"The premise is unsupported.","cited_ids":["Claim 1"]}]}`
+
+func judgmentWith(verdict string) string {
+	return `{"unassessed_claims":[],"basis":"The premise was checked against the proof.","verdict":` + verdict + `}`
+}
+
+var validSynthesis = judgmentWith(validVerdict)
+var majorSynthesis = judgmentWith(`{"consequences":[{"finding_id":"F1","loses_support":{"reason":"Bound fails","cited_ids":["F1"]},"remains_defensible":{"reason":"Separate evidence","cited_ids":["Claim 1"]}}],` + validVerdict[1:])
 
 func TestSynthesisSchema(t *testing.T) {
-	a := Artifact{Claims: ClaimMap{{}, {}}, Findings: []harness.Finding{{ID: "F1", Status: "verified"}, {ID: "F2", Status: "unresolved"}}, Clarity: []harness.Finding{{ID: "Q1", Status: "clarity"}}, PriorIDs: []string{"prior-id"}}
-	grounded := strings.Replace(validSynthesis, `"Claim 1"`, `"Claim 2","F1","F2","Q1","prior-id"`, 1)
+	a := Artifact{Support: []Support{{ID: "S1"}}, Claims: ClaimMap{{}, {}}, Findings: []harness.Finding{{ID: "F1", Status: "verified"}, {ID: "F2", Status: "unresolved"}}, Clarity: []harness.Finding{{ID: "Q1", Status: "clarity"}}, PriorIDs: []string{"prior-id"}}
+	grounded := strings.Replace(validSynthesis, `"Claim 1"`, `"Claim 2","F1","F2","Q1","prior-id","S1"`, 1)
 	if _, err := a.parseSynthesis(grounded); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +48,7 @@ func TestSynthesisSchema(t *testing.T) {
 		}
 	}
 	for _, change := range [][2]string{
-		{`"Claim 1"`, `"F1","F3"`}, {`"Claim 1"`, `"Q2"`}, {`"Claim 1"`, `"Claim 3"`},
+		{`"Claim 1"`, `"F1","F3"`}, {`"Claim 1"`, `"S2"`}, {`"Claim 1"`, `"Q2"`}, {`"Claim 1"`, `"Claim 3"`},
 		{`"Claim 1"`, `"prior-id","unknown"`}, {`"Claim 1"`, ""}, {"Weak Reject", "Perhaps"}, {"Weak Reject", "Reject"},
 		{"A proposed mechanism", " "}, {"Its scope exceeds the evidence.", ""}, {"The premise is unsupported.", " "},
 		{`"rationales":[{"reason":"The premise is unsupported.","cited_ids":["Claim 1"]}]`, `"rationales":[]`},
@@ -66,8 +73,8 @@ func TestSynthesisRepair(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				if len(req.Tools) != 0 || req.Messages[0].Content != synthesisPrompt {
-					t.Error("expected tool-free synthesis")
+				if (len(req.Tools) > 0) != (len(req.Messages) == 2) || req.Messages[0].Content != synthesisPrompt {
+					t.Error("missing manuscript tools")
 				}
 				data := req.Messages[1].Content
 				for _, private := range []string{"Author Name", "private line", "hidden decision", "private file", "paper-id"} {
@@ -137,7 +144,7 @@ func TestBalancedSynthesis(t *testing.T) {
 			return
 		}
 		system, data := req.Messages[0].Content, req.Messages[1].Content
-		answer := validSynthesis
+		answer := majorSynthesis
 		if system == mapPrompt {
 			if !strings.Contains(data, "4: We establish") {
 				t.Error("missing abstract in claim map")
@@ -168,7 +175,7 @@ func TestBalancedSynthesis(t *testing.T) {
 			if v.Verified != 1 || v.Disproved != 2 || v.Unresolved != 1 || v.Clarity != 1 || len(v.ByClaim) != 1 || v.ByClaim[1]["disproved"] != 2 || v.ByClaim[1]["substantive"] != 1 || len(v.ByClaim[1]) != 2 {
 				t.Error("unexpected counts", v)
 			}
-			for _, term := range []string{"paper_strengths", "contribution_type", "verification_summary", "root cause", "fatal", "localized_fixable", "Confidence only", "conceptual departure"} {
+			for _, term := range []string{"paper_strengths", "contribution_type", "verification_summary", "root cause", "fatal", "localized_fixable", "conceptual departure"} {
 				if !strings.Contains(system, term) {
 					t.Error("missing calibration", term)
 				}
@@ -192,7 +199,7 @@ func TestBalancedSynthesis(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := Artifact{Title: p.Title, Findings: []harness.Finding{{Status: "verified", Core: 1, CheckID: "check", Impact: "substantive"}, {Status: "unresolved"}}, Clarity: []harness.Finding{{Status: "clarity"}}, Verification: []Decision{
+	a := Artifact{Title: p.Title, Findings: []harness.Finding{{ID: "F1", Status: "verified", Core: 1, CheckID: "check", Impact: "substantive"}, {Status: "unresolved"}}, Clarity: []harness.Finding{{Status: "clarity"}}, Verification: []Decision{
 		{Outcome: "verified", Core: 1}, {Outcome: "verified", Core: 1}, {Outcome: "disproved", Core: 1, Reason: "private decision"}, {Outcome: "disproved", Core: 1},
 		{Outcome: "unresolved"}, {Outcome: "clarity"}, {Outcome: "dropped", Core: 1},
 	}}
@@ -210,7 +217,7 @@ func TestBalancedSynthesis(t *testing.T) {
 func TestScoreAnchors(t *testing.T) {
 	for _, anchor := range []string{
 		"Originality (1–4)", "overturning assumptions", "Presentation (1–4)", "minor omissions",
-		"Disproved attacks were cleared", "failed_checks and missing comparisons affect Confidence only",
+		"Disproved attacks do not confirm claims", "failed_checks and missing comparisons are not established defects",
 		"independent verified integrity defects", "apply Soundness 1–2 and Overall 2–3 even when independent results survive", "Exclude localized_fixable", "demonstrated dependencies",
 		"verified fatal finding invalidates a central claim", "all central claims remain plausible", "1 fatal flaw", "3 solid core", "4 rigorous and well-supported",
 		"2 narrow", "3 solid sub-area advance", "4 field-shifting insight",
@@ -294,5 +301,60 @@ func TestBlindHeadinglessAbstract(t *testing.T) {
 	s := session{p: blind}
 	if start != 5 || end != 6 || blind.Lines[2] != "" || len(blind.Sections) != 1 || !strings.Contains(s.brief(), "5: We establish") || !strings.Contains(s.synthesisInput(&Artifact{}).Abstract, "It improves the bound.") {
 		t.Fatal(blind.Lines, start, end)
+	}
+}
+
+func TestManuscriptOnlySynthesis(t *testing.T) {
+	var calls int
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []llm.Message
+			Tools    []llm.Call
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		calls++
+		if calls == 1 {
+			var names []string
+			for _, v := range req.Tools {
+				names = append(names, v.Function.Name)
+			}
+			if strings.Join(names, ",") != "read_section,read_lines,search_text" {
+				t.Error(names)
+			}
+			raw, _ := json.Marshal([]llm.Call{toolCall("a", "read_lines", `{"file":"code/private"}`), toolCall("b", "run_python", `{}`), toolCall("c", "read_section", `{"title":"Results"}`)})
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":%s}}]}`, raw)
+			return
+		}
+		if len(req.Tools) != 0 || req.Messages[3].Content != "manuscript only" || req.Messages[4].Content != "tool unavailable" || !strings.Contains(req.Messages[5].Content, "1: result") {
+			t.Error("tool restriction failed")
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, judgmentWith(`{"unresolved":[{"reason":"new question","cited_ids":["Claim 1"]}],`+validVerdict[1:]))
+	})
+	s, err := newSession(paper.Bundle{Lines: []string{"result"}, Sections: []paper.Section{{Title: "Results", Start: 1, End: 1}}}, client, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.budget = &Budget{}
+	s.budget.Rounds.Synthesis = 1
+	s.files["code/private"] = "hidden"
+	a := Artifact{Claims: ClaimMap{{}}}
+	if _, err = s.synthesize(t.Context(), client, &a); err != nil || calls != 2 || len(a.Synthesis.Unresolved) != 1 || len(a.Findings) != 0 {
+		t.Fatal(err, a.Synthesis)
+	}
+}
+
+func TestLeadReadingAndDependencies(t *testing.T) {
+	s := session{p: paper.Bundle{Title: "Work", Lines: []string{"first", strings.Repeat("x", 100), "last"}, Sections: []paper.Section{{Start: 3, End: 3}}}}
+	text, omitted := s.leadText(50)
+	if len(text) > 50 || !strings.Contains(text, "1: first") || !strings.Contains(text, "3: last") || len(omitted) != 1 || omitted[0] != (LineRange{2, 2}) {
+		t.Fatal(text, omitted)
+	}
+	for _, c := range []ClaimMap{{{DependsOn: []int{2}}}, {{DependsOn: []int{2}}, {DependsOn: []int{1}}}} {
+		if c.dependencies() == nil {
+			t.Fatal("accepted invalid dependency", c)
+		}
 	}
 }

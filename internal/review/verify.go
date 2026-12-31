@@ -303,6 +303,7 @@ type verification struct {
 	d        Decision
 	friction []Friction
 	steps    int
+	limit    error
 }
 
 type verifier struct {
@@ -348,6 +349,9 @@ func (v *verifier) submit(findings []harness.Finding) {
 		}
 		v.pool.submit(func(ctx context.Context) {
 			if err := v.check(ctx, f, raw, r); err != nil {
+				if exhausted(ctx, err) {
+					r.limit = err
+				}
 				r.d = Decision{Claim: f.Claim, Track: track(f.Category), Core: f.Core, Outcome: "failed", Reason: "Verification failed: " + err.Error()}
 				r.friction = append(r.friction, Friction{"verification_failure", f.Category, r.d.Reason, r.steps})
 				return
@@ -399,7 +403,7 @@ func (v *verifier) finish(a *Artifact, traces *[]Trace) error {
 		a.Online.Add(r.tr.Usage)
 		a.Friction = append(a.Friction, r.friction...)
 	}
-	if err != nil {
+	if err != nil && err != errTime {
 		return err
 	}
 	log.Printf("verifier done (%d checked)", v.done.Load())
@@ -417,6 +421,13 @@ func (v *verifier) finish(a *Artifact, traces *[]Trace) error {
 		}
 		r := v.results[key]
 		d := r.d
+		if d.Outcome == "" && err == errTime {
+			r.limit = err
+			d = Decision{Claim: f.Claim, Track: f.Track, Core: f.Core, Outcome: "failed", Reason: err.Error()}
+		}
+		if r.limit != nil {
+			a.incomplete("Verification: "+f.Claim, r.limit)
+		}
 		a.Verification = append(a.Verification, d)
 		if d.Outcome == "dropped" {
 			continue

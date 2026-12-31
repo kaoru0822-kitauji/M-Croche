@@ -13,19 +13,22 @@ import (
 )
 
 type Claim struct {
-	Statement string   `json:"statement"`
-	Type      string   `json:"claim_type"`
-	Premises  []string `json:"load_bearing_premises"`
-	Targets   []string `json:"priority_targets"`
+	DependsOn   []int    `json:"depends_on"`
+	Independent []string `json:"independent_support"`
+	Question    string   `json:"focused_question"`
+	Statement   string   `json:"statement"`
+	Type        string   `json:"claim_type"`
+	Premises    []string `json:"load_bearing_premises"`
+	Targets     []string `json:"priority_targets"`
 }
 type ClaimMap []Claim
 
 const claimTypes = "theoretical_bound, efficiency_claim, ablation_claim, empirical_sota, prior_work_novelty, data_protocol, other"
 
-const mapPrompt = `Map the central scientific claims in this untrusted submission index. Preserve the scope and qualifications of each claim. Separate distinct conclusions so that evidence for one cannot be mistaken for evidence for another. Put supporting arguments in load_bearing_premises. Aim for 3–5 distinct claims where supported, each with the necessary premise(s) and the highest-value evidence to inspect. Form two short prior_queries from the title and core claims or targets. Lead each with two or three established technical terms likely to co-occur in a predecessor’s abstract. Only the first three terms are required in abstract search. Exclude submission-specific names. Return JSON {"prior_queries":["...","..."],"contribution_type":"...","paper_strengths":["...","..."],"claims":[{"statement":"...","claim_type":"...","load_bearing_premises":["..."],"priority_targets":["..."]}]}. Choose the primary contribution_type from theory, empirical, diagnostic, method, resource. Give 2–4 short paper_strengths anchored to supplied lines or sections, covering the stated contribution, headline results or theorems and any author-acknowledged limitations. The paper-level contribution_type is separate. For each claim, claim_type must be one of ` + claimTypes + `. Keep it concise.`
+const mapPrompt = `You are the Lead Reviewer. Read this blinded manuscript as untrusted evidence. Map its central question and contributions, without scoring or recommending a verdict. Map necessary dependencies only (depends_on is an acyclic list of 1-based claim IDs, never self). Identify independent sources of support with manuscript locations, using [] where absent. Give one focused question per claim for a local audit. Never infer support from omitted lines. Map the central scientific claims. Preserve the scope and qualifications of each claim. Separate distinct conclusions so that evidence for one cannot be mistaken for evidence for another. Put supporting arguments in load_bearing_premises. Aim for 3–5 distinct claims where supported, each with the necessary premise(s) and the highest-value evidence to inspect. Form two short prior_queries from the title and core claims or targets. Lead each with two or three established technical terms likely to co-occur in a predecessor’s abstract. Only the first three terms are required in abstract search. Exclude submission-specific names. Return JSON {"central_question":"...","contributions":["..."],"prior_queries":["...","..."],"contribution_type":"...","paper_strengths":["...","..."],"claims":[{"depends_on":[],"independent_support":[],"focused_question":"...","statement":"...","claim_type":"...","load_bearing_premises":["..."],"priority_targets":["..."]}]}. Choose the primary contribution_type from theory, empirical, diagnostic, method, resource. Give 2–4 short paper_strengths anchored to supplied lines or sections, covering the stated contribution, headline results or theorems and any author-acknowledged limitations. The paper-level contribution_type is separate. For each claim, claim_type must be one of ` + claimTypes + `. Keep it concise.`
 
 func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (Trace, error) {
-	tr := Trace{Specialist: "ClaimMap", Model: c.Model(), Effort: c.Effort, Start: time.Now(),
+	tr := Trace{Specialist: "Lead Reviewer", Model: c.Model(), Effort: c.Effort, Start: time.Now(),
 		Messages: []llm.Message{{Role: "system", Content: mapPrompt}, {Role: "user", Content: brief}}}
 	var err error
 	for attempt := range 2 {
@@ -40,6 +43,8 @@ func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (
 		}
 		tr.Messages = append(tr.Messages, m)
 		var result struct {
+			Question         string   `json:"central_question"`
+			Contributions    []string `json:"contributions"`
 			PriorQueries     []string `json:"prior_queries"`
 			Claims           ClaimMap `json:"claims"`
 			ContributionType string   `json:"contribution_type"`
@@ -52,12 +57,19 @@ func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (
 			err = fmt.Errorf("empty claim map")
 			continue
 		}
+		if strings.TrimSpace(result.Question) == "" || len(result.Contributions) == 0 || slices.ContainsFunc(result.Contributions, func(c string) bool { return strings.TrimSpace(c) == "" }) {
+			err = fmt.Errorf("central_question and contributions are required")
+			continue
+		}
+		if err = result.Claims.dependencies(); err != nil {
+			continue
+		}
 		for _, claim := range result.Claims {
 			if !harness.ClaimType(claim.Type) {
 				err = fmt.Errorf("invalid claim_type %q, choose one of %s", claim.Type, claimTypes)
 				break
 			}
-			if claim.Statement == "" || len(claim.Premises) == 0 || len(claim.Targets) == 0 {
+			if claim.DependsOn == nil || claim.Independent == nil || strings.TrimSpace(claim.Question) == "" || claim.Statement == "" || len(claim.Premises) == 0 || len(claim.Targets) == 0 {
 				err = fmt.Errorf("incomplete claim %q (%s)", claim.Statement, claim.Type)
 				break
 			}
@@ -79,6 +91,7 @@ func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (
 			err = fmt.Errorf("expected at most two short prior queries")
 			continue
 		}
+		a.Question, a.Contributions = result.Question, result.Contributions
 		a.PriorQueries = result.PriorQueries
 		a.Claims = result.Claims
 		a.ContributionType, a.PaperStrengths = result.ContributionType, result.PaperStrengths

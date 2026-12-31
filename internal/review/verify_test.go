@@ -129,7 +129,7 @@ func TestExecutedDiscovery(t *testing.T) {
 		if req.Messages[3].Content != "" {
 			t.Error("missing computation")
 		}
-		answer := `{"findings":[{"category":"math","line_refs":[1],"claim":"3+4=6","severity":"major","evidence":"sum is seven","evidence_type":"code_rerun","status":"verified"}]}`
+		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[{"category":"math","line_refs":[1],"claim":"3+4=6","severity":"major","evidence":"sum is seven","evidence_type":"code_rerun","status":"verified"}]}`
 		if strings.Contains(req.Messages[0].Content, "skeptical verifier") {
 			answer = `{"outcome":"verified","impact":"substantive","remaining_failure":"The reported total is unsupported.","reason":"The recomputation contradicts line 1."}`
 		}
@@ -144,7 +144,7 @@ func TestExecutedDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := session{p: paper.Bundle{Lines: []string{"3+4=6"}}, python: true}
-	a, _, err := s.specialist(t.Context(), client, "Proof", s.brief())
+	a, _, err := s.specialist(t.Context(), client, "Proof", s.brief(), 1, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

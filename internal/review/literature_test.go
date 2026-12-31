@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Mila/M-Croche/internal/graph"
+	"github.com/Mila/M-Croche/internal/harness"
 	"github.com/Mila/M-Croche/internal/llm"
 	"github.com/Mila/M-Croche/internal/paper"
 )
@@ -144,5 +145,84 @@ func TestExternalPriorDossier(t *testing.T) {
 	refs := []graph.Node{{ID: "reference", Title: "Reference", Text: "Reference\nMemory routing.", PubDate: "2023-01-01"}}
 	if _, err := s.literature(t.Context(), client, &offline, refs); err != nil || calls != 3 || len(offline.PriorIDs) != 2 || len(offline.Comparisons) != 1 || offline.Comparisons[0] != a.Comparisons[0] {
 		t.Fatal(offline.PriorIDs, calls, err)
+	}
+}
+
+func TestSynthesisFieldGraphCutoff(t *testing.T) {
+	g, err := graph.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Offline = true
+	p := paper.Bundle{ID: "submission", Title: "trial", Date: "2024-01-01", Lines: []string{"trial"}}
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		system, data := req.Messages[0].Content, req.Messages[1].Content
+		if strings.Contains(data, "future") || strings.Contains(data, "same-day") {
+			t.Error("temporal leak", data)
+		}
+		answer := `{"findings":[],"support":[],"coverage":[{"status":"completed","check":"reviewed"}]}`
+		switch {
+		case system == mapPrompt:
+			answer = validMap
+		case system == historian:
+			answer = `{"timeline":"trial","baseline_audit":"control","characterization":"related","comparisons":[{"source":"prior","relation":"extends","prior_line":1,"claim_id":1,"reason":"earlier trial"}]}`
+		case system == synthesisPrompt:
+			if strings.Contains(data, `"field_graph"`) {
+				t.Error("unexpected graph")
+			}
+			answer = validSynthesis
+		case strings.HasPrefix(system, synthesisPrompt):
+			var in synthesisInput
+			if err := json.Unmarshal([]byte(data), &in); err != nil || len(in.Relations) != 1 || in.Relations[0].Quote != "trial control" || in.Relations[0].SourceDate != "2021-01-01" || in.Relations[0].FromDate != "2022-01-01" {
+				t.Error("missing dated evidence", err, in.Relations)
+			}
+			answer = judgmentWith(`{"graph_novelty":[{"reason":"Control predates the submission","cited_ids":["G1"]}],` + validVerdict[1:])
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
+	})
+	run := func(enabled bool) Artifact {
+		a, _, err := Run(t.Context(), client, p, harness.Version{}, g, Options{Settings: Settings{FieldGraph: enabled}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	if a := run(true); a.Synthesis == nil || len(a.Relations) != 0 {
+		t.Fatal("empty graph")
+	}
+	for _, n := range []graph.Node{
+		{ID: "prior", PubDate: "2021-01-01", Text: "trial control"},
+		{ID: "neighbor", PubDate: "2022-01-01", Text: "new protocol"},
+		{ID: "future", PubDate: "2025-01-01", Text: "future change"},
+	} {
+		if err := g.Remember(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edge := graph.Edge{ID: "valid", From: "neighbor", To: "prior", Relation: "extends", SourceDate: "2021-01-01", Quote: "trial control"}
+	if err := g.Append("2023-01-01", edge); err != nil {
+		t.Fatal(err)
+	}
+	edge.ID = "same-day"
+	if err := g.Append(p.Date, edge); err != nil {
+		t.Fatal(err)
+	}
+	edge.ID, edge.From = "future-edge", "future"
+	if err := g.Append("2025-02-01", edge); err != nil {
+		t.Fatal(err)
+	}
+	off, on := run(false), run(true)
+	if len(off.Relations) != 0 || len(off.Comparisons) != 1 || len(on.Comparisons) != 1 || on.Comparisons[0] != off.Comparisons[0] || len(on.Synthesis.GraphNovelty) != 1 {
+		t.Fatal(off.Comparisons, on.Comparisons, on.Relations)
+	}
+	for _, raw := range []string{validSynthesis, judgmentWith(`{"graph_novelty":[{"reason":"unsourced","cited_ids":[]}],` + validVerdict[1:]), judgmentWith(`{"graph_novelty":[{"reason":"unknown","cited_ids":["G2"]}],` + validVerdict[1:])} {
+		if _, err := on.parseSynthesis(raw); err == nil {
+			t.Error("accepted unsourced novelty")
+		}
 	}
 }

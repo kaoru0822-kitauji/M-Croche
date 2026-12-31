@@ -27,7 +27,7 @@ Every proposed update must pass an independent **gate** before it is promoted to
 
 ![M-Croche Architecture](assets/architecture.png)
 
-- **Panel A — Single-Submission L1/L2/L3 Review Pipeline:** Blind ingestion (raw `.tex`/PDF + `code/` + deterministic seed checks) feeds `ClaimMap` in parallel with temporally filtered prior-work discovery (`pub_date < sub_date`). `Historian & Baseline Scout` mounts dated priors into a `Domain & Baseline Dossier` and line-anchored `Comparisons`. Three L1 specialists (`Proof`, `Code-Forensics`, `Literature`) and $K$ claim-sharded L2 `Methodology` auditors stream candidates into a 12-way verification pool (`Track A: Skeptical Verifier` + `Track B: Anti-Nitpick Critic`), followed by a single tool-free `L3 Synthesis` verdict grounded strictly in verified finding IDs.
+- **Panel A — Single-Submission L1/L2/L3 Review Pipeline:** Blind ingestion (raw `.tex`/PDF + `code/` + deterministic seed checks) feeds `ClaimMap` in parallel with temporally filtered prior-work discovery (`pub_date < sub_date`). `Historian & Baseline Scout` mounts dated priors into a `Domain & Baseline Dossier` and line-anchored `Comparisons`. Three L1 specialists (`Proof`, `Code-Forensics`, `Literature`) and $K$ claim-sharded L2 `Methodology` auditors stream candidates into a 12-way verification pool (`Track A: Skeptical Verifier` + `Track B: Anti-Nitpick Critic`), followed by an `L3 Synthesis` verdict with read-only manuscript inspection and validated evidence citations.
 - **Panel B — Dual-Loop Gated Self-Evolution:** The **Fast Loop** learns per submission from sanitized observable process friction (`evolve.Sanitize`) without expert labels; the **Slow Loop** incorporates periodic blind expert audits and `check_ledger.json` false-alarm tracking. Both loops promote updates through the same multi-axis adoption gate, while `internal/eval` remains physically isolated behind a static one-way import barrier.
 
 ---
@@ -119,6 +119,42 @@ Alternatively, set `MCROCHE_API_BASE` and `MCROCHE_API_KEY` directly in the envi
 .local/bin/m-croche eval --run runs/full --labels testdata/real_labels.json
 .local/bin/m-croche eval --compare runs/frozen,runs/full,runs/ungated --labels testdata/stage2_labels.json
 ```
+
+---
+
+## Whole-paper review
+
+The Lead Reviewer maps contributions and dependencies from the blinded manuscript. The review records omitted line ranges, specialist coverage and anchored support. L3 can inspect manuscript text for up to three tool rounds by default. It cites what each major finding weakens and what survives. Newly raised objections remain unresolved.
+
+A specialist reports a calculation as an observation and explains how the measurement compares with the manuscript’s prediction. When there are observations, L3 compares them in one call using the passages, code and actual outputs. This call uses the ordinary budget and leaves the final synthesis reserve intact. Only a reproduction within the tested scope earns independent confirmation. The review keeps counterevidence and uninformative observations with L3’s reasoning.
+
+L3 explains which conclusions the panel tested and whether unfinished work could change the recommendation. Missing experiments limit what the submitted paper establishes. When the panel has left decisive work undone, the partial review retains that explanation and has no verdict.
+
+Use `--l3-field-graph` with `review` or `stream` to include up to three relevant, verified relations from the run’s graph. Both papers, the quote source and the edge recording must predate submission. Each graph-based novelty judgment cites a dated relation. Without eligible edges the ordinary historian comparisons are unchanged.
+
+## Per-paper review budgets
+
+Pass `--budget budget.yaml` to `review` or `stream`. Each new paper starts a fresh account. Without the flag, the existing role and process limits apply with no shared dollar or wall-time cap. The accepted YAML subset requires all fields below, two-space nesting and plain nonnegative decimal numbers. Only costs accept fractions.
+
+```yaml
+max_cost_usd: 3.00
+max_wall_time_seconds: 1200
+max_concurrent_calls: 8
+synthesis_reserve:
+  cost_usd: 0.45
+  seconds: 120
+max_tool_rounds:
+  proof: 20
+  methodology: 10
+  verifier: 10
+  synthesis: 3
+```
+
+All review endpoints need positive input and output prices when budgeting. Each request, including retries, reserves an estimate based on serialized bytes divided by three and the full completion cap. The account settles at the provider's reported cost or reported tokens times configured prices. HTTP 200 responses without usable usage retain their estimate. Rejected requests without reported usage release it. Actual charges can exceed an estimate. The limit governs dispatch and cannot cap a provider's invoice.
+
+Only L3 can use the reserved time and money. Before inspecting the manuscript, L3 budgets for the next response including the expanded conversation. It keeps at least half the remaining time and the configured reserve window for the final response.
+
+A review without a verdict stays under `partial/` and cannot serve as a checkpoint. The review records the budget and graph setting. Changing either requires a new `--out` directory. Offline evolution is outside the review budget.
 
 ---
 

@@ -40,15 +40,18 @@ func TestResume(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		answer := `{"findings":[],"claims":[{"statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}]}`
+		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[],"claims":[{"depends_on":[],"independent_support":[],"focused_question":"Which control?","statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}],"central_question":"Does it work?","contributions":["Result"]}`
 		if strings.Contains(req.Messages[0].Content, "cited_ids") {
-			answer = `{"summary":"Review","taste":"Limited support","scores":{"soundness":2,"presentation":3,"originality":2,"significance":2,"overall":4,"confidence":3,"recommendation":"Weak Reject"},"rationales":[{"reason":"Evidence is limited","cited_ids":["Claim 1"]}]}`
+			answer = `{"basis":"The assigned control was checked.","unassessed_claims":[],"verdict":{"summary":"Review","taste":"Limited support","scores":{"soundness":2,"presentation":3,"originality":2,"significance":2,"overall":4,"confidence":3,"recommendation":"Weak Reject"},"rationales":[{"reason":"Evidence is limited","cited_ids":["Claim 1"]}]}}`
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":11}}`, answer)
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("MCROCHE_API_BASE", server.URL)
+	pin := map[string]any{"endpoint": server.URL, "key_env": "MCROCHE_API_KEY", "input_usd_per_million": 2, "output_usd_per_million": 10}
+	if err := store.JSON(filepath.Join(os.Getenv("HOME"), ".config", "m-croche", "endpoints.json"), map[string]any{"test": pin}); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("MCROCHE_API_KEY", "test")
 	client, err := llm.New("test")
 	if err != nil {
@@ -56,6 +59,9 @@ func TestResume(t *testing.T) {
 	}
 	root := t.TempDir()
 	cfg := Config{Root: root, Block: 2, Reviewer: client, Evolver: client, Offline: true}
+	budget := review.Budget{Cost: 3, Seconds: 60, Concurrent: 4}
+	budget.Rounds.Proof, budget.Rounds.Methodology, budget.Rounds.Verifier = 1, 1, 1
+	cfg.Review.Settings = review.Settings{FieldGraph: true, Budget: &budget}
 	papers := []paper.Bundle{{ID: "first", Date: "2024-01-01"}, {ID: "second", Date: "2024-01-01"}}
 	if err := Run(ctx, cfg, papers); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected interrupt: %v", err)
@@ -69,6 +75,23 @@ func TestResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	interrupted := calls.Load()
+	for _, flag := range []string{"--budget", "--l3-field-graph"} {
+		changed := cfg
+		if flag == "--budget" {
+			other := budget
+			other.Rounds.Synthesis++
+			changed.Review.Budget = &other
+		} else {
+			changed.Review.FieldGraph = false
+		}
+		streamErr := Run(t.Context(), changed, papers)
+		_, frozenErr := freeze(t.Context(), changed, papers[0], harness.Version{Name: before.Active}, nil, ReviewPath(root, 0, papers[0].ID))
+		for _, err := range []error{streamErr, frozenErr} {
+			if err == nil || !strings.Contains(err.Error(), flag) || !strings.Contains(err.Error(), "--out") {
+				t.Fatalf("expected %s mismatch, got %v", flag, err)
+			}
+		}
+	}
 	if err := Run(t.Context(), cfg, papers); err != nil {
 		t.Fatal(err)
 	}
@@ -342,16 +365,34 @@ func TestGraphRepairCheckpoint(t *testing.T) {
 	}
 }
 
-func TestFreezePreservesFailedSynthesis(t *testing.T) {
+func TestFreezeRequiresVerdict(t *testing.T) {
+	var audit atomic.Value
+	audit.Store("")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Messages []llm.Message }
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
 			return
 		}
-		answer := `{"findings":[],"claims":[{"statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}]}`
-		if strings.Contains(req.Messages[0].Content, "cited_ids") {
-			answer = `{"title":"invalid"}`
+		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[],"claims":[{"depends_on":[],"independent_support":[],"focused_question":"Which control?","statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}],"central_question":"Does it work?","contributions":["Result"]}`
+		role := req.Messages[0].Content
+		work := audit.Load().(string)
+		if strings.HasPrefix(role, "You are the L3 Reviewer") {
+			switch work {
+			case "":
+				answer = `{"title":"invalid"}`
+			case "Proof":
+				answer = `{"unassessed_claims":[],"basis":"Proof independently verified the only claim.","verdict":{"summary":"A correct proof","taste":"Useful result","scores":{"soundness":4,"presentation":3,"originality":2,"significance":2,"overall":6,"confidence":4,"recommendation":"Weak Accept"},"rationales":[{"reason":"The invariant holds.","cited_ids":["Claim 1"]}]}}`
+			default:
+				answer = `{"unassessed_claims":[1],"basis":"The check of presentation leaves the invariant untested.","verdict":null}`
+			}
+		} else if work != "" && !strings.HasPrefix(role, "You are the Lead Reviewer") {
+			status, check := "skipped", "No audit"
+			if strings.HasPrefix(role, work+" reviewer") {
+				status = "completed"
+				check = map[string]string{"Literature": "Citation format", "Methodology": "Units in caption", "Proof": "Verified base case and induction step"}[work]
+			}
+			answer = fmt.Sprintf(`{"findings":[],"support":[],"coverage":[{"status":%q,"check":%q}]}`, status, check)
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
 	}))
@@ -385,5 +426,34 @@ func TestFreezePreservesFailedSynthesis(t *testing.T) {
 	var last review.Trace
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil || len(lines) != 6 || last.Specialist != "Synthesis" || last.Usage.Calls != 3 {
 		t.Fatal(len(lines), last.Usage, err)
+	}
+
+	// Both panel-wide and claim-specific work can leave the theorem untouched.
+	p.HiddenText = nil
+	run := func() (review.Artifact, error) {
+		return freeze(t.Context(), Config{Reviewer: c}, p, harness.Version{Name: "v0"}, nil, path)
+	}
+	for _, role := range []string{"Literature", "Methodology"} {
+		audit.Store(role)
+		if _, err := run(); err == nil {
+			t.Fatal("issued a verdict for", role)
+		}
+		var partial review.Artifact
+		if err := store.Read(filepath.Join(dir, "review.json"), &partial); err != nil || partial.Basis == "" || partial.Synthesis != nil || len(partial.Unassessed) != 1 || partial.Online.Calls != 6 {
+			t.Fatal(err, partial)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("saved partial assessment as a checkpoint")
+		}
+	}
+	// A clean proof audit supplies a basis without producing any findings.
+	audit.Store("Proof")
+	complete, err := run()
+	if err != nil || complete.Synthesis == nil || len(complete.Findings) != 0 {
+		t.Fatal(err, complete)
+	}
+	srv.Close()
+	if resumed, err := run(); err != nil || resumed.Basis != complete.Basis {
+		t.Fatal("failed to reuse completed review", err)
 	}
 }
