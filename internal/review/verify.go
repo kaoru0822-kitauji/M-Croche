@@ -328,6 +328,7 @@ func (s session) newVerifier(ctx context.Context, c *llm.Client, claims ClaimMap
 // The exact candidate sent to the model identifies the judgment. A later
 // stronger submission needs its own decision, never a stale weaker verdict.
 func candidateKey(f harness.Finding) string {
+	f.Reviewer = "" // The same evidence can arrive from different specialists.
 	raw, _ := json.Marshal(f)
 	return string(raw)
 }

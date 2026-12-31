@@ -2,6 +2,10 @@ package evolve
 
 import (
 	"encoding/json"
+	"fmt"
+	"github.com/Mila/M-Croche/internal/llm"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -42,5 +46,49 @@ func TestActiveContracts(t *testing.T) {
 	b, err := json.Marshal(f)
 	if err != nil || strings.Contains(string(b), "private") || f.Capacity != 3 || len(f.Active) != 1 || f.Active[0] != (Contract{"align", "review_principle", "code_align", "Compare assumptions."}) {
 		t.Fatal(string(b), err)
+	}
+}
+
+func TestIndependentTransferDiagnosis(t *testing.T) {
+	p := paper.Bundle{ID: "privatepaper"}
+	a := review.Artifact{Support: []review.Support{{Kind: "independent_confirmation", Check: "checked time order", Scope: "one cohort"}}, Coverage: []review.Coverage{{Status: "partial", Check: "remaining cohorts unavailable"}}, Verification: []review.Decision{{Outcome: "disproved", Reason: "privatepaper predicts later visits for known patients"}, {Outcome: "failed", Reason: "permission denied"}}}
+	lessons := Lessons(a, p)
+	if len(lessons) != 4 || lessons[0].Kind != "independent_confirmation" || lessons[1].Kind != "coverage_partial" || lessons[2].Kind != "disproved" || lessons[3].Kind != "failed" {
+		t.Fatal(lessons)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		in := req.Messages[1].Content
+		if strings.Contains(in, "privatepaper") || !strings.Contains(in, "known patients") {
+			t.Error("lost or unsanitized diagnosis")
+		}
+		answer := `{"role":"methodology","transfer":{"input":{"paper_lines":["shared users, unseen-user target"]},"expected":"overlap invalidates transfer"},"exception":{"input":{"paper_lines":["future choices for returning users"]},"expected":"valid longitudinal design"}}`
+		if req.Messages[0].Content != construct {
+			if strings.Contains(in, "returning users") || strings.Contains(in, "longitudinal") {
+				t.Error("test leaked")
+			}
+			answer = `{"kind":"none"}`
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	}))
+	defer srv.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MCROCHE_API_BASE", srv.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
+	c, err := llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var usage llm.Usage
+	bank, err := Construct(t.Context(), c, lessons, &usage)
+	if err != nil || bank.Exception.Expected != "valid longitudinal design" {
+		t.Fatal(bank, err)
+	}
+	if _, _, err := Propose(t.Context(), c, map[string]string{"evolver": Prompt}, Feedback{Events: lessons}, "repair the scope"); err != nil {
+		t.Fatal(err)
 	}
 }

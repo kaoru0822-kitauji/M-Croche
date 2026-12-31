@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"html"
 	"math/rand"
+	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -180,37 +182,49 @@ func sample(root, out, expert string, k, m int) error {
 	if err := store.Read(filepath.Join(root, "state.json"), &state); err != nil {
 		return err
 	}
-	if k > len(state.Completed) {
-		return errors.New("random sample exceeds completed papers")
-	}
 	q := queue{Random: []string{}, Disputed: []string{}}
-	selected := map[string]review.Artifact{}
-	for _, i := range rand.New(rand.NewSource(1)).Perm(len(state.Completed)) {
-		if len(q.Random) == k && len(q.Disputed) == m {
-			break
+	if expert == "" {
+		if k > len(state.Completed) {
+			return errors.New("random sample exceeds completed papers")
 		}
-		id := state.Completed[i]
-		var a review.Artifact
-		if err := store.Read(loop.ReviewPath(root, i, id), &a); err != nil {
-			return err
+
+		for _, i := range rand.New(rand.NewSource(1)).Perm(len(state.Completed)) {
+			if len(q.Random) == k && len(q.Disputed) == m {
+				break
+			}
+			id := state.Completed[i]
+			var a review.Artifact
+			if err := store.Read(loop.ReviewPath(root, i, id), &a); err != nil {
+				return err
+			}
+			if a.ID != id {
+				return errors.New("mismatched review")
+			}
+			if len(q.Random) < k {
+				q.Random = append(q.Random, id)
+			} else if slices.ContainsFunc(a.Friction, func(f review.Friction) bool { return f.Kind == "panel_disagreement" }) || slices.ContainsFunc(a.Findings, func(f harness.Finding) bool { return f.Status == "unresolved" }) {
+				q.Disputed = append(q.Disputed, id)
+			} else {
+				continue
+			}
+
 		}
-		if a.ID != id {
-			return errors.New("mismatched review")
-		}
-		if len(q.Random) < k {
-			q.Random = append(q.Random, id)
-		} else if slices.ContainsFunc(a.Friction, func(f review.Friction) bool { return f.Kind == "panel_disagreement" }) || slices.ContainsFunc(a.Findings, func(f harness.Finding) bool { return f.Status == "unresolved" }) {
-			q.Disputed = append(q.Disputed, id)
-		} else {
-			continue
-		}
-		selected[id] = a
+		return store.JSON(out, q)
 	}
-	if err := store.JSON(out, q); err != nil {
+	if err := store.Read(out, &q); err != nil {
 		return err
 	}
-	if expert == "" {
-		return nil
+	selected := map[string]review.Artifact{}
+	for _, id := range slices.Concat(q.Random, q.Disputed) {
+		index := slices.Index(state.Completed, id)
+		if _, ok := selected[id]; ok || index < 0 {
+			return fmt.Errorf("unknown or duplicate sample %s", id)
+		}
+		var a review.Artifact
+		if err := store.Read(loop.ReviewPath(root, index, id), &a); err != nil {
+			return err
+		}
+		selected[id] = a
 	}
 	var notes map[string][]annotation
 	if err := store.Read(expert, &notes); err != nil {
@@ -221,37 +235,59 @@ func sample(root, out, expert string, k, m int) error {
 			return fmt.Errorf("annotation outside queue: %s", id)
 		}
 	}
-	var report strings.Builder
-	report.WriteString("# Editor comparison\n\nUse the random sample to check for weaknesses missed by the entire panel. Matches use category and shared line. Check the evidence before resolving disagreements.\n")
-	for _, id := range slices.Concat(q.Random, q.Disputed) {
-		fmt.Fprintf(&report, "\n## %s\n\n", id)
-		rows, ok := notes[id]
-		if !ok {
-			report.WriteString("Awaiting independent review.\n")
-			continue
+	for id := range selected {
+		if notes[id] == nil {
+			return fmt.Errorf("record blind assessment of %s before comparison (empty list for a clean audit)", id)
 		}
-		matched := map[string]bool{}
-		for _, row := range rows {
+		for _, row := range notes[id] {
 			if row.Line < 1 || row.Category == "" {
 				return errors.New("expert annotation requires line and category")
 			}
-			label := "Expert only"
+		}
+	}
+	// Freeze independent observations before exposing any machine findings.
+	path := out + ".blind.json"
+	var original map[string][]annotation
+	if err := store.Read(path, &original); errors.Is(err, os.ErrNotExist) {
+		if err := store.JSON(path, notes); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	} else if !reflect.DeepEqual(notes, original) {
+		return errors.New("blind assessments already locked")
+	}
+	var report strings.Builder
+	report.WriteString("# Editor comparison\n\nMatches use category and shared line. Check the evidence before resolving disagreements.\n")
+	for _, group := range []struct {
+		name string
+		ids  []string
+	}{{"Random sample", q.Random}, {"Disputed sample", q.Disputed}} {
+		fmt.Fprintf(&report, "\n## %s\n", group.name)
+		for _, id := range group.ids {
+			fmt.Fprintf(&report, "\n### %s\n\n", id)
+			rows := notes[id]
+			matched := map[string]bool{}
+			for _, row := range rows {
+
+				label := "Expert only"
+				for _, f := range selected[id].Findings {
+					if f.Category == row.Category && slices.Contains(f.Lines, row.Line) && !matched[f.ID] {
+						label = "Shared with " + f.ID + " (" + f.Status + ")"
+						matched[f.ID] = true
+						break
+					}
+				}
+				fmt.Fprintf(&report, "- %s · %s L%d · %s\n", label, html.EscapeString(row.Category), row.Line, html.EscapeString(row.Comment))
+			}
 			for _, f := range selected[id].Findings {
-				if f.Category == row.Category && slices.Contains(f.Lines, row.Line) && !matched[f.ID] {
-					label = "Shared with " + f.ID + " (" + f.Status + ")"
-					matched[f.ID] = true
-					break
+				if !matched[f.ID] {
+					fmt.Fprintf(&report, "- M-Croche only · %s (%s) · %s %v · %s\n", f.ID, f.Status, f.Category, f.Lines, html.EscapeString(f.Evidence))
 				}
 			}
-			fmt.Fprintf(&report, "- %s · %s L%d · %s\n", label, html.EscapeString(row.Category), row.Line, html.EscapeString(row.Comment))
-		}
-		for _, f := range selected[id].Findings {
-			if !matched[f.ID] {
-				fmt.Fprintf(&report, "- M-Croche only · %s (%s) · %s %v · %s\n", f.ID, f.Status, f.Category, f.Lines, html.EscapeString(f.Evidence))
+			if len(rows) == 0 && len(selected[id].Findings) == 0 {
+				report.WriteString("Neither review reported a concern.\n")
 			}
-		}
-		if len(rows) == 0 && len(selected[id].Findings) == 0 {
-			report.WriteString("Neither review reported a concern.\n")
 		}
 	}
 	return store.Write(filepath.Join(filepath.Dir(out), "editor_report.md"), []byte(report.String()))

@@ -28,6 +28,7 @@ func ClaimType(t string) bool {
 }
 
 type Finding struct {
+	Reviewer       string `json:"reviewer,omitempty"`
 	Track          string `json:"track,omitempty"`
 	Core           int    `json:"claim_id,omitempty"`
 	Counterexample bool   `json:"counterexample,omitempty"`

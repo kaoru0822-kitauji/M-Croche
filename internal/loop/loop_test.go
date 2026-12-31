@@ -41,7 +41,9 @@ func TestResume(t *testing.T) {
 			return
 		}
 		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[],"claims":[{"depends_on":[],"independent_support":[],"focused_question":"Which control?","statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}],"central_question":"Does it work?","contributions":["Result"]}`
-		if strings.Contains(req.Messages[0].Content, "cited_ids") {
+		if req.Messages[0].Content == evolve.Prompt {
+			answer = `{"kind":"none"}`
+		} else if strings.Contains(req.Messages[0].Content, "cited_ids") {
 			answer = `{"basis":"The assigned control was checked.","unassessed_claims":[],"verdict":{"summary":"Review","taste":"Limited support","scores":{"soundness":2,"presentation":3,"originality":2,"significance":2,"overall":4,"confidence":3,"recommendation":"Weak Reject"},"rationales":[{"reason":"Evidence is limited","cited_ids":["Claim 1"]}]}}`
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":11}}`, answer)
@@ -106,7 +108,7 @@ func TestResume(t *testing.T) {
 	if err := store.Read(path, &after); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != interrupted+6 || after.Online.Prompt != 132 || len(after.Completed) != 2 {
+	if len(after.Memory) != 2 || len(after.Pending) != 0 || after.Offline.Calls != 1 || calls.Load() != interrupted+7 || after.Online.Prompt != 132 || len(after.Completed) != 2 {
 		t.Fatalf("replayed work: %d calls %+v", calls.Load(), after)
 	}
 }
@@ -132,8 +134,8 @@ func TestResumeBetweenUpdates(t *testing.T) {
 		}
 		if n >= 4 {
 			body, err := io.ReadAll(r.Body)
-			if err != nil || !strings.Contains(string(body), "TypeError: invalid argument") {
-				t.Errorf("missing plugin traceback in repair request %d: %v", n, err)
+			if err != nil || strings.Contains(string(body), "TypeError: invalid argument") || !strings.Contains(string(body), "targeted=failed") {
+				t.Errorf("unexpected disclosure or missing summary in repair request %d: %v", n, err)
 			}
 		}
 		checks, err := v0.Checks()
@@ -194,7 +196,7 @@ func TestResumeBetweenUpdates(t *testing.T) {
 	if err := store.Read(filepath.Join(root, "evolve", "round-2", "proposal.json"), &generated); err != nil || generated.Check == nil || generated.Check.Kind != "deterministic_code" || !strings.Contains(generated.Check.Files["run.py"], "TypeError") {
 		t.Fatal("expected executable plugin", err)
 	}
-	if err := store.Read(path, &state); err != nil || state.Round != 3 || len(state.Pending) != 0 || state.Offline.USD != 1 || state.Online.Calls != 1 {
+	if err := store.Read(path, &state); err != nil || len(state.Memory) < 2 || state.Round != 3 || len(state.Pending) != 0 || state.Offline.USD != 1 || state.Online.Calls != 1 {
 		t.Fatalf("resumed %+v %v", state, err)
 	}
 }
@@ -266,7 +268,7 @@ func TestFastRuleRepair(t *testing.T) {
 		var answer string
 		switch n {
 		case 1, 4:
-			if n == 4 && !strings.Contains(string(raw), "rule failed targeted case positive") {
+			if n == 4 && !strings.Contains(string(raw), "targeted=failed") {
 				t.Error("missing repair detail")
 			}
 			answer = `{"id":"proof-scope","kind":"llm_rule","status":"active","instruction":"Compare proof assumptions with the statement.","trigger":{"pattern":"proof"},"timeout_sec":5,"tests":{"positive":{"paper_lines":["proof assumes an unstated bound"]},"hard_negative":{"paper_lines":["proof uses an explicit bound"]},"clean_negative":{"paper_lines":["descriptive study"]}}}`

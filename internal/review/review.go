@@ -34,12 +34,14 @@ type Settings struct {
 }
 
 type Options struct {
+	fixed *Artifact
 	Settings
 	Panel Panel
 }
 
 type Artifact struct {
-	Plan          []Assignment `json:"plan,omitempty"`
+	Uses          map[string][]string `json:"evidence_uses,omitempty"`
+	Plan          []Assignment        `json:"plan,omitempty"`
 	auditors      []specialty
 	leadRules     string
 	Relations     []DatedRelation `json:"field_graph,omitempty"`
@@ -294,39 +296,68 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	input.Bibliography = p.References
 	a.leadRules = v.Instructions(input, "lead")
 	var wg sync.WaitGroup
-	parallel, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		refs, stats, err := ground(parallel, p, g)
+	var mapping Trace
+	if opts.fixed != nil {
+		f := opts.fixed
+		a.Question, a.Claims, a.Contributions, a.Plan = f.Question, f.Claims, f.Contributions, f.Plan
+		a.Dossier, a.Comparisons, a.PriorIDs, a.Relations = f.Dossier, f.Comparisons, f.PriorIDs, f.Relations
+		a.ContributionType, a.PaperStrengths = f.ContributionType, f.PaperStrengths
+		a.auditors, a.Coverage, err = a.Claims.assign(a.Plan)
 		if err != nil {
-			cancel(err)
-			return
+			return a, nil, err
 		}
-		input.References, a.Grounding = refs, stats
-		log.Printf("grounding done (%d queries, %s)", stats.Queries, time.Since(start).Round(time.Millisecond))
-	}()
-	lead := members.member("ClaimMap", client)
-	text, omissions := s.leadText(lead.ContextChars() - len(mapPrompt) - len(a.leadRules))
-	a.Omissions = omissions
-	mapping, err := a.mapClaims(parallel, lead, text)
-	if err != nil {
-		if exhausted(ctx, err) {
-			a.incomplete("Claim map and dependent assignments", err)
-			a.SynthesisError = "Cannot synthesize without a claim map"
+		s.priors = map[string][]string{}
+		for _, n := range f.External {
+			s.priors[n.ID] = strings.Split(n.Text, "\n")
 		}
-		cancel(fmt.Errorf("claim map: %w", err))
+		for _, id := range f.PriorIDs {
+			if _, ok := s.priors[id]; ok {
+				continue
+			}
+			if g == nil {
+				return a, nil, fmt.Errorf("missing replay source %s", id)
+			}
+			nodes, err := g.FetchPrior(p.Date, []string{id})
+			if err != nil {
+				return a, nil, err
+			}
+			s.priors[id] = strings.Split(nodes[0].Text, "\n")
+		}
 	} else {
-		log.Printf("claim map done (%d claims, %s)", len(a.Claims), time.Since(start).Round(time.Millisecond))
-	}
-	wg.Wait()
-	if cause := context.Cause(parallel); cause != nil {
-		if err != nil || context.Cause(ctx) != errTime {
-			a.Elapsed = time.Since(start).Seconds()
-			return a, []Trace{mapping}, cause
+		parallel, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			refs, stats, err := ground(parallel, p, g)
+			if err != nil {
+				cancel(err)
+				return
+			}
+			input.References, a.Grounding = refs, stats
+			log.Printf("grounding done (%d queries, %s)", stats.Queries, time.Since(start).Round(time.Millisecond))
+		}()
+		lead := members.member("ClaimMap", client)
+		text, omissions := s.leadText(lead.ContextChars() - len(mapPrompt) - len(a.leadRules))
+		a.Omissions = omissions
+		mapping, err = a.mapClaims(parallel, lead, text)
+		if err != nil {
+			if exhausted(ctx, err) {
+				a.incomplete("Claim map and dependent assignments", err)
+				a.SynthesisError = "Cannot synthesize without a claim map"
+			}
+			cancel(fmt.Errorf("claim map: %w", err))
+		} else {
+			log.Printf("claim map done (%d claims, %s)", len(a.Claims), time.Since(start).Round(time.Millisecond))
 		}
-		a.incomplete("Reference lookup", cause)
+		wg.Wait()
+		if cause := context.Cause(parallel); cause != nil {
+			if err != nil || context.Cause(ctx) != errTime {
+				a.Elapsed = time.Since(start).Seconds()
+				return a, []Trace{mapping}, cause
+			}
+			a.incomplete("Reference lookup", cause)
+		}
 	}
 	outs := make([]harness.Output, len(v.Checks))
 	times := make([]float64, len(v.Checks))
@@ -428,12 +459,16 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 			a.Stats[c.ID] = harness.Stats{Skipped: 1}
 		}
 	}
-	literature, err := s.literature(ctx, members.member("Literature", client), &a, input.References)
-	if err != nil {
-		if !exhausted(ctx, err) {
-			return a, nil, fmt.Errorf("literature: %w", err)
+	var upstream []Trace
+	if opts.fixed == nil {
+		literature, err := s.literature(ctx, members.member("Literature", client), &a, input.References)
+		if err != nil {
+			if !exhausted(ctx, err) {
+				return a, nil, fmt.Errorf("literature: %w", err)
+			}
+			a.incomplete("Historian and baseline comparisons", err)
 		}
-		a.incomplete("Historian and baseline comparisons", err)
+		upstream = append([]Trace{mapping}, literature...)
 	}
 	index := s.brief() + a.argumentBrief()
 	brief := a.evidence(index)
@@ -507,6 +542,9 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 			} else {
 				log.Printf("%s done (%d candidates, %s)", tr.Specialist, len(r.Findings), tr.End.Sub(tr.Start).Round(time.Millisecond))
 			}
+			for i := range r.Findings {
+				r.Findings[i].Reviewer = tr.Specialist
+			}
 			for i := range r.Support {
 				r.Support[i].Reviewer = tr.Specialist
 			}
@@ -539,7 +577,7 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 			next++
 		}
 	}
-	traces = slices.Concat([]Trace{mapping}, literature, traces)
+	traces = slices.Concat(upstream, traces)
 	if err := verifier.finish(&a, &traces); err != nil {
 		return a, traces, err
 	}

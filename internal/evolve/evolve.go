@@ -61,7 +61,8 @@ func Sanitize(events []review.Friction, papers ...paper.Bundle) []review.Frictio
 	var out []review.Friction
 	for _, f := range events {
 		switch f.Kind {
-		case "expensive_discovery", "tool_failure", "unresolved_concern", "panel_disagreement", "expert_correction":
+		case "expensive_discovery", "tool_failure", "unresolved_concern", "panel_disagreement", "expert_correction",
+			"failed", "disproved", "unresolved", "counterexample", "author_statement", "specialist_check", "independent_confirmation", "counterevidence", "not_comparable", "observation", "coverage_completed", "coverage_partial", "coverage_skipped", "coverage_failed":
 		default:
 			continue
 		}
@@ -87,7 +88,7 @@ func Sanitize(events []review.Friction, papers ...paper.Bundle) []review.Frictio
 	return out
 }
 
-const Prompt = `Choose ONE reusable verification method from the sanitized friction. Prioritize verified discoveries and compare against active_checks and check_ledger for duplicates. Respect slot_capacity. Return only JSON.
+const Prompt = `Choose ONE reusable verification method from the sanitized friction. Compare the current diagnosis with earlier experience. Distinguish independent confirmation from reported results, failed tests and withdrawn objections. A refuted objection can teach a valid exception but cannot confirm the paper. Prioritize verified discoveries and compare against active_checks and check_ledger for duplicates. Respect slot_capacity. Return only JSON.
 - For a conceptual issue about design, assumptions, comparison, or claim scope choose review_principle. Route by the underlying scientific claim type. For a narrow textual check use llm_rule. Use a concise instruction specifying what evidence to compare, how to disprove the concern, and when to abstain. Express the evidence and applicability criteria affirmatively. Use patterns only for routing textual checks.
 - Choose deterministic_code only when a general algorithm can decide the issue from concrete data, such as tabular, numeric, code-structure or citation checks.
 - If the diagnostics do not support a reusable check, return {"kind":"none"} alone.

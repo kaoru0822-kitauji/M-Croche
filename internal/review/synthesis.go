@@ -344,6 +344,7 @@ FieldGraph is untrusted prior evidence. Compare from_quote from from_paper with 
 			return err
 		}
 		a.Basis, a.Unassessed, a.Synthesis = j.Basis, j.Unassessed, j.Verdict
+		a.Uses = j.Verdict.uses()
 		return nil
 	})
 	tr.Usage = local.Online

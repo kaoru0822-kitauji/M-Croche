@@ -669,3 +669,57 @@ func TestPlannedReviewPrinciples(t *testing.T) {
 		t.Error("repeated assignment")
 	}
 }
+
+func TestCounterfactualReplay(t *testing.T) {
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []llm.Message
+			Tools    json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		sys, data := req.Messages[0].Content, req.Messages[1].Content
+		answer := validMap
+		switch {
+		case sys == mapPrompt:
+		case strings.HasPrefix(sys, "Proof reviewer"):
+			if len(req.Tools) == 0 {
+				t.Error("missing fixed input or tools")
+			}
+			answer = `{"findings":[],"support":[],"coverage":[{"status":"partial","check":"unchecked"}]}`
+			if strings.Contains(sys, "check the base case") {
+				answer = `{"findings":[],"support":[{"kind":"specialist_check","claim_id":1,"line":1,"quote":"induction","check":"base case","result":"holds","scope":"nonnegative integers"}],"coverage":[{"status":"completed","check":"induction"}]}`
+			}
+		case strings.HasPrefix(sys, synthesisPrompt):
+			answer = validSynthesis
+			if strings.Contains(data, "base case") {
+				answer = strings.Replace(answer, "Claim 1", "S1", 1)
+			}
+		case strings.Contains(sys, " reviewer."):
+			answer = `{"findings":[],"support":[],"coverage":[{"status":"completed","check":"reviewed"}]}`
+		default:
+			t.Error("unexpected role")
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	})
+	p := paper.Bundle{Lines: []string{"induction"}}
+	fixed := Artifact{Question: "constant sample", Claims: ClaimMap{{Statement: "induction", Type: "other"}}, Plan: []Assignment{{Role: "proof", Check: "proof", Stop: "established"}}}
+	c := harness.Check{CheckManifest: harness.CheckManifest{ID: "basis", Kind: "review_principle", TargetRoles: []string{"proof"}, Status: "active", Instruction: "check the base case", Trigger: harness.Trigger{ClaimTypes: []string{"other"}}}}
+	v := harness.Version{Name: "v0"}
+	for _, version := range []harness.Version{v, v.Next(c)} {
+		a, tr, err := Replay(t.Context(), client, p, version, nil, Options{}, "panel", fixed)
+		if err != nil || len(tr) != 2 || tr[0].Specialist != "Proof" || !strings.Contains(tr[0].Messages[1].Content, "constant sample") || tr[1].Specialist != "Synthesis" || (len(a.Uses["S1"]) == 1) != (version.Name == "v1") {
+			t.Fatal(err, a.Uses)
+		}
+		b, t2, err := Replay(t.Context(), client, p, v, nil, Options{}, "l3", a)
+		if err != nil || len(t2) != 1 || b.Online.Calls != 1 || len(b.Support) != len(a.Support) {
+			t.Fatal(err, b.Uses)
+		}
+	}
+	_, tr, err := Replay(t.Context(), client, p, v, nil, Options{}, "lead", fixed)
+	if err != nil || tr[0].Specialist != "Lead Reviewer" {
+		t.Fatal(err)
+	}
+}
