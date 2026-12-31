@@ -34,7 +34,7 @@ func reviewClient(t *testing.T, handler http.HandlerFunc) *llm.Client {
 	return client
 }
 
-const validMap = `{"claims":[{"statement":"Claim","claim_type":"other","priority_targets":["results"],"load_bearing_premises":["premise"]}]}`
+const validMap = `{"claims":[{"depends_on":[],"independent_support":[],"focused_question":"Which control?","statement":"Claim","claim_type":"other","priority_targets":["results"],"load_bearing_premises":["premise"]}],"central_question":"Does it work?","contributions":["Result"]}`
 
 func TestStreamingPanelOrder(t *testing.T) {
 	started := make(chan struct{})
@@ -203,9 +203,9 @@ func TestClaimAuditors(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	claims := ClaimMap{
-		{"first statement", "theoretical_bound", []string{"first premise"}, []string{"first target"}},
-		{"second statement", "efficiency_claim", []string{"second premise"}, []string{"second target"}},
-		{"third statement", "data_protocol", []string{"third premise"}, []string{"third target"}},
+		{[]int{}, []string{}, "Question one", "first statement", "theoretical_bound", []string{"first premise"}, []string{"first target"}},
+		{[]int{1}, []string{}, "Question two", "second statement", "efficiency_claim", []string{"second premise"}, []string{"second target"}},
+		{[]int{}, []string{}, "Question three", "third statement", "data_protocol", []string{"third premise"}, []string{"third target"}},
 	}
 	p := paper.Bundle{Venue: "venue", Rules: []string{"criteria"}, Lines: []string{"first anchor", "second anchor", "third anchor"}}
 	var v harness.Version
@@ -221,7 +221,7 @@ func TestClaimAuditors(t *testing.T) {
 		ID: "anchor-rule", Kind: "llm_rule", Status: "active",
 		Trigger: harness.Trigger{Pattern: "(?i)anchor"}, Instruction: "check textual anchor rule",
 	}})
-	mapping, _ := json.Marshal(map[string]ClaimMap{"claims": claims})
+	mapping, _ := json.Marshal(map[string]any{"claims": claims, "central_question": "Does it work?", "contributions": []string{"Result"}})
 	var entered, checked atomic.Int32
 	ready, streaming := make(chan struct{}), make(chan struct{})
 	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -298,10 +298,10 @@ func TestClaimAuditors(t *testing.T) {
 				return
 			}
 			f, u := evidence.Fatal, evidence.Unresolved
-			if req.Model != "editor" || len(req.Tools) != 0 || len(f) != 1 || f[0].ID != "F1" || f[0].Core != 2 || f[0].Evidence != "remaining threat" || len(u) != 1 || u[0].ID != "F2" || u[0].Core != 1 || strings.Contains(data, "candidate 3") {
+			if req.Model != "editor" || len(req.Tools) == 0 || len(f) != 1 || f[0].ID != "F1" || f[0].Core != 2 || f[0].Evidence != "remaining threat" || len(u) != 1 || u[0].ID != "F2" || u[0].Core != 1 || strings.Contains(data, "candidate 3") {
 				t.Error("incorrect synthesis input", req.Model, data)
 			}
-			answer = strings.Replace(validSynthesis, "Claim 1", "F1", 1)
+			answer = strings.Replace(majorSynthesis, `"The premise is unsupported.","cited_ids":["Claim 1"]`, `"The premise is unsupported.","cited_ids":["F1"]`, 1)
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
 	})
@@ -482,5 +482,88 @@ func TestSupportScopeAndSource(t *testing.T) {
 		if check(invalid) == nil {
 			t.Errorf("accepted invalid support %+v", invalid)
 		}
+	}
+}
+
+// The verifier sees the same local gap in both manuscripts. Only L3 sees
+// the dependency map alongside the verified finding and its own fresh read.
+func TestLemmaReach(t *testing.T) {
+	const lemma = "Lemma: divide by x to cancel x."
+	const core = "The main theorem uses only the lemma."
+	const auxiliary = "The main theorem follows independently by induction. Only the auxiliary bound uses the lemma."
+	for _, proof := range []string{core, auxiliary} {
+		t.Run(proof, func(t *testing.T) {
+			lines := []string{"x can be zero.", lemma, proof, "The experiment measures accuracy."}
+			client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+				var req struct{ Messages []llm.Message }
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					return
+				}
+				system, data := req.Messages[0].Content, req.Messages[1].Content
+				answer := `{"findings":[],"coverage":[{"check":"premises","status":"completed"}],"support":[]}`
+				switch {
+				case system == mapPrompt:
+					var m struct {
+						Claims        ClaimMap `json:"claims"`
+						Question      string   `json:"central_question"`
+						Contributions []string `json:"contributions"`
+					}
+					if !strings.Contains(data, "3: "+proof) {
+						t.Error("missing main proof")
+					}
+					m.Question = "Does the theorem hold?"
+					m.Contributions = []string{"theorem", "experiment"}
+					for _, name := range []string{"lemma", "main theorem", "auxiliary bound", "experiment"} {
+						m.Claims = append(m.Claims, Claim{Statement: name, Type: "other", Targets: []string{"proof"}, Premises: []string{"domain"}, Question: "Check " + name, DependsOn: []int{}, Independent: []string{}})
+					}
+					if strings.Contains(data, core) {
+						m.Claims[1].DependsOn = []int{1}
+					} else {
+						m.Claims[2].DependsOn = []int{1}
+						m.Claims[1].Independent = []string{"L3 induction"}
+					}
+					raw, _ := json.Marshal(m)
+					answer = string(raw)
+				case strings.HasPrefix(system, "Proof reviewer"):
+					if !strings.Contains(data, "dependent claims") || !strings.Contains(data, "Does the theorem hold?") {
+						t.Error("missing whole argument")
+					}
+					answer = fmt.Sprintf(`{"findings":[{"claim_id":1,"claim":%q,"line_refs":[2],"category":"math","severity":"major","status":"verified","evidence_type":"quote","evidence":"zero allowed"}],"support":[],"coverage":[{"status":"completed","check":"division"}]}`, lemma)
+				case strings.HasPrefix(system, challenge), system == synthesisPrompt:
+					if len(req.Messages) == 2 {
+						fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"read","type":"function","function":{"name":"read_lines","arguments":"{\"start\":1,\"end\":4}"}}]}}]}`)
+						return
+					}
+					read := req.Messages[3].Content
+					if !strings.Contains(read, lemma) || !strings.Contains(read, proof) {
+						t.Error("missing primary evidence")
+					}
+					if system != synthesisPrompt {
+						answer = `{"outcome":"verified","impact":"substantive","reason":"Division by zero is undefined.","remaining_failure":"The lemma is unsupported."}`
+						break
+					}
+					var in synthesisInput
+					if err := json.Unmarshal([]byte(data), &in); err != nil || len(in.Substantive) != 1 || len(in.Claims) != 4 {
+						t.Error("missing verification or map", err)
+						return
+					}
+					lost, survives := "auxiliary bound", "main theorem survives by induction"
+					if len(in.Claims[1].DependsOn) > 0 && strings.Contains(read, core) {
+						lost, survives = "main proof unsupported", "experiment"
+					}
+					answer = strings.NewReplacer("Bound fails", lost, "Separate evidence", survives, `"Claim 1"`, `"Claim 4"`).Replace(majorSynthesis)
+				}
+				fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
+			})
+			a, _, err := Run(t.Context(), client, paper.Bundle{Lines: lines}, harness.Version{}, nil, Options{})
+			if err != nil || len(a.Findings) != 1 || a.Findings[0].Status != "verified" || len(a.Synthesis.Consequences) != 1 {
+				t.Fatal(err, a.Findings)
+			}
+			impact := a.Synthesis.Consequences[0]
+			if (impact.Lost.Reason == "main proof unsupported") != (proof == core) || (impact.Survives.Reason == "main theorem survives by induction") != (proof == auxiliary) {
+				t.Fatal(impact)
+			}
+		})
 	}
 }

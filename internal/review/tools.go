@@ -26,6 +26,7 @@ import (
 )
 
 type session struct {
+	synthesis                              bool
 	executions                             map[string]bool
 	budget                                 *Budget
 	redact                                 func(string) string
@@ -39,6 +40,9 @@ type session struct {
 }
 
 func (s session) allowed(name string) bool {
+	if s.synthesis {
+		return name == "read_section" || name == "read_lines" || name == "search_text"
+	}
 	switch name {
 	case "run_lean":
 		_, err := exec.LookPath("lean")
@@ -68,6 +72,11 @@ func (s session) tools() json.RawMessage {
 	add := func(name, desc, fields string, required ...string) {
 		if !s.allowed(name) {
 			return
+		}
+		if s.synthesis && name != "read_section" {
+			fields = strings.ReplaceAll(fields, "file ", "")
+			desc, _, _ = strings.Cut(desc, ". Omit file")
+			desc += " in the numbered manuscript."
 		}
 		props := map[string]any{}
 		for _, f := range strings.Fields(fields) {
@@ -219,6 +228,9 @@ func (s session) tool(ctx context.Context, c llm.Call) (string, []byte, error) {
 	}
 	if err := json.Unmarshal([]byte(c.Function.Arguments), &arg); err != nil {
 		return "", nil, err
+	}
+	if s.synthesis && arg.File != "" {
+		return "", nil, errors.New("manuscript only")
 	}
 	var v any
 	switch name {

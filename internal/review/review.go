@@ -34,6 +34,9 @@ type Options struct {
 }
 
 type Artifact struct {
+	Question        string       `json:"central_question"`
+	Contributions   []string     `json:"contributions"`
+	Omissions       []LineRange  `json:"lead_omissions,omitempty"`
 	Support         []Support    `json:"support,omitempty"`
 	Coverage        []Coverage   `json:"coverage,omitempty"`
 	Budget          *Budget      `json:"budget,omitempty"`
@@ -289,7 +292,10 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 		input.References, a.Grounding = refs, stats
 		log.Printf("grounding done (%d queries, %s)", stats.Queries, time.Since(start).Round(time.Millisecond))
 	}()
-	mapping, err := a.mapClaims(parallel, members.member("ClaimMap", client), s.brief())
+	lead := members.member("ClaimMap", client)
+	text, omissions := s.leadText(lead.ContextChars() - len(mapPrompt))
+	a.Omissions = omissions
+	mapping, err := a.mapClaims(parallel, lead, text)
 	if err != nil {
 		if exhausted(ctx, err) {
 			a.incomplete("Claim map and dependent assignments", err)
@@ -414,7 +420,7 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 		}
 		a.incomplete("Historian and baseline comparisons", err)
 	}
-	index := s.brief()
+	index := s.brief() + a.argumentBrief()
 	brief := a.evidence(index)
 	verifier, err := s.newVerifier(ctx, members.member("Verifier", client), a.Claims, brief)
 	if err != nil {
@@ -455,9 +461,12 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 					panel.rounds = s.budget.Rounds.Methodology
 				}
 				in.ClaimTypes = []string{claim.Type}
-				role.task += VenueCriteria(p.Venue, p.Rules)
+				role.task += " Focused question: " + claim.Question + VenueCriteria(p.Venue, p.Rules)
 				raw, _ := json.Marshal(claim)
 				evidence = fmt.Sprintf("%s\nAssigned Claim %d: %s\nDomain & Baseline Dossier: %s\n", index, role.claimID, raw, dossier)
+			}
+			if role.claimID == 0 {
+				role.task += " Which necessary premises within your specialty hold, and what do the dependent claims rely on?"
 			}
 			system := fmt.Sprintf("%s reviewer. Assigned categories: %s. %s\n%s\nYou have up to %d tool rounds and a final answer.", role.name, role.categories, role.task, v.Instructions(in, roleKey(role.name)), panel.rounds)
 			r, msgs, err := panel.specialist(verifier.pool.ctx, member, system, evidence, len(claims), role.claimID)
@@ -565,7 +574,13 @@ func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence 
 	budget := client.ContextChars()
 	executed := false
 	rounds := s.rounds
-	if s.verifier {
+	repairs := 1
+	if s.synthesis {
+		rounds, repairs = 3, 2
+		if s.budget != nil {
+			rounds = s.budget.Rounds.Synthesis
+		}
+	} else if s.verifier {
 		rounds = VerifierRounds
 		if s.budget != nil {
 			rounds = s.budget.Rounds.Verifier
@@ -583,16 +598,16 @@ func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence 
 		}
 		used += len(text)
 	}
-	for turn := 0; turn <= rounds+1; turn++ {
+	for turn := 0; turn <= rounds+repairs; turn++ {
 		if used > budget && turn < rounds {
 			turn = rounds
 		}
 		available := tools
 		if turn >= rounds {
 			available = nil
-			if turn == rounds {
+			if turn == rounds && rounds > 0 {
 				instruction := "Finish now from the evidence already gathered. No more tools. Return only the requested JSON with findings, support and coverage arrays. Omit speculative errors. Copy each claim verbatim from its numbered lines."
-				if s.verifier {
+				if s.verifier || s.synthesis {
 					instruction = "Finish now using the JSON format in the system instruction."
 				}
 				instruct(instruction)
@@ -608,7 +623,14 @@ func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence 
 			if invalid = accept(m.Content); invalid == nil {
 				return msgs, steps, executed, nil
 			}
-			if turn <= rounds {
+			if s.synthesis {
+				// Once L3 submits a judgment, only JSON repairs remain.
+				turn = max(turn, rounds)
+				if turn < rounds+repairs {
+					a.Friction = append(a.Friction, Friction{Kind: "synthesis_repair", Category: "synthesis", Summary: invalid.Error()})
+				}
+			}
+			if turn < rounds+repairs {
 				instruct("Correct the response: " + invalid.Error() + ". Return only the requested JSON object.")
 			}
 			continue

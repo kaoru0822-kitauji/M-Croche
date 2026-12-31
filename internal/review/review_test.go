@@ -87,14 +87,14 @@ func TestSpecialistToolTurns(t *testing.T) {
 			return
 		}
 		if req.Messages[0].Content == synthesisPrompt {
-			if len(req.Tools) > 0 || strings.Contains(req.Messages[1].Content, "possible gap") || strings.Contains(req.Messages[1].Content, "late evidence") {
-				t.Error("synthesis received tools or excluded evidence")
+			if len(req.Tools) == 0 || strings.Contains(req.Messages[1].Content, "possible gap") || strings.Contains(req.Messages[1].Content, "late evidence") {
+				t.Error("synthesis missing tools or included excluded evidence")
 			}
 			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, validSynthesis)
 			return
 		}
 		if req.Messages[0].Content == mapPrompt {
-			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, `{"claims":[{"statement":"Claim","claim_type":"other","priority_targets":["evidence"],"load_bearing_premises":["one","two"]}]}`)
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, `{"claims":[{"depends_on":[],"independent_support":[],"focused_question":"Which control?","statement":"Claim","claim_type":"other","priority_targets":["evidence"],"load_bearing_premises":["one","two"]}],"central_question":"Does it work?","contributions":["Result"]}`)
 			return
 		}
 		if strings.HasPrefix(req.Messages[0].Content, challenge) {
@@ -232,11 +232,11 @@ func TestForensicToolsAndHiddenText(t *testing.T) {
 			if !strings.Contains(req.Messages[1].Content, "Hidden text stripped from PDF") || strings.Contains(req.Messages[1].Content, "data.xlsx") {
 				t.Error("expected the verified check without the attachment inventory")
 			}
-			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, validSynthesis)
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, majorSynthesis)
 			return
 		}
 		if req.Messages[0].Content == mapPrompt {
-			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, `{"claims":[{"statement":"Claim","claim_type":"other","priority_targets":["evidence"],"load_bearing_premises":["p1"]}]}`)
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, `{"claims":[{"depends_on":[],"independent_support":[],"focused_question":"Which control?","statement":"Claim","claim_type":"other","priority_targets":["evidence"],"load_bearing_premises":["p1"]}],"central_question":"Does it work?","contributions":["Result"]}`)
 			return
 		}
 		// Proof and Code-Forensics both concurrently call inspect_pdf_vectors to exercise race-free map cloning.

@@ -14,6 +14,8 @@ import (
 
 const validSynthesis = `{"summary":"A proposed mechanism","taste":"Its scope exceeds the evidence.","scores":{"soundness":1,"presentation":4,"originality":3,"significance":2,"overall":4,"confidence":5,"recommendation":"Weak Reject"},"rationales":[{"reason":"The premise is unsupported.","cited_ids":["Claim 1"]}]}`
 
+var majorSynthesis = `{"consequences":[{"finding_id":"F1","loses_support":{"reason":"Bound fails","cited_ids":["F1"]},"remains_defensible":{"reason":"Separate evidence","cited_ids":["Claim 1"]}}],` + validSynthesis[1:]
+
 func TestSynthesisSchema(t *testing.T) {
 	a := Artifact{Support: []Support{{ID: "S1"}}, Claims: ClaimMap{{}, {}}, Findings: []harness.Finding{{ID: "F1", Status: "verified"}, {ID: "F2", Status: "unresolved"}}, Clarity: []harness.Finding{{ID: "Q1", Status: "clarity"}}, PriorIDs: []string{"prior-id"}}
 	grounded := strings.Replace(validSynthesis, `"Claim 1"`, `"Claim 2","F1","F2","Q1","prior-id","S1"`, 1)
@@ -66,8 +68,8 @@ func TestSynthesisRepair(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				if len(req.Tools) != 0 || req.Messages[0].Content != synthesisPrompt {
-					t.Error("expected tool-free synthesis")
+				if (len(req.Tools) > 0) != (len(req.Messages) == 2) || req.Messages[0].Content != synthesisPrompt {
+					t.Error("missing manuscript tools")
 				}
 				data := req.Messages[1].Content
 				for _, private := range []string{"Author Name", "private line", "hidden decision", "private file", "paper-id"} {
@@ -137,7 +139,7 @@ func TestBalancedSynthesis(t *testing.T) {
 			return
 		}
 		system, data := req.Messages[0].Content, req.Messages[1].Content
-		answer := validSynthesis
+		answer := majorSynthesis
 		if system == mapPrompt {
 			if !strings.Contains(data, "4: We establish") {
 				t.Error("missing abstract in claim map")
@@ -192,7 +194,7 @@ func TestBalancedSynthesis(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := Artifact{Title: p.Title, Findings: []harness.Finding{{Status: "verified", Core: 1, CheckID: "check", Impact: "substantive"}, {Status: "unresolved"}}, Clarity: []harness.Finding{{Status: "clarity"}}, Verification: []Decision{
+	a := Artifact{Title: p.Title, Findings: []harness.Finding{{ID: "F1", Status: "verified", Core: 1, CheckID: "check", Impact: "substantive"}, {Status: "unresolved"}}, Clarity: []harness.Finding{{Status: "clarity"}}, Verification: []Decision{
 		{Outcome: "verified", Core: 1}, {Outcome: "verified", Core: 1}, {Outcome: "disproved", Core: 1, Reason: "private decision"}, {Outcome: "disproved", Core: 1},
 		{Outcome: "unresolved"}, {Outcome: "clarity"}, {Outcome: "dropped", Core: 1},
 	}}
@@ -294,5 +296,60 @@ func TestBlindHeadinglessAbstract(t *testing.T) {
 	s := session{p: blind}
 	if start != 5 || end != 6 || blind.Lines[2] != "" || len(blind.Sections) != 1 || !strings.Contains(s.brief(), "5: We establish") || !strings.Contains(s.synthesisInput(&Artifact{}).Abstract, "It improves the bound.") {
 		t.Fatal(blind.Lines, start, end)
+	}
+}
+
+func TestManuscriptOnlySynthesis(t *testing.T) {
+	var calls int
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []llm.Message
+			Tools    []llm.Call
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		calls++
+		if calls == 1 {
+			var names []string
+			for _, v := range req.Tools {
+				names = append(names, v.Function.Name)
+			}
+			if strings.Join(names, ",") != "read_section,read_lines,search_text" {
+				t.Error(names)
+			}
+			raw, _ := json.Marshal([]llm.Call{toolCall("a", "read_lines", `{"file":"code/private"}`), toolCall("b", "run_python", `{}`), toolCall("c", "read_section", `{"title":"Results"}`)})
+			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":%s}}]}`, raw)
+			return
+		}
+		if len(req.Tools) != 0 || req.Messages[3].Content != "manuscript only" || req.Messages[4].Content != "tool unavailable" || !strings.Contains(req.Messages[5].Content, "1: result") {
+			t.Error("tool restriction failed")
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, `{"unresolved":[{"reason":"new question","cited_ids":["Claim 1"]}],`+validSynthesis[1:])
+	})
+	s, err := newSession(paper.Bundle{Lines: []string{"result"}, Sections: []paper.Section{{Title: "Results", Start: 1, End: 1}}}, client, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.budget = &Budget{}
+	s.budget.Rounds.Synthesis = 1
+	s.files["code/private"] = "hidden"
+	a := Artifact{Claims: ClaimMap{{}}}
+	if _, err = s.synthesize(t.Context(), client, &a); err != nil || calls != 2 || len(a.Synthesis.Unresolved) != 1 || len(a.Findings) != 0 {
+		t.Fatal(err, a.Synthesis)
+	}
+}
+
+func TestLeadReadingAndDependencies(t *testing.T) {
+	s := session{p: paper.Bundle{Title: "Work", Lines: []string{"first", strings.Repeat("x", 100), "last"}, Sections: []paper.Section{{Start: 3, End: 3}}}}
+	text, omitted := s.leadText(50)
+	if len(text) > 50 || !strings.Contains(text, "1: first") || !strings.Contains(text, "3: last") || len(omitted) != 1 || omitted[0] != (LineRange{2, 2}) {
+		t.Fatal(text, omitted)
+	}
+	for _, c := range []ClaimMap{{{DependsOn: []int{2}}}, {{DependsOn: []int{2}}, {DependsOn: []int{1}}}} {
+		if c.dependencies() == nil {
+			t.Fatal("accepted invalid dependency", c)
+		}
 	}
 }

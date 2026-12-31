@@ -40,7 +40,7 @@ func TestResume(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[],"claims":[{"statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}]}`
+		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[],"claims":[{"depends_on":[],"independent_support":[],"focused_question":"Which control?","statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}],"central_question":"Does it work?","contributions":["Result"]}`
 		if strings.Contains(req.Messages[0].Content, "cited_ids") {
 			answer = `{"summary":"Review","taste":"Limited support","scores":{"soundness":2,"presentation":3,"originality":2,"significance":2,"overall":4,"confidence":3,"recommendation":"Weak Reject"},"rationales":[{"reason":"Evidence is limited","cited_ids":["Claim 1"]}]}`
 		}
@@ -349,7 +349,7 @@ func TestFreezePreservesFailedSynthesis(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[],"claims":[{"statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}]}`
+		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[],"claims":[{"depends_on":[],"independent_support":[],"focused_question":"Which control?","statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}],"central_question":"Does it work?","contributions":["Result"]}`
 		if strings.Contains(req.Messages[0].Content, "cited_ids") {
 			answer = `{"title":"invalid"}`
 		}
