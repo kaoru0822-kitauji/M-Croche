@@ -126,6 +126,10 @@ Alternatively, set `MCROCHE_API_BASE` and `MCROCHE_API_KEY` directly in the envi
 
 The Lead Reviewer maps contributions and dependencies from the blinded manuscript. The review records omitted line ranges, specialist coverage and anchored support. L3 can inspect manuscript text for up to three tool rounds by default. It cites what each major finding weakens and what survives. Newly raised objections remain unresolved.
 
+A specialist reports a calculation as an observation and explains how the measurement compares with the manuscript’s prediction. When there are observations, L3 compares them in one call using the passages, code and actual outputs. This call uses the ordinary budget and leaves the final synthesis reserve intact. Only a reproduction within the tested scope earns independent confirmation. The review keeps counterevidence and uninformative observations with L3’s reasoning.
+
+L3 explains which conclusions the panel tested and whether unfinished work could change the recommendation. Missing experiments limit what the submitted paper establishes. When the panel has left decisive work undone, the partial review retains that explanation and has no verdict.
+
 Use `--l3-field-graph` with `review` or `stream` to include up to three relevant, verified relations from the run’s graph. Both papers, the quote source and the edge recording must predate submission. Each graph-based novelty judgment cites a dated relation. Without eligible edges the ordinary historian comparisons are unchanged.
 
 ## Per-paper review budgets
@@ -150,7 +154,7 @@ All review endpoints need positive input and output prices when budgeting. Each 
 
 Only L3 can use the reserved time and money. Before inspecting the manuscript, L3 budgets for the next response including the expanded conversation. It keeps at least half the remaining time and the configured reserve window for the final response.
 
-A review without a claim map, substantive checks or final synthesis stays under `partial/` and cannot serve as a checkpoint. When some central claims have no checked evidence or completed audit, L3 must explain their effect on confidence. The review records the budget and graph setting. Changing either requires a new `--out` directory. Offline evolution is outside the review budget.
+A review without a verdict stays under `partial/` and cannot serve as a checkpoint. The review records the budget and graph setting. Changing either requires a new `--out` directory. Offline evolution is outside the review budget.
 
 ---
 

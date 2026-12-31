@@ -28,7 +28,7 @@ import (
 type session struct {
 	fieldGraph                             bool
 	synthesis                              bool
-	executions                             map[string]string
+	executions                             map[string]execution
 	budget                                 *Budget
 	redact                                 func(string) string
 	priors                                 map[string][]string

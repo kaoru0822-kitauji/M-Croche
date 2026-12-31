@@ -44,6 +44,8 @@ type Artifact struct {
 	Contributions []string        `json:"contributions"`
 	Omissions     []LineRange     `json:"lead_omissions,omitempty"`
 	Support       []Support       `json:"support,omitempty"`
+	Observations  []Support       `json:"observations,omitempty"`
+	Basis         string          `json:"basis,omitempty"`
 	Coverage      []Coverage      `json:"coverage,omitempty"`
 	Settings
 	Incomplete      []Incomplete `json:"incomplete_checks,omitempty"`
@@ -514,21 +516,24 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 		a = base.withSpecialists(partial)
 		verifier.submit(a.Findings)
 	}
-	for i := range a.Support {
-		a.Support[i].ID = fmt.Sprintf("S%d", i+1)
-	}
 	traces = slices.Concat([]Trace{mapping}, literature, traces)
 	if err := verifier.finish(&a, &traces); err != nil {
 		return a, traces, err
 	}
 	a.orderFindings()
 	a.indexAnchors(p)
-	if !a.assessCoverage() {
-		a.Elapsed = time.Since(start).Seconds()
-		a.SynthesisError = "No substantive checks completed. Assessment is partial and has no verdict."
-		return a, traces, errors.New(a.SynthesisError)
+	l3 := members.member("Synthesis", client)
+	if len(a.Observations) > 0 {
+		tr, err := s.compareExecutions(ctx, l3, &a)
+		traces = append(traces, tr)
+		if exhausted(ctx, err) {
+			a.incomplete(tr.Specialist, err)
+		} else if err != nil {
+			a.SynthesisError = err.Error()
+			return a, traces, fmt.Errorf("execution comparison: %w", err)
+		}
 	}
-	synthesis, err := s.synthesize(synthesisCtx, members.member("Synthesis", client), &a)
+	synthesis, err := s.synthesize(synthesisCtx, l3, &a)
 	traces = append(traces, synthesis)
 	a.Elapsed = time.Since(start).Seconds()
 	if err != nil {
@@ -550,7 +555,15 @@ func (a Artifact) withSpecialists(partial []Artifact) Artifact {
 	a.discoveries = map[string]Friction{}
 	for _, r := range partial {
 		a.Online.Add(r.Online)
-		a.Support = append(a.Support, r.Support...)
+		for _, v := range r.Support {
+			if v.Kind == "observation" {
+				v.ID = fmt.Sprintf("E%d", len(a.Observations)+1)
+				a.Observations = append(a.Observations, v)
+			} else {
+				v.ID = fmt.Sprintf("S%d", len(a.Support)+1)
+				a.Support = append(a.Support, v)
+			}
+		}
 		a.Coverage = append(a.Coverage, r.Coverage...)
 		if len(r.Incomplete) > 0 {
 			a.Incomplete = append(a.Incomplete, r.Incomplete...)
@@ -682,7 +695,7 @@ func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence 
 				if c.Function.Name == "run_python" {
 					executed = true
 					if s.executions != nil {
-						s.executions[c.ID] = strings.TrimSpace(content)
+						s.executions[c.ID] = execution{c.Function.Arguments, strings.TrimSpace(content)}
 					}
 				}
 			}
@@ -716,7 +729,7 @@ func (s session) specialist(ctx context.Context, client *llm.Client, system, evi
 		Edge     *graph.Edge `json:"edge"`
 	}
 	var answer response
-	s.executions = make(map[string]string)
+	s.executions = make(map[string]execution)
 	system += reportFormat
 	msgs, steps, executed, err := s.ask(ctx, client, system, evidence, &a, func(content string) error {
 		answer = response{}

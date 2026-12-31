@@ -29,6 +29,9 @@ func render(path, out string) error {
 	if a.SynthesisError != "" {
 		fmt.Fprintf(&b, "## Partial assessment\n\n%s\n\n", html.EscapeString(a.SynthesisError))
 	}
+	if a.Basis != "" {
+		fmt.Fprintf(&b, "## Basis for judgment\n\n%s\n\n", html.EscapeString(a.Basis))
+	}
 	if len(a.Incomplete) > 0 {
 		fmt.Fprintf(&b, "## Incomplete checks\n\n%s\n\n", a.ConfidenceLimit)
 		for _, item := range a.Incomplete {
@@ -44,9 +47,6 @@ func render(path, out string) error {
 		fmt.Fprintf(&b, "| Soundness | %d/4 |\n| Presentation | %d/4 |\n| Originality | %d/4 |\n| Significance | %d/4 |\n", s.Soundness, s.Presentation, s.Originality, s.Significance)
 		fmt.Fprintf(&b, "| Overall | %d/10 |\n| Confidence | %d/5 |\n| Recommendation | %s |\n\n", s.Overall, s.Confidence, html.EscapeString(s.Recommendation))
 		fmt.Fprintf(&b, "### L3 Synthesis\n\n%s\n\n### Rationales\n\n", html.EscapeString(assessment.Taste))
-		if r := assessment.ConfidenceReason; r != nil {
-			fmt.Fprintf(&b, "Confidence — %s (%s)\n\n", html.EscapeString(r.Reason), html.EscapeString(strings.Join(r.CitedIDs, ", ")))
-		}
 		for _, r := range assessment.GraphNovelty {
 			fmt.Fprintf(&b, "Graph-based novelty — %s (%s)\n\n", html.EscapeString(r.Reason), html.EscapeString(strings.Join(r.CitedIDs, ", ")))
 		}
@@ -68,10 +68,13 @@ func render(path, out string) error {
 		}
 		b.WriteByte('\n')
 	}
-	if len(a.Support) > 0 {
-		b.WriteString("## Supporting evidence\n\n")
-		for _, v := range a.Support {
+	if evidence := slices.Concat(a.Support, a.Observations); len(evidence) > 0 {
+		b.WriteString("## Evidence\n\n")
+		for _, v := range evidence {
 			fmt.Fprintf(&b, "- %s · Claim %d · %s (%s, line %d) — %s. %s (%s)\n", v.ID, v.Claim, html.EscapeString(v.Kind), html.EscapeString(v.Reviewer), v.Line, html.EscapeString(v.Check), html.EscapeString(v.Result), html.EscapeString(v.Scope))
+			if v.Execution != "" {
+				fmt.Fprintf(&b, "  - Execution %s — %s\n  - Specialist — %s\n  - L3 — %s\n", html.EscapeString(v.Execution), html.EscapeString(v.Output), html.EscapeString(v.Comparison), html.EscapeString(v.Assessment))
+			}
 		}
 		b.WriteByte('\n')
 	}

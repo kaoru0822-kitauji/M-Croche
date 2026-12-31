@@ -12,9 +12,14 @@ import (
 	"github.com/Mila/M-Croche/internal/paper"
 )
 
-const validSynthesis = `{"summary":"A proposed mechanism","taste":"Its scope exceeds the evidence.","scores":{"soundness":1,"presentation":4,"originality":3,"significance":2,"overall":4,"confidence":5,"recommendation":"Weak Reject"},"rationales":[{"reason":"The premise is unsupported.","cited_ids":["Claim 1"]}]}`
+const validVerdict = `{"summary":"A proposed mechanism","taste":"Its scope exceeds the evidence.","scores":{"soundness":1,"presentation":4,"originality":3,"significance":2,"overall":4,"confidence":5,"recommendation":"Weak Reject"},"rationales":[{"reason":"The premise is unsupported.","cited_ids":["Claim 1"]}]}`
 
-var majorSynthesis = `{"consequences":[{"finding_id":"F1","loses_support":{"reason":"Bound fails","cited_ids":["F1"]},"remains_defensible":{"reason":"Separate evidence","cited_ids":["Claim 1"]}}],` + validSynthesis[1:]
+func judgmentWith(verdict string) string {
+	return `{"unassessed_claims":[],"basis":"The premise was checked against the proof.","verdict":` + verdict + `}`
+}
+
+var validSynthesis = judgmentWith(validVerdict)
+var majorSynthesis = judgmentWith(`{"consequences":[{"finding_id":"F1","loses_support":{"reason":"Bound fails","cited_ids":["F1"]},"remains_defensible":{"reason":"Separate evidence","cited_ids":["Claim 1"]}}],` + validVerdict[1:])
 
 func TestSynthesisSchema(t *testing.T) {
 	a := Artifact{Support: []Support{{ID: "S1"}}, Claims: ClaimMap{{}, {}}, Findings: []harness.Finding{{ID: "F1", Status: "verified"}, {ID: "F2", Status: "unresolved"}}, Clarity: []harness.Finding{{ID: "Q1", Status: "clarity"}}, PriorIDs: []string{"prior-id"}}
@@ -53,23 +58,6 @@ func TestSynthesisSchema(t *testing.T) {
 		if _, err := a.parseSynthesis(strings.Replace(validSynthesis, change[0], change[1], 1)); err == nil {
 			t.Errorf("accepted substitution %q", change)
 		}
-	}
-}
-
-func TestConfidenceRequiresClaimCoverage(t *testing.T) {
-	a := Artifact{Claims: ClaimMap{{}, {}}, Coverage: []Coverage{{Claim: 1, Status: "completed"}, {Claim: 2, Status: "partial"}}, Support: []Support{{Claim: 2, Kind: "author_statement"}}}
-	if !a.assessCoverage() || len(a.Unassessed) != 1 || a.Unassessed[0] != 2 {
-		t.Fatal(a.Unassessed)
-	}
-	reason := `{"confidence_reason":{"reason":"No audit of the second claim","cited_ids":["Claim 2"]},`
-	reduced := strings.Replace(validSynthesis, `"confidence":5`, `"confidence":3`, 1)
-	for _, invalid := range []string{reason + validSynthesis[1:], reduced, strings.Replace(reason, "Claim 2", "Claim 1", 1) + reduced[1:]} {
-		if _, err := a.parseSynthesis(invalid); err == nil {
-			t.Fatal("accepted unjustified confidence", invalid)
-		}
-	}
-	if _, err := a.parseSynthesis(reason + reduced[1:]); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -187,7 +175,7 @@ func TestBalancedSynthesis(t *testing.T) {
 			if v.Verified != 1 || v.Disproved != 2 || v.Unresolved != 1 || v.Clarity != 1 || len(v.ByClaim) != 1 || v.ByClaim[1]["disproved"] != 2 || v.ByClaim[1]["substantive"] != 1 || len(v.ByClaim[1]) != 2 {
 				t.Error("unexpected counts", v)
 			}
-			for _, term := range []string{"paper_strengths", "contribution_type", "verification_summary", "root cause", "fatal", "localized_fixable", "Confidence only", "conceptual departure"} {
+			for _, term := range []string{"paper_strengths", "contribution_type", "verification_summary", "root cause", "fatal", "localized_fixable", "conceptual departure"} {
 				if !strings.Contains(system, term) {
 					t.Error("missing calibration", term)
 				}
@@ -229,7 +217,7 @@ func TestBalancedSynthesis(t *testing.T) {
 func TestScoreAnchors(t *testing.T) {
 	for _, anchor := range []string{
 		"Originality (1–4)", "overturning assumptions", "Presentation (1–4)", "minor omissions",
-		"Disproved attacks were cleared", "failed_checks and missing comparisons affect Confidence only",
+		"Disproved attacks do not confirm claims", "failed_checks and missing comparisons are not established defects",
 		"independent verified integrity defects", "apply Soundness 1–2 and Overall 2–3 even when independent results survive", "Exclude localized_fixable", "demonstrated dependencies",
 		"verified fatal finding invalidates a central claim", "all central claims remain plausible", "1 fatal flaw", "3 solid core", "4 rigorous and well-supported",
 		"2 narrow", "3 solid sub-area advance", "4 field-shifting insight",
@@ -343,7 +331,7 @@ func TestManuscriptOnlySynthesis(t *testing.T) {
 		if len(req.Tools) != 0 || req.Messages[3].Content != "manuscript only" || req.Messages[4].Content != "tool unavailable" || !strings.Contains(req.Messages[5].Content, "1: result") {
 			t.Error("tool restriction failed")
 		}
-		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, `{"unresolved":[{"reason":"new question","cited_ids":["Claim 1"]}],`+validSynthesis[1:])
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, judgmentWith(`{"unresolved":[{"reason":"new question","cited_ids":["Claim 1"]}],`+validVerdict[1:]))
 	})
 	s, err := newSession(paper.Bundle{Lines: []string{"result"}, Sections: []paper.Section{{Title: "Results", Start: 1, End: 1}}}, client, nil)
 	if err != nil {

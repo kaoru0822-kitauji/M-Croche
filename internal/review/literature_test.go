@@ -181,7 +181,7 @@ func TestSynthesisFieldGraphCutoff(t *testing.T) {
 			if err := json.Unmarshal([]byte(data), &in); err != nil || len(in.Relations) != 1 || in.Relations[0].Quote != "trial control" || in.Relations[0].SourceDate != "2021-01-01" || in.Relations[0].FromDate != "2022-01-01" {
 				t.Error("missing dated evidence", err, in.Relations)
 			}
-			answer = `{"graph_novelty":[{"reason":"Control predates the submission","cited_ids":["G1"]}],` + validSynthesis[1:]
+			answer = judgmentWith(`{"graph_novelty":[{"reason":"Control predates the submission","cited_ids":["G1"]}],` + validVerdict[1:])
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
 	})
@@ -220,7 +220,7 @@ func TestSynthesisFieldGraphCutoff(t *testing.T) {
 	if len(off.Relations) != 0 || len(off.Comparisons) != 1 || len(on.Comparisons) != 1 || on.Comparisons[0] != off.Comparisons[0] || len(on.Synthesis.GraphNovelty) != 1 {
 		t.Fatal(off.Comparisons, on.Comparisons, on.Relations)
 	}
-	for _, raw := range []string{validSynthesis, `{"graph_novelty":[{"reason":"unsourced","cited_ids":[]}],` + validSynthesis[1:], `{"graph_novelty":[{"reason":"unknown","cited_ids":["G2"]}],` + validSynthesis[1:]} {
+	for _, raw := range []string{validSynthesis, judgmentWith(`{"graph_novelty":[{"reason":"unsourced","cited_ids":[]}],` + validVerdict[1:]), judgmentWith(`{"graph_novelty":[{"reason":"unknown","cited_ids":["G2"]}],` + validVerdict[1:])} {
 		if _, err := on.parseSynthesis(raw); err == nil {
 			t.Error("accepted unsourced novelty")
 		}

@@ -42,7 +42,7 @@ func TestResume(t *testing.T) {
 		}
 		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[],"claims":[{"depends_on":[],"independent_support":[],"focused_question":"Which control?","statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}],"central_question":"Does it work?","contributions":["Result"]}`
 		if strings.Contains(req.Messages[0].Content, "cited_ids") {
-			answer = `{"summary":"Review","taste":"Limited support","scores":{"soundness":2,"presentation":3,"originality":2,"significance":2,"overall":4,"confidence":3,"recommendation":"Weak Reject"},"rationales":[{"reason":"Evidence is limited","cited_ids":["Claim 1"]}]}`
+			answer = `{"basis":"The assigned control was checked.","unassessed_claims":[],"verdict":{"summary":"Review","taste":"Limited support","scores":{"soundness":2,"presentation":3,"originality":2,"significance":2,"overall":4,"confidence":3,"recommendation":"Weak Reject"},"rationales":[{"reason":"Evidence is limited","cited_ids":["Claim 1"]}]}}`
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":11}}`, answer)
 	}))
@@ -365,8 +365,9 @@ func TestGraphRepairCheckpoint(t *testing.T) {
 	}
 }
 
-func TestFreezePreservesFailedSynthesis(t *testing.T) {
-	var skipped atomic.Bool
+func TestFreezeRequiresVerdict(t *testing.T) {
+	var audit atomic.Value
+	audit.Store("")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Messages []llm.Message }
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -374,11 +375,24 @@ func TestFreezePreservesFailedSynthesis(t *testing.T) {
 			return
 		}
 		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[],"claims":[{"depends_on":[],"independent_support":[],"focused_question":"Which control?","statement":"Claim","claim_type":"other","priority_targets":["test"],"load_bearing_premises":["premise"]}],"central_question":"Does it work?","contributions":["Result"]}`
-		if skipped.Load() {
-			answer = strings.Replace(answer, `"completed"`, `"skipped"`, 1)
-		}
-		if strings.Contains(req.Messages[0].Content, "cited_ids") {
-			answer = `{"title":"invalid"}`
+		role := req.Messages[0].Content
+		work := audit.Load().(string)
+		if strings.HasPrefix(role, "You are the L3 Reviewer") {
+			switch work {
+			case "":
+				answer = `{"title":"invalid"}`
+			case "Proof":
+				answer = `{"unassessed_claims":[],"basis":"Proof independently verified the only claim.","verdict":{"summary":"A correct proof","taste":"Useful result","scores":{"soundness":4,"presentation":3,"originality":2,"significance":2,"overall":6,"confidence":4,"recommendation":"Weak Accept"},"rationales":[{"reason":"The invariant holds.","cited_ids":["Claim 1"]}]}}`
+			default:
+				answer = `{"unassessed_claims":[1],"basis":"The check of presentation leaves the invariant untested.","verdict":null}`
+			}
+		} else if work != "" && !strings.HasPrefix(role, "You are the Lead Reviewer") {
+			status, check := "skipped", "No audit"
+			if strings.HasPrefix(role, work+" reviewer") {
+				status = "completed"
+				check = map[string]string{"Literature": "Citation format", "Methodology": "Units in caption", "Proof": "Verified base case and induction step"}[work]
+			}
+			answer = fmt.Sprintf(`{"findings":[],"support":[],"coverage":[{"status":%q,"check":%q}]}`, status, check)
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
 	}))
@@ -414,17 +428,32 @@ func TestFreezePreservesFailedSynthesis(t *testing.T) {
 		t.Fatal(len(lines), last.Usage, err)
 	}
 
-	// A response from every specialist still provides no audit if all skipped.
-	skipped.Store(true)
+	// Both panel-wide and claim-specific work can leave the theorem untouched.
 	p.HiddenText = nil
-	if _, err = freeze(t.Context(), Config{Reviewer: c}, p, harness.Version{Name: "v0"}, nil, path); err == nil {
-		t.Fatal("issued verdict without checks")
+	run := func() (review.Artifact, error) {
+		return freeze(t.Context(), Config{Reviewer: c}, p, harness.Version{Name: "v0"}, nil, path)
 	}
-	var partial review.Artifact
-	if err := store.Read(filepath.Join(dir, "review.json"), &partial); err != nil || len(partial.Coverage) != 4 || partial.Synthesis != nil || len(partial.Unassessed) != 1 || partial.Online.Calls != 5 {
-		t.Fatal(err, partial)
+	for _, role := range []string{"Literature", "Methodology"} {
+		audit.Store(role)
+		if _, err := run(); err == nil {
+			t.Fatal("issued a verdict for", role)
+		}
+		var partial review.Artifact
+		if err := store.Read(filepath.Join(dir, "review.json"), &partial); err != nil || partial.Basis == "" || partial.Synthesis != nil || len(partial.Unassessed) != 1 || partial.Online.Calls != 6 {
+			t.Fatal(err, partial)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("saved partial assessment as a checkpoint")
+		}
 	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("saved unchecked paper as a completed review")
+	// A clean proof audit supplies a basis without producing any findings.
+	audit.Store("Proof")
+	complete, err := run()
+	if err != nil || complete.Synthesis == nil || len(complete.Findings) != 0 {
+		t.Fatal(err, complete)
+	}
+	srv.Close()
+	if resumed, err := run(); err != nil || resumed.Basis != complete.Basis {
+		t.Fatal("failed to reuse completed review", err)
 	}
 }

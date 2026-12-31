@@ -420,7 +420,10 @@ func TestSharedReviewBudget(t *testing.T) {
 			if len(req.Tools) != 0 {
 				t.Error("offered tools when only final synthesis fits")
 			}
-			answer = `{"confidence_reason":{"reason":"Limited audit of the control","cited_ids":["Claim 1"]},` + strings.Replace(validSynthesis[1:], `"confidence":5`, `"confidence":2`, 1)
+			answer = validSynthesis
+			if stall.Load() {
+				answer = `{"unassessed_claims":[1],"basis":"The deadline prevented checking the premise.","verdict":null}`
+			}
 			cost = 0.15
 		default:
 			if stall.Load() {
@@ -466,30 +469,63 @@ func TestSharedReviewBudget(t *testing.T) {
 	stall.Store(true)
 	b.Cost, b.Concurrent, b.Seconds, b.Reserve.Seconds = 3, 1, 4, 3
 	a, err := run()
-	if err == nil || calls.Load() != 8 || len(a.Incomplete) != 4 || a.Synthesis != nil || a.SynthesisError == "" {
+	if err == nil || calls.Load() != 9 || len(a.Incomplete) != 4 || a.Synthesis != nil || a.SynthesisError == "" {
 		t.Fatal(err, calls.Load(), a.Incomplete)
 	}
 }
 
 func TestSupportScopeAndSource(t *testing.T) {
-	s := session{p: paper.Bundle{Lines: []string{"The control used 10 epochs."}}, executions: map[string]string{
-		"calc":          `{"check":"epochs","result":"10","scope":"one seed"}`,
-		"unrelated":     `{"check":"rows","result":"10","scope":"one seed"}`,
-		"contradiction": `{"check":"epochs","result":"9","scope":"one seed"}`,
+	s := session{p: paper.Bundle{Lines: []string{"The control used 10 epochs."}}, executions: map[string]execution{
+		"calc":          {output: `{"check":"epochs","result":"10","scope":"one seed"}`},
+		"unrelated":     {args: `{"code":"print(len(log))"}`, output: `{"check":"rows","result":"10","scope":"one seed"}`},
+		"contradiction": {output: `{"check":"epochs","result":"9","scope":"one seed"}`},
 	}}
-	v := Support{Claim: 1, Line: 1, Quote: "10 epochs", Kind: "independent_confirmation", Execution: "calc", Check: "epochs", Result: "10", Scope: "one seed"}
+	v := Support{Claim: 1, Line: 1, Quote: "10 epochs", Kind: "observation", Comparison: "The log measures completed epochs for one run.", Execution: "calc", Check: "epochs", Result: "10", Scope: "one seed"}
 	check := func(v Support) error {
 		return s.validateReport([]Support{v}, []Coverage{{Status: "completed", Check: "epochs"}}, 2, 1)
 	}
-	records := []Support{v}
+	records := []Support{v, v, v}
+	records[1].Execution, records[1].Check = "unrelated", "rows"
+	records[1].Comparison = "Ten rows confirm ten epochs."
+	records[2].Execution, records[2].Result = "contradiction", "9"
+	records[2].Comparison = "Only nine epochs were completed."
 	if err := s.validateReport(records, []Coverage{{Status: "completed", Check: "epochs"}}, 2, 1); err != nil {
 		t.Fatal(err)
 	}
-	in := s.synthesisInput(&Artifact{Support: records})
-	if in.Support[0].Output != s.executions["calc"] {
-		t.Fatal("missing execution evidence")
+	a := Artifact{Claims: ClaimMap{{Statement: s.p.Lines[0]}}}.withSpecialists([]Artifact{{Support: records}})
+	if len(a.Support) != 0 || len(a.Observations) != 3 {
+		t.Fatal("execution provenance alone earned credit", a.Support)
+	}
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		for _, want := range []string{s.p.Lines[0], records[1].Comparison, "print(len(log))", `\"result\":\"9\"`} {
+			if !strings.Contains(req.Messages[1].Content, want) {
+				t.Error("missing comparison evidence", want)
+			}
+		}
+		answer := `{"E1":{"reason":"The completed count agrees for this seed.","judgment":"independent_confirmation"},"E2":{"reason":"Multiple rows per epoch are possible.","judgment":"not_comparable"},"E3":{"reason":"The same measure falls short.","judgment":"counterevidence"}}`
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
+	})
+	s.redact = func(text string) string { return text }
+	if _, err := s.compareExecutions(t.Context(), client, &a); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Support) != 1 || a.Support[0].Kind != "independent_confirmation" || a.Support[0].ID != "E1" || a.Support[0].Scope != "one seed" ||
+		len(a.Observations) != 2 || a.Observations[0].Kind != "not_comparable" || a.Observations[0].Assessment == "" || a.Observations[1].Kind != "counterevidence" {
+		t.Fatal(a.Support, a.Observations)
+	}
+	for _, id := range []string{"E1", "E2", "E3"} {
+		_, err := a.parseSynthesis(strings.Replace(validSynthesis, "Claim 1", id, 1))
+		if (err != nil) != (id == "E2") {
+			t.Errorf("citation %s: %v", id, err)
+		}
 	}
 	for _, change := range []func(*Support){
+		func(v *Support) { v.Kind = "independent_confirmation" }, func(v *Support) { v.Comparison = "" },
 		func(v *Support) { v.Claim = 2 }, func(v *Support) { v.Claim = 0 }, func(v *Support) { v.Line = 2 },
 		func(v *Support) { v.Quote = "12 epochs" }, func(v *Support) { v.Execution = "unknown" },
 		func(v *Support) { v.Execution = "unrelated" }, func(v *Support) { v.Execution = "contradiction" }, func(v *Support) { v.Scope = "all seeds" },
