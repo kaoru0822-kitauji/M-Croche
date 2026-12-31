@@ -26,6 +26,7 @@ import (
 )
 
 type session struct {
+	budget                                 *Budget
 	redact                                 func(string) string
 	priors                                 map[string][]string
 	p                                      paper.Bundle

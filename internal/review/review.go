@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -27,15 +28,23 @@ type Friction struct {
 	Summary  string `json:"summary"`
 	Steps    int    `json:"steps_used,omitempty"`
 }
+type Options struct {
+	Panel  Panel
+	Budget *Budget
+}
+
 type Artifact struct {
-	Venue          string       `json:"venue,omitempty"`
-	VenueRules     []string     `json:"venue_rules,omitempty"`
-	ManuscriptHash string       `json:"manuscript_hash,omitempty"`
-	HarnessHash    string       `json:"harness_hash,omitempty"`
-	Rounds         [][]string   `json:"literature_rounds,omitempty"`
-	PriorQueries   []string     `json:"prior_queries,omitempty"`
-	PriorIDs       []string     `json:"prior_ids,omitempty"`
-	Comparisons    []Comparison `json:"comparisons,omitempty"`
+	Budget          *Budget      `json:"budget,omitempty"`
+	Incomplete      []Incomplete `json:"incomplete_checks,omitempty"`
+	ConfidenceLimit string       `json:"confidence_limit,omitempty"`
+	Venue           string       `json:"venue,omitempty"`
+	VenueRules      []string     `json:"venue_rules,omitempty"`
+	ManuscriptHash  string       `json:"manuscript_hash,omitempty"`
+	HarnessHash     string       `json:"harness_hash,omitempty"`
+	Rounds          [][]string   `json:"literature_rounds,omitempty"`
+	PriorQueries    []string     `json:"prior_queries,omitempty"`
+	PriorIDs        []string     `json:"prior_ids,omitempty"`
+	Comparisons     []Comparison `json:"comparisons,omitempty"`
 	// Stage proposed discoveries until the skeptical pass confirms them.
 	discoveries map[string]Friction
 
@@ -236,10 +245,24 @@ func newSession(p paper.Bundle, client *llm.Client, g *graph.Graph) (session, er
 	return s, nil
 }
 
-func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Version, g *graph.Graph, members Panel) (Artifact, []Trace, error) {
+func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Version, g *graph.Graph, opts Options) (Artifact, []Trace, error) {
 	start := time.Now()
 	a := Artifact{ID: p.ID, Version: v.Name, Findings: []harness.Finding{}, Friction: []Friction{}, Stats: map[string]harness.Stats{}}
+	members := opts.Panel
+	synthesisCtx := ctx
+	a.Budget = opts.Budget
+	if a.Budget != nil {
+		for _, role := range roleNames {
+			if !members.member(role, client).Priced() {
+				return a, nil, fmt.Errorf("%s: --budget requires positive input and output prices", role)
+			}
+		}
+		var cancel context.CancelFunc
+		ctx, synthesisCtx, cancel = a.Budget.contexts(ctx, start)
+		defer cancel()
+	}
 	s, err := newSession(p, client, g)
+	s.budget = a.Budget
 	if err != nil {
 		return a, nil, err
 	}
@@ -266,13 +289,21 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	}()
 	mapping, err := a.mapClaims(parallel, members.member("ClaimMap", client), s.brief())
 	if err != nil {
+		if exhausted(ctx, err) {
+			a.incomplete("Claim map and dependent assignments", err)
+			a.SynthesisError = "Cannot synthesize without a claim map"
+		}
 		cancel(fmt.Errorf("claim map: %w", err))
 	} else {
 		log.Printf("claim map done (%d claims, %s)", len(a.Claims), time.Since(start).Round(time.Millisecond))
 	}
 	wg.Wait()
-	if err := context.Cause(parallel); err != nil {
-		return a, nil, err
+	if cause := context.Cause(parallel); cause != nil {
+		if err != nil || context.Cause(ctx) != errTime {
+			a.Elapsed = time.Since(start).Seconds()
+			return a, []Trace{mapping}, cause
+		}
+		a.incomplete("Reference lookup", cause)
 	}
 	outs := make([]harness.Output, len(v.Checks))
 	times := make([]float64, len(v.Checks))
@@ -319,6 +350,9 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 			stats.Skipped++
 		}
 		if out.Error != "" {
+			if context.Cause(ctx) == errTime {
+				a.incomplete(c.ID, errTime)
+			}
 			stats.Errors++
 			a.Friction = append(a.Friction, Friction{"tool_failure", "verification", out.Error, 0})
 		}
@@ -373,7 +407,10 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	}
 	literature, err := s.literature(ctx, members.member("Literature", client), &a, input.References)
 	if err != nil {
-		return a, nil, fmt.Errorf("literature: %w", err)
+		if !exhausted(ctx, err) {
+			return a, nil, fmt.Errorf("literature: %w", err)
+		}
+		a.incomplete("Historian and baseline comparisons", err)
 	}
 	index := s.brief()
 	brief := a.evidence(index)
@@ -399,6 +436,9 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 			panel.vision = member.Vision()
 			panel.python = role.name == "Proof" || role.name == "Code-Forensics"
 			panel.rounds = SpecialistRounds
+			if s.budget != nil && role.name == "Proof" {
+				panel.rounds = s.budget.Rounds.Proof
+			}
 			if role.name == "Code-Forensics" && p.CodeDir == "" && len(p.Attachments) == 0 {
 				panel.rounds = compactRounds
 				role.task = manuscriptForensics
@@ -409,6 +449,9 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 				claim := claims[role.claimID-1]
 				tr.Specialist = fmt.Sprintf("Methodology (Claim %d)", role.claimID)
 				panel.rounds = compactRounds
+				if s.budget != nil {
+					panel.rounds = s.budget.Rounds.Methodology
+				}
 				in.ClaimTypes = []string{claim.Type}
 				role.task += VenueCriteria(p.Venue, p.Rules)
 				raw, _ := json.Marshal(claim)
@@ -420,6 +463,9 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 			tr.Model, tr.Effort, tr.Usage = member.Model(), member.Effort, r.Online
 			tr.End = time.Now()
 			if err != nil {
+				if exhausted(ctx, err) {
+					r.incomplete(tr.Specialist, err)
+				}
 				r.Friction = append(r.Friction, Friction{"specialist_failure", tr.Specialist, err.Error(), 0})
 			} else {
 				log.Printf("%s done (%d candidates, %s)", tr.Specialist, len(r.Findings), tr.End.Sub(tr.Start).Round(time.Millisecond))
@@ -446,15 +492,18 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	if err := verifier.finish(&a, &traces); err != nil {
 		return a, traces, err
 	}
-	if failed == len(specialists) {
+	if failed == len(specialists) && len(a.Incomplete) == 0 {
 		return a, traces, fmt.Errorf("all specialists failed: %v", a.Friction)
 	}
 	a.orderFindings()
 	a.indexAnchors(p)
-	synthesis, err := s.synthesize(ctx, members.member("Synthesis", client), &a)
+	synthesis, err := s.synthesize(synthesisCtx, members.member("Synthesis", client), &a)
 	traces = append(traces, synthesis)
 	a.Elapsed = time.Since(start).Seconds()
 	if err != nil {
+		if errors.Is(err, llm.ErrBudget) || errors.Is(err, context.DeadlineExceeded) {
+			a.incomplete("Synthesis", err)
+		}
 		a.SynthesisError = err.Error()
 		return a, traces, fmt.Errorf("synthesis: %w", err)
 	}
@@ -465,10 +514,15 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 func (a Artifact) withSpecialists(partial []Artifact) Artifact {
 	a.Findings = slices.Clone(a.Findings)
 	a.Friction = slices.Clip(a.Friction)
+	a.Incomplete = slices.Clip(a.Incomplete)
 	a.Verification = slices.Clip(a.Verification)
 	a.discoveries = map[string]Friction{}
 	for _, r := range partial {
 		a.Online.Add(r.Online)
+		if len(r.Incomplete) > 0 {
+			a.Incomplete = append(a.Incomplete, r.Incomplete...)
+			a.ConfidenceLimit = r.ConfidenceLimit
+		}
 		a.Verification = append(a.Verification, r.Verification...)
 		a.Friction = append(a.Friction, r.Friction...)
 		maps.Copy(a.discoveries, r.discoveries)
@@ -492,6 +546,9 @@ func (s *session) ask(ctx context.Context, client *llm.Client, system, evidence 
 	rounds := s.rounds
 	if s.verifier {
 		rounds = VerifierRounds
+		if s.budget != nil {
+			rounds = s.budget.Rounds.Verifier
+		}
 	} else if rounds == 0 {
 		rounds = SpecialistRounds
 	}

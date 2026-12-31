@@ -26,6 +26,13 @@ func render(path, out string) error {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Review of %s\n\n%s · %s\n\n", html.EscapeString(a.Title), a.ID, a.Version)
+	if len(a.Incomplete) > 0 {
+		fmt.Fprintf(&b, "## Incomplete checks\n\n%s\n\n", a.ConfidenceLimit)
+		for _, item := range a.Incomplete {
+			fmt.Fprintf(&b, "- %s (%s)\n", html.EscapeString(item.Check), html.EscapeString(item.Reason))
+		}
+		b.WriteByte('\n')
+	}
 	if assessment := a.Synthesis; assessment != nil {
 		b.WriteString("## Overall Assessment & Scores\n\n")
 		fmt.Fprintf(&b, "%s\n\n", html.EscapeString(assessment.Summary))

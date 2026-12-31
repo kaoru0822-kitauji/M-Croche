@@ -59,6 +59,7 @@ func run(args []string) error {
 	case "review", "stream":
 		var input string
 		stream := args[0] == "stream"
+		budget := f.String("budget", "", "per-paper YAML review budget")
 		spec := f.String("panel-models", "", "comma-separated role=model[@effort] assignments for claimmap,proof,methodology,code,literature,verifier,synthesis")
 		offline := f.Bool("offline", false, "use only local literature and cached prior papers")
 		out := f.String("out", "", "run directory")
@@ -96,7 +97,14 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		c := loop.Config{Panel: members, Offline: *offline, GraphOnly: graphOnly, HarnessOnly: harnessOnly, FromVersion: *fromVersion, Ungated: ungated, Root: *out, Block: block, Reviewer: client}
+		opts := review.Options{Panel: members}
+		if *budget != "" {
+			opts.Budget, err = review.LoadBudget(*budget)
+			if err != nil {
+				return err
+			}
+		}
+		c := loop.Config{Review: opts, Offline: *offline, GraphOnly: graphOnly, HarnessOnly: harnessOnly, FromVersion: *fromVersion, Ungated: ungated, Root: *out, Block: block, Reviewer: client}
 		if !stream {
 			p, err := paper.Load(input)
 			if err != nil {

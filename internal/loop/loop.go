@@ -43,7 +43,7 @@ type State struct {
 }
 
 type Config struct {
-	Panel                  review.Panel
+	Review                 review.Options
 	Offline                bool
 	GraphOnly, HarnessOnly bool
 	FromVersion            string
@@ -102,7 +102,7 @@ func freeze(ctx context.Context, c Config, p paper.Bundle, v harness.Version, g 
 	if !errors.Is(err, os.ErrNotExist) {
 		return a, err
 	}
-	a, trace, err := review.Run(ctx, c.Reviewer, p, v, g, c.Panel)
+	a, trace, err := review.Run(ctx, c.Reviewer, p, v, g, c.Review)
 	if err != nil {
 		if a.SynthesisError == "" {
 			return a, err

@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -107,7 +109,7 @@ func TestStreamingPanelOrder(t *testing.T) {
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"prompt_tokens":1}}`, answer)
 	})
 	client.Effort = "high"
-	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: lines}, harness.Version{}, nil, nil)
+	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: lines}, harness.Version{}, nil, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +193,7 @@ func TestConcurrentGroundAndMap(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	})
-	a, _, err := Run(ctx, client, p, harness.Version{}, g, nil)
+	a, _, err := Run(ctx, client, p, harness.Version{}, g, Options{})
 	if err != nil || a.Grounding.Matches["crossref"] != 6 {
 		t.Fatal(err, a.Grounding)
 	}
@@ -307,7 +309,7 @@ func TestClaimAuditors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, traces, err := Run(ctx, client, p, v, nil, members)
+	a, traces, err := Run(ctx, client, p, v, nil, Options{Panel: members})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +351,7 @@ func TestPartialPanelFailure(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	})
-	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"anchor"}}, harness.Version{}, nil, nil)
+	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"anchor"}}, harness.Version{}, nil, Options{})
 	if err != nil || len(traces) != 7 || len(a.Findings) != 1 || a.Findings[0].Status != "unresolved" || !strings.Contains(a.Findings[0].Evidence, "bad request") || a.Friction[0].Kind != "specialist_failure" || a.Friction[1].Kind != "verification_failure" {
 		t.Fatal(err, a.Friction, a.Findings, len(traces))
 	}
@@ -381,5 +383,72 @@ func TestRepairFinalToolCall(t *testing.T) {
 	_, steps, _, err := s.ask(t.Context(), client, "review", "input", &Artifact{}, d.parse)
 	if err != nil || steps != 0 || d.Outcome != "disproved" || d.Impact != "" {
 		t.Fatal(err, d)
+	}
+}
+
+func TestSharedReviewBudget(t *testing.T) {
+	var calls atomic.Int32
+	var stall atomic.Bool
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		calls.Add(1)
+		answer, cost := `{"findings":[]}`, 0.16
+		switch req.Messages[0].Content {
+		case mapPrompt:
+			answer, cost = validMap, 0.02
+		case synthesisPrompt:
+			if !strings.Contains(req.Messages[1].Content, "incomplete_checks") || !strings.Contains(req.Messages[1].Content, "confidence_limit") {
+				t.Error("missing budget impact")
+			}
+			answer, cost = validSynthesis, 0.15
+		default:
+			if stall.Load() {
+				<-r.Context().Done()
+				return
+			}
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":%f}}`, answer, cost)
+	})
+	var b Budget
+	b.Cost, b.Reserve.Cost, b.Concurrent, b.Seconds = 0.45, 0.20, 4, 30
+	b.Rounds.Proof, b.Rounds.Verifier, b.Rounds.Methodology = 1, 1, 1
+	run := func() (Artifact, error) {
+		a, _, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"anchor"}}, harness.Version{}, nil, Options{Budget: &b})
+		return a, err
+	}
+	if _, err := run(); err == nil || calls.Load() != 0 {
+		t.Fatal("unpriced dispatch", err)
+	}
+	dir := filepath.Join(os.Getenv("HOME"), ".config", "m-croche")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	pin := fmt.Sprintf(`{"test":{"endpoint":%q,"key_env":"MCROCHE_API_KEY","input_usd_per_million":2,"output_usd_per_million":10}}`, os.Getenv("MCROCHE_API_BASE"))
+	if err := os.WriteFile(filepath.Join(dir, "endpoints.json"), []byte(pin), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	client, err = llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		a, err := run()
+		if err != nil || calls.Load() != int32(3*i) || len(a.Incomplete) != 3 || a.Synthesis == nil || a.Online.USD < .329 || a.Online.USD > .331 {
+			t.Fatal(err, calls.Load(), a.Incomplete, a.Online)
+		}
+	}
+
+	// Hold one slot until the work deadline. Queued assignments must never
+	// reach the provider and L3 must still have a live context.
+	stall.Store(true)
+	b.Cost, b.Concurrent, b.Seconds, b.Reserve.Seconds = 3, 1, 4, 3
+	a, err := run()
+	if err != nil || calls.Load() != 9 || len(a.Incomplete) != 4 || a.Synthesis == nil {
+		t.Fatal(err, calls.Load(), a.Incomplete)
 	}
 }

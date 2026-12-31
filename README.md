@@ -122,6 +122,30 @@ Alternatively, set `MCROCHE_API_BASE` and `MCROCHE_API_KEY` directly in the envi
 
 ---
 
+## Per-paper review budgets
+
+Pass `--budget budget.yaml` to `review` or `stream`. Each new paper starts a fresh account. Without the flag, the existing role and process limits apply with no shared dollar or wall-time cap. The accepted YAML subset requires all fields below, two-space nesting and plain nonnegative decimal numbers. Only costs accept fractions.
+
+```yaml
+max_cost_usd: 3.00
+max_wall_time_seconds: 1200
+max_concurrent_calls: 8
+synthesis_reserve:
+  cost_usd: 0.45
+  seconds: 120
+max_tool_rounds:
+  proof: 20
+  methodology: 10
+  verifier: 10
+  synthesis: 3
+```
+
+All review endpoints need positive input and output prices when budgeting. Each request, including retries, reserves an estimate based on serialized bytes divided by three and the full completion cap. The account settles at the provider's reported cost or reported tokens times configured prices. HTTP 200 responses without usable usage retain their estimate. Rejected requests without reported usage release it. Actual charges can exceed an estimate. The limit governs dispatch and cannot cap a provider's invoice.
+
+Only L3 can use the reserved time and money. The review JSON records the budget, incomplete checks and limits on confidence. A review without a claim map or final synthesis remains partial. Offline evolution is outside the review budget.
+
+---
+
 ## Repository Layout
 
 ```text

@@ -229,7 +229,7 @@ func (s *session) literature(ctx context.Context, c *llm.Client, a *Artifact, re
 	a.Online.Add(local.Online)
 	a.Friction = append(a.Friction, local.Friction...)
 	if err != nil {
-		return nil, err
+		return []Trace{tr}, err
 	}
 	a.Dossier = fmt.Sprintf("Timeline: %s\nBaseline audit: %s\nCharacterization: %s", d.Timeline, d.Audit, d.Characterization)
 	a.Comparisons = d.Comparisons

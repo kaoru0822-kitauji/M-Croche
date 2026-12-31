@@ -84,7 +84,7 @@ func (a *Artifact) parseSynthesis(content string) (*Synthesis, error) {
 		return nil, errors.New("missing or out-of-range score")
 	}
 	if s.Recommendation != recommendationByScore[s.Overall-1] {
-		return nil, fmt.Errorf("overall %d and recommendation %q conflict with the rubric. Return a consistent pair", s.Overall, s.Recommendation)
+		return nil, fmt.Errorf("overall %d and recommendation %q conflict with the rubric. For overall %d use only the label %q", s.Overall, s.Recommendation, s.Overall, recommendationByScore[s.Overall-1])
 	}
 	var ids []string
 	for i := range a.Claims {
@@ -175,6 +175,8 @@ type synthesisFinding struct {
 
 // Field order puts the paper's contribution and triage ahead of individual issues.
 type synthesisInput struct {
+	Incomplete       []Incomplete        `json:"incomplete_checks,omitempty"`
+	ConfidenceLimit  string              `json:"confidence_limit,omitempty"`
 	Title            string              `json:"title"`
 	Venue            string              `json:"venue"`
 	VenueRules       []string            `json:"venue_rules"`
@@ -213,7 +215,7 @@ func (s session) synthesisInput(a *Artifact) synthesisInput {
 		}
 	}
 	in := synthesisInput{
-		Title: a.Title, Venue: a.Venue, VenueRules: a.VenueRules, ContributionType: a.ContributionType,
+		Incomplete: a.Incomplete, ConfidenceLimit: a.ConfidenceLimit, Title: a.Title, Venue: a.Venue, VenueRules: a.VenueRules, ContributionType: a.ContributionType,
 		Abstract: abstract, Conclusion: fmt.Sprintf("%.2500s", strings.Join(closing, "\n")),
 		PaperStrengths: a.PaperStrengths, Claims: a.Claims, Dossier: a.Dossier, Comparisons: a.Comparisons,
 		Summary: a.verificationSummary(),

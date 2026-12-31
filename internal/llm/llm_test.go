@@ -199,3 +199,22 @@ func TestServiceUnavailableRetryAfter(t *testing.T) {
 		t.Fatal(status, delay, err)
 	}
 }
+
+func TestBudgetDebitsRetry(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(400)
+		fmt.Fprint(w, `{"error":"unsupported response_format","usage":{"cost":0.10}}`)
+	}))
+	defer srv.Close()
+	c, err := connect(endpoint{Model: "test", Base: srv.URL, InputRate: 2, OutputRate: 10}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, _ := WithBudget(t.Context(), 1, 0.4, 0.2)
+	var u Usage
+	if _, err := c.Chat(ctx, nil, nil, &u); err != ErrBudget || u.USD != 0.1 || calls.Load() != 1 {
+		t.Fatal(err, u, calls.Load())
+	}
+}
