@@ -258,3 +258,16 @@ func (g *Graph) Append(date string, e Edge) error {
 	g.edges = rows
 	return nil
 }
+
+// Preview runs the same cutoff-filtered retrieval as Query without publishing.
+func (g *Graph) Preview(date, query string, e Edge) Result {
+	e.Recorded = date
+	view := *g
+	view.edges = append(slices.Clip(g.edges), e)
+	return view.Query(nextDay(date), query)
+}
+
+func nextDay(date string) string {
+	t, _ := time.Parse(time.DateOnly, date)
+	return t.AddDate(0, 0, 1).Format(time.DateOnly)
+}

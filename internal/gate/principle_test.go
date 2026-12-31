@@ -34,7 +34,7 @@ func TestPrincipleLifecycle(t *testing.T) {
 	}
 	dead := c
 	dead.Trigger.Venue = "other"
-	if r := Verify(t.Context(), v, Proposal{Check: &dead}, nil, ""); r.Activation != "failed" || r.Adopted {
+	if r := Verify(t.Context(), v, Proposal{Plan: capability, Check: &dead}, nil, ""); r.Activation != "failed" || r.Adopted {
 		t.Fatal(r)
 	}
 	other := c
@@ -81,8 +81,8 @@ func TestPrincipleLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, alarm = range []bool{false, true} {
-		r, err := Evaluate(t.Context(), v, Proposal{Check: &c}, nil, "", client, 0, false)
-		if err != nil || r.Adopted == alarm || r.Activation != "passed" || len(r.Pairs) != 2 || r.TargetedGain == nil || *r.TargetedGain || (r.CleanPaper == "failed") != alarm {
+		r, err := Evaluate(t.Context(), v, Proposal{Plan: capability, Check: &c}, nil, "", client, 0, false)
+		if err != nil || r.Adopted || r.Activation != "passed" || len(r.Pairs) != 2 || r.TargetedGain == nil || *r.TargetedGain || (r.CleanPaper == "failed") != alarm {
 			t.Fatal(r, err)
 		}
 	}

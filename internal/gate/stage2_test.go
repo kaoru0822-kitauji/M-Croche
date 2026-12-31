@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -90,8 +91,8 @@ func TestMaintenance(t *testing.T) {
 	if c == nil || c.Trigger.MinLines == 0 {
 		t.Fatal("did not narrow")
 	}
-	p := Proposal{Check: c}
-	if r := Verify(t.Context(), v, p, nil, ""); !r.Adopted {
+	p := Proposal{Plan: capability, Check: c}
+	if r := Verify(t.Context(), v, p, nil, ""); r.Adopted || r.Regression != "inconclusive" {
 		t.Fatal(r)
 	}
 	v = p.Next(v)
@@ -100,8 +101,8 @@ func TestMaintenance(t *testing.T) {
 	if retired == nil || retired.Status != "retired" {
 		t.Fatal("did not retire")
 	}
-	p = Proposal{Check: retired}
-	if r := Verify(t.Context(), v, p, nil, ""); !r.Adopted {
+	p = Proposal{Plan: capability, Check: retired}
+	if r := Verify(t.Context(), v, p, nil, ""); r.Adopted || r.Regression != "inconclusive" {
 		t.Fatal(r)
 	}
 	v.Checks[0].Tests.Positive = v.Checks[0].Tests.Clean
@@ -135,9 +136,9 @@ func TestPairedConfirmation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			p := Proposal{Prompt: "more evidence", Tests: &v.Checks[0].Tests}
+			p := Proposal{Plan: capability, Prompt: "more evidence", Tests: &v.Checks[0].Tests}
 			r, err := Evaluate(t.Context(), v, p, nil, "", client, 0, false)
-			if err != nil || r.Anchors != 8 || r.Offline.Calls != 4 || r.Adopted == confirm || (r.Regression == "regressed") != confirm {
+			if err != nil || r.Anchors != 8 || r.Offline.Calls != 4 || r.Adopted || (r.Regression == "regressed") != confirm {
 				t.Fatal(r, err)
 			}
 		})
@@ -146,11 +147,7 @@ func TestPairedConfirmation(t *testing.T) {
 
 func TestPairedSmallPoolWithAutomatedEvidence(t *testing.T) {
 	v := seedVersion(t)
-	for i, c := range v.Checks {
-		if c.ID != "paperconan" && c.ID != "rngdetect" {
-			v.Checks[i].Status = "retired"
-		}
-	}
+	v.Checks = slices.DeleteFunc(v.Checks, func(c harness.Check) bool { return c.ID != "paperconan" && c.ID != "rngdetect" })
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Messages []llm.Message }
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -179,9 +176,9 @@ func TestPairedSmallPoolWithAutomatedEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := Proposal{Prompt: "review carefully", Tests: &v.Checks[0].Tests}
+	p := Proposal{Plan: capability, Prompt: "review carefully", Tests: &v.Checks[0].Tests}
 	r, err := Evaluate(t.Context(), v, p, nil, "", client, 0, false)
-	if err != nil || !r.Adopted || r.Anchors != 6 || r.Offline.Calls != 2 {
+	if err != nil || r.Adopted || r.Regression != "inconclusive" || r.Anchors != 6 || r.Offline.Calls != 2 {
 		t.Fatal(r, err)
 	}
 }
@@ -195,8 +192,8 @@ func TestMergePreservesBothSuites(t *testing.T) {
 	second.ID = "older"
 	v.Checks = []harness.Check{first, second}
 	first.Replaces = []string{second.ID}
-	p := Proposal{Check: &first}
-	if r := Verify(t.Context(), v, p, nil, ""); !r.Adopted || p.Next(v).Checks[1].Status != "retired" {
+	p := Proposal{Plan: capability, Check: &first}
+	if r := Verify(t.Context(), v, p, nil, ""); r.Adopted || r.Regression != "inconclusive" || p.Next(v).Checks[1].Status != "retired" {
 		t.Fatal(r)
 	}
 	v.Checks[1].Tests.Positive = v.Checks[1].Tests.Clean
@@ -286,25 +283,25 @@ func TestLLMRuleGainAndMaintenance(t *testing.T) {
 	}
 
 	mode = "no-gain"
-	r, err := Evaluate(t.Context(), v, Proposal{Check: &rule}, nil, "", client, 0, false)
-	if err != nil || !r.Adopted || r.Targeted != "passed" || r.TargetedGain == nil || *r.TargetedGain {
-		t.Fatal("expected adoption with targeted_gain=false telemetry", r, err)
+	r, err := Evaluate(t.Context(), v, Proposal{Plan: capability, Check: &rule}, nil, "", client, 0, false)
+	if err != nil || r.Adopted || r.Regression != "inconclusive" || r.Targeted != "passed" || r.TargetedGain == nil || *r.TargetedGain {
+		t.Fatal("development examples cannot justify adoption", r, err)
 	}
 
 	mode = "gain"
-	r, err = Evaluate(t.Context(), v, Proposal{Check: &rule}, nil, "", client, 0, false)
-	if err != nil || !r.Adopted || r.Targeted != "passed" || r.Regression != "passed" || r.TargetedGain == nil || !*r.TargetedGain {
+	r, err = Evaluate(t.Context(), v, Proposal{Plan: capability, Check: &rule}, nil, "", client, 0, false)
+	if err != nil || r.Adopted || r.Regression != "inconclusive" || r.Targeted != "passed" || r.TargetedGain == nil || !*r.TargetedGain {
 		t.Fatal("expected adoption with targeted_gain=true telemetry", r, err)
 	}
 
-	v1 := Proposal{Check: &rule}.Next(v)
+	v1 := Proposal{Plan: capability, Check: &rule}.Next(v)
 	retired := evolve.Maintenance(v1, map[string]harness.Stats{rule.ID: {Triggers: 3, FalseAlarms: 1}}, nil)
 	if retired == nil || retired.ID != rule.ID || retired.Status != "retired" {
 		t.Fatalf("expected llm_rule retirement, got %+v", retired)
 	}
 	mode = "retire"
-	r, err = Evaluate(t.Context(), v1, Proposal{Check: retired}, nil, "", client, 0, false)
-	if err != nil || !r.Adopted {
+	r, err = Evaluate(t.Context(), v1, Proposal{Plan: capability, Check: retired}, nil, "", client, 0, false)
+	if err != nil || r.Adopted || r.Regression != "inconclusive" {
 		t.Fatal("expected retirement adoption", r, err)
 	}
 }

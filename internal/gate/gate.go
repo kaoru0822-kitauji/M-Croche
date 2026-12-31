@@ -10,9 +10,13 @@ import (
 	"github.com/Mila/M-Croche/internal/graph"
 	"github.com/Mila/M-Croche/internal/harness"
 	"github.com/Mila/M-Croche/internal/llm"
+	"github.com/Mila/M-Croche/internal/review"
 )
 
 type Proposal struct {
+	Plan   Protocol       `json:"comparison"`
+	Panel  []Test         `json:"panel,omitempty"`
+	Models review.Panel   `json:"-"`
 	Prompt string         `json:"prompt,omitempty"`
 	Tests  *harness.Pack  `json:"tests,omitempty"`
 	Check  *harness.Check `json:"check,omitempty"`
@@ -20,6 +24,8 @@ type Proposal struct {
 }
 
 type Result struct {
+	Decision     string    `json:"decision"`
+	Trials       []Trial   `json:"trials,omitempty"`
 	Activation   string    `json:"activation,omitempty"`
 	CleanPaper   string    `json:"clean_paper,omitempty"`
 	RebuttalPair string    `json:"rebuttal_pair,omitempty"`
@@ -57,6 +63,11 @@ func suite(ctx context.Context, c harness.Check, tests harness.Pack) ([]string, 
 		if i == 0 {
 			activated = err == nil && out.Triggered
 		}
+		for _, f := range out.Findings {
+			if f.Status == "refuted" || strings.TrimSpace(f.Evidence) == "" || !slices.ContainsFunc(f.Lines, func(n int) bool { return strings.Contains(in.Lines[n-1], f.Claim) }) {
+				failures = append(failures, name+": invalid defect or source location")
+			}
+		}
 		if err != nil || (len(out.Findings) > 0) != (i == 0) {
 			failures = append(failures, fmt.Sprintf("%s %s: findings=%d error=%v", c.ID, name, len(out.Findings), err))
 		}
@@ -64,7 +75,7 @@ func suite(ctx context.Context, c harness.Check, tests harness.Pack) ([]string, 
 	return failures, activated
 }
 
-// Verify evaluates deterministic updates without an inference client.
+// Verify reports unit checks. Adoption still requires a comparison.
 func Verify(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph, date string) Result {
 	r, err := Evaluate(ctx, v, p, g, date, nil, 0, false)
 	if err != nil {
@@ -75,7 +86,7 @@ func Verify(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph, 
 	return r
 }
 
-func Evaluate(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph, date string, model *llm.Client, round int, ungated bool) (Result, error) {
+func screen(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph, date string, model *llm.Client, round int, ungated bool) (Result, error) {
 	start := time.Now()
 	r := Result{Parent: v.Name, Candidate: v.Name, Identity: "unchanged", Targeted: "passed", Regression: "passed", Details: []string{}}
 	next := p.Next(v)
@@ -209,8 +220,6 @@ func Evaluate(ctx context.Context, v harness.Version, p Proposal, g *graph.Graph
 			return r, err
 		}
 	}
-	r.Adopted = r.Identity == "changed" && r.Targeted == "passed" && r.Regression == "passed"
 	r.GateSeconds = time.Since(start).Seconds()
-	r.Offline.Seconds = r.GateSeconds
 	return r, nil
 }

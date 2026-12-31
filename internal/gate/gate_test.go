@@ -13,6 +13,8 @@ import (
 	"github.com/Mila/M-Croche/internal/harness"
 )
 
+var capability = Protocol{Purpose: Capability, Trials: 2, Loss: "none"}
+
 func TestThreeAxes(t *testing.T) {
 	checks, err := v0.Checks()
 	if err != nil {
@@ -20,7 +22,9 @@ func TestThreeAxes(t *testing.T) {
 	}
 	seed := checks[0]
 	v := harness.Version{Name: "v0", Checks: []harness.Check{seed}}
-	run := func(c harness.Check) Result { return Verify(t.Context(), v, Proposal{Check: &c}, nil, "") }
+	run := func(c harness.Check) Result {
+		return Verify(t.Context(), v, Proposal{Plan: capability, Check: &c}, nil, "")
+	}
 	if r := run(seed); r.Adopted || r.Identity != "unchanged" || r.Targeted != "passed" || r.Regression != "passed" {
 		t.Fatal(r)
 	}
@@ -37,8 +41,26 @@ if "negative" in line:
     hits=[dict(category="numeric",severity="major",line_refs=[1],claim=line,evidence="negative total",status="verified")]
 json.dump(dict(triggered=True,findings=hits,error=""),sys.stdout)`}
 	t.Setenv("PRIVATE_TEST", "hidden")
-	if r := run(c); !r.Adopted || r.Candidate != "v1" {
+	if r := run(c); r.Adopted || r.Regression != "inconclusive" || r.Candidate != "v1" {
 		t.Fatal(r)
+	}
+	pair := Test{}
+	pair.Transfer.Input = c.Tests.Positive
+	pair.Exception.Input = c.Tests.Hard
+	pair.Transfer.Category = "numeric"
+	pair.Transfer.Line = 1
+	if err := pluginContract(t.Context(), c, pair); err != nil {
+		t.Fatal(err)
+	}
+	pair.Transfer.Input.Lines = append(pair.Transfer.Input.Lines, "Another variable is negative")
+	pair.Transfer.Line = 2
+	if err := pluginContract(t.Context(), c, pair); err == nil {
+		t.Fatal("accepted the wrong location")
+	}
+	pair.Transfer.Line = 1
+	pair.Transfer.Category = "math"
+	if err := pluginContract(t.Context(), c, pair); err == nil {
+		t.Fatal("accepted the wrong defect")
 	}
 	for i := range 3 {
 		bad := c
@@ -82,7 +104,7 @@ func TestEdgeGate(t *testing.T) {
 	date := "2025-02-01"
 	edge := graph.Edge{FromQuote: "proof", FromClaim: "new proof", ToClaim: "previous proof", Scope: "finite", ID: "edge", From: "a", To: "b", Relation: "extends", SourceDate: "2025-01-01", Quote: "proof"}
 	run := func(g *graph.Graph, e graph.Edge) Result {
-		return Verify(t.Context(), harness.Version{Name: "v0"}, Proposal{Edge: &e}, g, date)
+		return Verify(t.Context(), harness.Version{Name: "v0"}, Proposal{Plan: Protocol{Purpose: Revision, Loss: "none", Trials: 2}, Edge: &e}, g, date)
 	}
 	if r := run(nil, edge); r.Adopted || r.Targeted != "failed" {
 		t.Fatal(r)
@@ -97,7 +119,7 @@ func TestEdgeGate(t *testing.T) {
 	if r := run(g, bad); r.Adopted || r.Targeted != "failed" {
 		t.Fatal(r)
 	}
-	if r := run(g, edge); !r.Adopted {
+	if r := run(g, edge); r.Adopted || r.Regression != "inconclusive" {
 		t.Fatal(r)
 	}
 	if err := g.Append(date, edge); err != nil {
@@ -116,7 +138,7 @@ func TestInvalidRulePackIsRepairable(t *testing.T) {
 			Hard:     harness.Input{Lines: []string{"proof cites assumption"}},
 		},
 	}}
-	r, err := Evaluate(t.Context(), harness.Version{Name: "v0"}, Proposal{Check: &rule}, nil, "", nil, 1, false)
+	r, err := Evaluate(t.Context(), harness.Version{Name: "v0"}, Proposal{Plan: capability, Check: &rule}, nil, "", nil, 1, false)
 	if err != nil || r.Adopted || r.Targeted != "failed" || r.Regression != "inconclusive" || len(r.Details) == 0 {
 		t.Fatal(r, err)
 	}

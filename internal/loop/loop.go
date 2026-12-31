@@ -36,6 +36,7 @@ type State struct {
 	Active              string                   `json:"active_version"`
 	Block               int                      `json:"block_size"`
 	Completed           []string                 `json:"completed_papers"`
+	Bank                gate.Bank                `json:"test_bank,omitempty"`
 	Memory              []evolve.Experience      `json:"experience_memory,omitempty"`
 	Pending             []review.Friction        `json:"pending_friction"`
 	Versions            []string                 `json:"versions"`
@@ -232,9 +233,11 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		if err != nil {
 			return fmt.Errorf("review %s: %w", p.ID, err)
 		}
+		var edges []graph.Edge
 		if evolveGraph && len(p.Lines) > 0 {
 			blind, _ := p.Blind()
-			if err := evolve.Remember(ctx, c.Reviewer, g, blind, a, &s.Offline); err != nil {
+			edges, err = evolve.Remember(ctx, c.Reviewer, g, blind, a, &s.Offline)
+			if err != nil {
 				return errors.Join(fmt.Errorf("graph extraction %s: %w", p.ID, err), store.JSON(path, s))
 			}
 		}
@@ -258,12 +261,15 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 			s.Pending = append(s.Pending, lessons...)
 		}
 		if evolveGraph && a.Edge != nil {
-			if err := s.update(ctx, c, g, v, p.Date, a.Edge, nil, nil); err != nil {
+			edges = append(edges, *a.Edge)
+		}
+		for i := range edges {
+			if err := s.update(ctx, c, g, v, p.Date, &edges[i], nil, nil); err != nil {
 				return err
 			}
 		}
 		if evolveHarness && len(s.Completed)%s.Block == 0 {
-			if evolveGraph && a.Edge != nil {
+			if len(edges) > 0 {
 				if err := store.JSON(path, s); err != nil {
 					return err
 				}
@@ -354,9 +360,14 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 		summary = evolve.Feedback{}
 	}
 	repair := ""
+	s.Round++
+	root := filepath.Join(c.Root, "evolve", fmt.Sprintf("round-%d", s.Round))
+	var initial proposal
 	for attempt := 0; attempt <= 1; attempt++ {
-		s.Round++
-		dir := filepath.Join(c.Root, "evolve", fmt.Sprintf("round-%d", s.Round))
+		dir := root
+		if attempt == 1 {
+			dir = filepath.Join(root, "repair")
+		}
 		if err := store.JSON(filepath.Join(dir, "sanitized_input.json"), summary); err != nil {
 			return err
 		}
@@ -383,6 +394,46 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 					p.Check = &check
 				}
 			}
+			if !p.NoOp {
+				if attempt == 0 {
+					p.Plan = gate.Protocol{Purpose: gate.Capability, Trials: 2, Loss: "none", Review: s.Settings}
+					switch {
+					case edge != nil:
+						p.Plan.Purpose = gate.Revision
+					case edit != nil:
+						p.Plan.Purpose = gate.Efficiency
+						if edit.Status != "active" {
+							p.Plan.Purpose = gate.Consolidate
+						}
+					case p.Check.Purpose != "":
+						p.Plan.Purpose = p.Check.Purpose
+					}
+					if edge == nil && !c.Ungated {
+						diagnosis := summary.Events
+						if p.Check.Diagnosis != "" {
+							diagnosis = evolve.Sanitize([]review.Friction{{Kind: "unresolved_concern", Category: "methodology", Summary: p.Check.Diagnosis}})
+						}
+						if edit == nil {
+							pair, err := evolve.Construct(ctx, c.Evolver, diagnosis, &p.Usage)
+							if err != nil {
+								return err
+							}
+							p.Panel = []gate.Test{{Challenge: pair, Capability: p.Check.Slot}}
+						}
+						p.Panel = append(p.Panel, s.Bank.Sample(s.Round)...)
+						if len(p.Panel) > 0 {
+							for _, contrast := range gate.Contrasts() {
+								if contrast.Role == p.Panel[0].Role || p.Panel[0].Role == "lead" || p.Panel[0].Role == "l3" {
+									p.Panel = append(p.Panel, contrast)
+								}
+							}
+						}
+					}
+				} else {
+					p.Plan, p.Panel = initial.Plan, initial.Panel
+					p.Check.Tests = initial.Check.Tests
+				}
+			}
 			if err := store.JSON(path, p); err != nil {
 				return err
 			}
@@ -393,6 +444,10 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 			s.Offline.Add(p.Usage)
 			return nil
 		}
+		if attempt == 0 {
+			initial = p
+		}
+		p.Models = c.Review.Panel
 		var r gate.Result
 		path = filepath.Join(dir, "gate.json")
 		if err := store.Read(path, &r); errors.Is(err, os.ErrNotExist) {
@@ -415,6 +470,19 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 			s.AuditCost.Add(r.Offline)
 		} else {
 			s.Offline.Add(r.Offline)
+		}
+		if len(p.Panel) > 0 && edit == nil {
+			test := p.Panel[0]
+			test.Serious = r.Regression == "regressed" || r.Targeted == "failed" && len(r.Trials) > 0
+			s.Bank.Retain(test)
+			if r.Regression == "regressed" && len(r.Trials) > 0 {
+				for _, x := range p.Panel[1:] {
+					if x.Capability == r.Trials[len(r.Trials)-1].Capability {
+						x.Serious = true
+						s.Bank.Retain(x)
+					}
+				}
+			}
 		}
 		if r.Adopted {
 			if p.Edge != nil {

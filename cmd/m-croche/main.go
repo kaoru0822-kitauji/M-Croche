@@ -286,13 +286,11 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		var model *llm.Client
-		if p.Prompt != "" || p.Check != nil && p.Check.Kind != "deterministic_code" {
-			model, err = clientFor(*reviewer, "auto")
-			if err != nil {
-				return err
-			}
+		model, err := clientFor(*reviewer, "auto")
+		if err != nil {
+			return err
 		}
+		p.Plan.Review = s.Settings
 		result, err := gate.Evaluate(ctx, v, p, g, *date, model, s.Round, false)
 		if err != nil {
 			return err

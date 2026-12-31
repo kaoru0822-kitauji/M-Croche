@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -132,7 +133,7 @@ func TestResumeBetweenUpdates(t *testing.T) {
 			w.WriteHeader(403)
 			return
 		}
-		if n >= 4 {
+		if n >= 5 {
 			body, err := io.ReadAll(r.Body)
 			if err != nil || strings.Contains(string(body), "TypeError: invalid argument") || !strings.Contains(string(body), "targeted=failed") {
 				t.Errorf("unexpected disclosure or missing summary in repair request %d: %v", n, err)
@@ -153,7 +154,10 @@ func TestResumeBetweenUpdates(t *testing.T) {
 		switch n {
 		case 3:
 			content = `{"lines":["raise TypeError('invalid argument')"]}`
-		case 5:
+		case 4:
+			pair, _ := json.Marshal(gate.Contrasts()[0].Challenge)
+			content = string(pair)
+		case 6:
 			source, err := json.Marshal(map[string][]string{"lines": strings.Split(strings.TrimSpace(seed.Files["run.py"]), "\n")})
 			if err != nil {
 				t.Error(err)
@@ -196,7 +200,7 @@ func TestResumeBetweenUpdates(t *testing.T) {
 	if err := store.Read(filepath.Join(root, "evolve", "round-2", "proposal.json"), &generated); err != nil || generated.Check == nil || generated.Check.Kind != "deterministic_code" || !strings.Contains(generated.Check.Files["run.py"], "TypeError") {
 		t.Fatal("expected executable plugin", err)
 	}
-	if err := store.Read(path, &state); err != nil || len(state.Memory) < 2 || state.Round != 3 || len(state.Pending) != 0 || state.Offline.USD != 1 || state.Online.Calls != 1 {
+	if err := store.Read(path, &state); err != nil || len(state.Memory) < 2 || state.Round != 2 || len(state.Pending) != 0 || state.Offline.USD != 1.25 || state.Online.Calls != 1 {
 		t.Fatalf("resumed %+v %v", state, err)
 	}
 }
@@ -267,16 +271,19 @@ func TestFastRuleRepair(t *testing.T) {
 		}
 		var answer string
 		switch n {
-		case 1, 4:
-			if n == 4 && !strings.Contains(string(raw), "targeted=failed") {
+		case 2:
+			pair, _ := json.Marshal(gate.Contrasts()[0].Challenge)
+			answer = string(pair)
+		case 1, 5:
+			if n == 5 && !strings.Contains(string(raw), "targeted=failed") {
 				t.Error("missing repair detail")
 			}
 			answer = `{"id":"proof-scope","kind":"llm_rule","status":"active","instruction":"Compare proof assumptions with the statement.","trigger":{"pattern":"proof"},"timeout_sec":5,"tests":{"positive":{"paper_lines":["proof assumes an unstated bound"]},"hard_negative":{"paper_lines":["proof uses an explicit bound"]},"clean_negative":{"paper_lines":["descriptive study"]}}}`
-		case 2, 3, 5, 6:
-			if strings.Contains(string(raw), "Compare proof assumptions") != (n == 3 || n == 6) {
+		case 3, 4, 6, 7:
+			if strings.Contains(string(raw), "Compare proof assumptions") != (n == 4 || n == 7) {
 				t.Error("paired prompts not isolated")
 			}
-			answer = fmt.Sprintf(`{"flags":[false,false,false,false,false,false,false,false,%t,false,false]}`, n == 6)
+			answer = `{"flags":[false,false,false,false,false,false,false,false,false,false,false]}`
 		default:
 			t.Errorf("extra call %d", n)
 		}
@@ -298,18 +305,29 @@ func TestFastRuleRepair(t *testing.T) {
 	if err := Run(t.Context(), Config{Root: root, Block: 1, Reviewer: client, Evolver: client}, []paper.Bundle{{ID: a.ID}}); err != nil {
 		t.Fatal(err)
 	}
-	for i := 1; i <= 2; i++ {
+	dir := filepath.Join(root, "evolve", "round-1")
+	var original proposal
+	for retry, d := range []string{dir, filepath.Join(dir, "repair")} {
 		var result gate.Result
-		if err := store.Read(filepath.Join(root, "evolve", fmt.Sprintf("round-%d", i), "gate.json"), &result); err != nil {
+		var p proposal
+		if err := store.Read(filepath.Join(d, "gate.json"), &result); err != nil {
 			t.Fatal(err)
 		}
-		if result.Adopted != (i == 2) || result.Retry != i-1 || result.Anchors != 8 || len(result.Pairs) != 1 || result.Offline.Calls != 3 {
+		if err := store.Read(filepath.Join(d, "proposal.json"), &p); err != nil {
+			t.Fatal(err)
+		}
+		if result.Adopted || result.Retry != retry || result.Anchors != 8 || result.Targeted != "failed" {
 			t.Fatal(result)
 		}
+		if retry == 0 {
+			original = p
+		} else if !reflect.DeepEqual(original.Panel, p.Panel) || !reflect.DeepEqual(original.Plan, p.Plan) || !reflect.DeepEqual(original.Check.Tests, p.Check.Tests) {
+			t.Fatal("repair changed panel")
+		}
 	}
-	v, err := harness.Load(root, "v1")
-	if err != nil || calls.Load() != 6 || !strings.Contains(v.Instructions(harness.Input{Lines: []string{"proof"}}), "Compare proof assumptions") {
-		t.Fatal(err, calls.Load())
+	var state State
+	if err := store.Read(filepath.Join(root, "state.json"), &state); err != nil || state.Round != 1 || len(state.Bank) != 1 || calls.Load() != 7 || state.Active != "v0" {
+		t.Fatal(err, calls.Load(), state)
 	}
 }
 

@@ -39,9 +39,7 @@ func cases(t harness.Pack) []anchor {
 func anchors(v harness.Version, round int) []anchor {
 	var pool []anchor
 	for _, c := range v.Checks {
-		if c.Status == "active" {
-			pool = append(pool, cases(c.Tests)...)
-		}
+		pool = append(pool, cases(c.Tests)...)
 	}
 	if len(pool) == 0 {
 		return pool

@@ -66,7 +66,7 @@ func TestIndependentTransferDiagnosis(t *testing.T) {
 		if strings.Contains(in, "privatepaper") || !strings.Contains(in, "known patients") {
 			t.Error("lost or unsanitized diagnosis")
 		}
-		answer := `{"role":"methodology","transfer":{"input":{"paper_lines":["shared users, unseen-user target"]},"expected":"overlap invalidates transfer"},"exception":{"input":{"paper_lines":["future choices for returning users"]},"expected":"valid longitudinal design"}}`
+		answer := `{"role":"methodology","transfer":{"input":{"paper_lines":["shared users, unseen-user target"],"claim_types":["data_protocol"]},"expected":"overlap invalidates transfer"},"exception":{"input":{"paper_lines":["future choices for returning users"],"claim_types":["data_protocol"]},"expected":"valid longitudinal design"}}`
 		if req.Messages[0].Content != construct {
 			if strings.Contains(in, "returning users") || strings.Contains(in, "longitudinal") {
 				t.Error("test leaked")

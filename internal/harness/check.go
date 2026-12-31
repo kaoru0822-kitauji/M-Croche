@@ -83,6 +83,8 @@ type Output struct {
 }
 
 type CheckManifest struct {
+	Purpose       string   `json:"purpose,omitempty"`
+	Diagnosis     string   `json:"diagnosis,omitempty"`
 	Applies       string   `json:"applies,omitempty"`
 	Withhold      string   `json:"withhold,omitempty"`
 	Exception     string   `json:"exception,omitempty"`
