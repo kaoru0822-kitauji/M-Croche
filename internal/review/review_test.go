@@ -122,9 +122,9 @@ func TestSpecialistToolTurns(t *testing.T) {
 		if n != 2*rounds+3 || len(req.Tools) != 0 {
 			t.Error("expected final JSON-only turn")
 		}
-		answer := `{"findings":[]}`
+		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[]}`
 		if strings.HasPrefix(req.Messages[0].Content, "Proof reviewer") {
-			answer = `{"findings":[{"category":"math","severity":"major","line_refs":[1],"claim":"Claim","evidence_type":"quote","evidence":"possible gap","status":"verified"}]}`
+			answer = `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[{"category":"math","severity":"major","line_refs":[1],"claim":"Claim","evidence_type":"quote","evidence":"possible gap","status":"verified"}]}`
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, answer)
 	}))
@@ -265,7 +265,7 @@ func TestForensicToolsAndHiddenText(t *testing.T) {
 				t.Errorf("python could not read staged vector/figure/xlsx files: %s", req.Messages[5].Content)
 			}
 		}
-		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":"{\"findings\":[]}"}}]}`)
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":"{\"findings\":[],\"support\":[],\"coverage\":[{\"status\":\"completed\",\"check\":\"checked\"}]}"}}]}`)
 	}))
 	defer srv.Close()
 	t.Setenv("HOME", t.TempDir())

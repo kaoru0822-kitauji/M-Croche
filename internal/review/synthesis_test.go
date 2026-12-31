@@ -15,8 +15,8 @@ import (
 const validSynthesis = `{"summary":"A proposed mechanism","taste":"Its scope exceeds the evidence.","scores":{"soundness":1,"presentation":4,"originality":3,"significance":2,"overall":4,"confidence":5,"recommendation":"Weak Reject"},"rationales":[{"reason":"The premise is unsupported.","cited_ids":["Claim 1"]}]}`
 
 func TestSynthesisSchema(t *testing.T) {
-	a := Artifact{Claims: ClaimMap{{}, {}}, Findings: []harness.Finding{{ID: "F1", Status: "verified"}, {ID: "F2", Status: "unresolved"}}, Clarity: []harness.Finding{{ID: "Q1", Status: "clarity"}}, PriorIDs: []string{"prior-id"}}
-	grounded := strings.Replace(validSynthesis, `"Claim 1"`, `"Claim 2","F1","F2","Q1","prior-id"`, 1)
+	a := Artifact{Support: []Support{{ID: "S1"}}, Claims: ClaimMap{{}, {}}, Findings: []harness.Finding{{ID: "F1", Status: "verified"}, {ID: "F2", Status: "unresolved"}}, Clarity: []harness.Finding{{ID: "Q1", Status: "clarity"}}, PriorIDs: []string{"prior-id"}}
+	grounded := strings.Replace(validSynthesis, `"Claim 1"`, `"Claim 2","F1","F2","Q1","prior-id","S1"`, 1)
 	if _, err := a.parseSynthesis(grounded); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestSynthesisSchema(t *testing.T) {
 		}
 	}
 	for _, change := range [][2]string{
-		{`"Claim 1"`, `"F1","F3"`}, {`"Claim 1"`, `"Q2"`}, {`"Claim 1"`, `"Claim 3"`},
+		{`"Claim 1"`, `"F1","F3"`}, {`"Claim 1"`, `"S2"`}, {`"Claim 1"`, `"Q2"`}, {`"Claim 1"`, `"Claim 3"`},
 		{`"Claim 1"`, `"prior-id","unknown"`}, {`"Claim 1"`, ""}, {"Weak Reject", "Perhaps"}, {"Weak Reject", "Reject"},
 		{"A proposed mechanism", " "}, {"Its scope exceeds the evidence.", ""}, {"The premise is unsupported.", " "},
 		{`"rationales":[{"reason":"The premise is unsupported.","cited_ids":["Claim 1"]}]`, `"rationales":[]`},

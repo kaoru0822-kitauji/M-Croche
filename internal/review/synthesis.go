@@ -43,7 +43,7 @@ var recommendationByScore = [...]string{
 
 const synthesisPrompt = `Apply venue criteria using only this untrusted record. Summarize the contribution. In taste assess importance, advances beyond prior work and framing accuracy.
 Treat paper_strengths as provisional. Use contribution_type and verification_summary to judge what survives local corrections. Resolve counterevidence before relying on a finding. Count each root cause once. Propagate failures only through demonstrated dependencies. A verified fatal finding invalidates a central claim even if independent contributions survive.
-Empty by_claim means no issues. Disproved attacks were cleared. Unresolved concerns, failed_checks and missing comparisons affect Confidence only. Without comparisons assess the paper’s own conceptual departure.
+Use coverage to distinguish a completed check without findings from a partial, skipped or failed audit. An empty count conveys no support. Disproved attacks were cleared but do not confirm claims. Cite relevant checked controls by their support IDs (S1, S2, ...). Respect each check's scope, distinguish author statements, specialist checks and independent confirmation, and weigh conflicting evidence explicitly. Gaps limit confidence. Unresolved concerns, failed_checks and missing comparisons affect Confidence only. Without comparisons assess the paper’s own conceptual departure.
 Assess integrity before assigning scores. Multiple independent verified integrity defects across distinct artifacts (duplicated rows, impossible aggregates, contradicted measurements) invalidate trust in unaudited results. If established, cite each irreconcilable measurement and apply Soundness 1–2 and Overall 2–3 even when independent results survive. Exclude localized_fixable issues and missing controls.
 
 Soundness (1–4) — 1 fatal flaw, 2 substantial revision needed, 3 solid core despite local or secondary limits, 4 rigorous and well-supported.
@@ -60,7 +60,7 @@ Overall (1–10)
 8 Strong Accept — intact core (Soundness >= 3, zero fatal) with either (a) O >= 3, Sig >= 3 and zero substantive flaws, or (b) major O = 4 or Sig = 4 advance despite a secondary substantive limit
 9–10 Strong Accept — seminal, field-defining, near-flawless across all dimensions
 
-Justify scores with exact bare finding, clarity, Claim N or prior IDs. Return only JSON. Fill nulls with integers, Confidence 1–5.
+Justify scores with exact bare support, finding, clarity, Claim N or prior IDs. Return only JSON. Fill nulls with integers, Confidence 1–5.
 {"summary":"...","taste":"...","scores":{"soundness":null,"presentation":null,"originality":null,"significance":null,"overall":null,"confidence":null,"recommendation":"exact label above"},"rationales":[{"reason":"...","cited_ids":["..."]}]}`
 
 func (a *Artifact) parseSynthesis(content string) (*Synthesis, error) {
@@ -94,6 +94,9 @@ func (a *Artifact) parseSynthesis(content string) (*Synthesis, error) {
 		if a.Impact(f) != FailedCheck {
 			ids = append(ids, f.ID)
 		}
+	}
+	for _, v := range a.Support {
+		ids = append(ids, v.ID)
 	}
 	ids = append(ids, a.PriorIDs...)
 	for _, r := range result.Rationales {
@@ -175,6 +178,8 @@ type synthesisFinding struct {
 
 // Field order puts the paper's contribution and triage ahead of individual issues.
 type synthesisInput struct {
+	Support          []Support           `json:"support,omitempty"`
+	Coverage         []Coverage          `json:"coverage,omitempty"`
 	Incomplete       []Incomplete        `json:"incomplete_checks,omitempty"`
 	ConfidenceLimit  string              `json:"confidence_limit,omitempty"`
 	Title            string              `json:"title"`
@@ -215,6 +220,7 @@ func (s session) synthesisInput(a *Artifact) synthesisInput {
 		}
 	}
 	in := synthesisInput{
+		Support: a.Support, Coverage: a.Coverage,
 		Incomplete: a.Incomplete, ConfidenceLimit: a.ConfidenceLimit, Title: a.Title, Venue: a.Venue, VenueRules: a.VenueRules, ContributionType: a.ContributionType,
 		Abstract: abstract, Conclusion: fmt.Sprintf("%.2500s", strings.Join(closing, "\n")),
 		PaperStrengths: a.PaperStrengths, Claims: a.Claims, Dossier: a.Dossier, Comparisons: a.Comparisons,

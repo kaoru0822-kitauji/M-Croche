@@ -46,6 +46,20 @@ func render(path, out string) error {
 		}
 		b.WriteByte('\n')
 	}
+	if len(a.Support) > 0 {
+		b.WriteString("## Supporting evidence\n\n")
+		for _, v := range a.Support {
+			fmt.Fprintf(&b, "- %s · Claim %d · %s (%s, line %d) — %s. %s (%s)\n", v.ID, v.Claim, html.EscapeString(v.Kind), html.EscapeString(v.Reviewer), v.Line, html.EscapeString(v.Check), html.EscapeString(v.Result), html.EscapeString(v.Scope))
+		}
+		b.WriteByte('\n')
+	}
+	if len(a.Coverage) > 0 {
+		b.WriteString("## Audit coverage\n\n")
+		for _, v := range a.Coverage {
+			fmt.Fprintf(&b, "- %s · %s — %s\n", html.EscapeString(v.Reviewer), html.EscapeString(v.Status), html.EscapeString(v.Check))
+		}
+		b.WriteByte('\n')
+	}
 	for _, section := range []struct {
 		title   string
 		impacts []review.Impact

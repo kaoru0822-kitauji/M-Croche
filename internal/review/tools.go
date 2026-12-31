@@ -26,6 +26,7 @@ import (
 )
 
 type session struct {
+	executions                             map[string]bool
 	budget                                 *Budget
 	redact                                 func(string) string
 	priors                                 map[string][]string

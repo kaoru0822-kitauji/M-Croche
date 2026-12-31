@@ -103,7 +103,7 @@ func TestStreamingPanelOrder(t *testing.T) {
 				if i == 1 {
 					item += `,{"category":"code_align","claim":"Third claim","line_refs":[3],"severity":"major","evidence_type":"quote","status":"verified","evidence":"gap"}`
 				}
-				answer = `{"findings":[` + item + `]}`
+				answer = `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[` + item + `]}`
 			}
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"prompt_tokens":1}}`, answer)
@@ -177,7 +177,7 @@ func TestConcurrentGroundAndMap(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		answer := `{"findings":[]}`
+		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[]}`
 		if req.Messages[0].Content == mapPrompt {
 			select {
 			case <-ready:
@@ -235,7 +235,7 @@ func TestClaimAuditors(t *testing.T) {
 			return
 		}
 		system, data := req.Messages[0].Content, req.Messages[1].Content
-		answer := `{"findings":[]}`
+		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[]}`
 		switch {
 		case system == mapPrompt:
 			answer = string(mapping)
@@ -269,7 +269,7 @@ func TestClaimAuditors(t *testing.T) {
 			case <-ctx.Done():
 				return
 			}
-			answer = fmt.Sprintf(`{"findings":[{"category":"assumption","claim_id":%d,"line_refs":[%d],"claim":%q,"severity":"major","evidence_type":"quote","evidence":"candidate %d","status":"verified"}]}`, id, id, p.Lines[id-1], id)
+			answer = fmt.Sprintf(`{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[{"category":"assumption","claim_id":%d,"line_refs":[%d],"claim":%q,"severity":"major","evidence_type":"quote","evidence":"candidate %d","status":"verified"}]}`, id, id, p.Lines[id-1], id)
 		case strings.HasPrefix(system, critic):
 			if len(req.Messages) == 2 {
 				if checked.Add(1) == 1 {
@@ -334,7 +334,7 @@ func TestPartialPanelFailure(t *testing.T) {
 			return
 		}
 		system := req.Messages[0].Content
-		answer := `{"findings":[]}`
+		answer := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[]}`
 		switch {
 		case system == mapPrompt:
 			answer = validMap
@@ -342,9 +342,19 @@ func TestPartialPanelFailure(t *testing.T) {
 			if data := req.Messages[1].Content; !strings.Contains(data, `"failed_checks":1`) || !strings.Contains(data, `"unresolved_concerns":[]`) || strings.Contains(data, "bad request") {
 				t.Error("reviewer failure passed as a scientific concern", data)
 			}
-			answer = validSynthesis
+			var in synthesisInput
+			if err := json.Unmarshal([]byte(req.Messages[1].Content), &in); err != nil {
+				t.Error(err)
+				return
+			}
+			if len(in.Coverage) != 4 || in.Coverage[0].Status != "completed" || in.Coverage[2].Status != "failed" || in.Coverage[3].Status != "partial" || len(in.Support) != 1 || in.Support[0].ID != "S1" || in.Support[0].Reviewer != "Methodology (Claim 1)" {
+				t.Error("lost coverage or checked control", in.Coverage, in.Support)
+			}
+			answer = strings.Replace(validSynthesis, `"Claim 1"`, `"S1"`, 1)
+		case strings.HasPrefix(system, "Methodology reviewer"):
+			answer = `{"findings":[],"support":[{"claim_id":1,"kind":"specialist_check","line":1,"quote":"anchor","check":"matched budget control","result":"equal compute","scope":"reported runs"}],"coverage":[{"status":"partial","check":"control checked, training not rerun"}]}`
 		case strings.HasPrefix(system, "Proof reviewer"):
-			answer = `{"findings":[{"claim":"anchor","severity":"major","line_refs":[1],"category":"math","evidence_type":"quote","status":"verified","evidence":"unchecked"}]}`
+			answer = `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[{"claim":"anchor","severity":"major","line_refs":[1],"category":"math","evidence_type":"quote","status":"verified","evidence":"unchecked"}]}`
 		case strings.HasPrefix(system, "Code-Forensics reviewer"), strings.HasPrefix(system, challenge):
 			http.Error(w, "bad request", 400)
 			return
@@ -352,7 +362,7 @@ func TestPartialPanelFailure(t *testing.T) {
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	})
 	a, traces, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"anchor"}}, harness.Version{}, nil, Options{})
-	if err != nil || len(traces) != 7 || len(a.Findings) != 1 || a.Findings[0].Status != "unresolved" || !strings.Contains(a.Findings[0].Evidence, "bad request") || a.Friction[0].Kind != "specialist_failure" || a.Friction[1].Kind != "verification_failure" {
+	if err != nil || a.Synthesis.Rationales[0].CitedIDs[0] != "S1" || len(traces) != 7 || len(a.Findings) != 1 || a.Findings[0].Status != "unresolved" || !strings.Contains(a.Findings[0].Evidence, "bad request") || a.Friction[0].Kind != "specialist_failure" || a.Friction[1].Kind != "verification_failure" {
 		t.Fatal(err, a.Friction, a.Findings, len(traces))
 	}
 }
@@ -396,7 +406,7 @@ func TestSharedReviewBudget(t *testing.T) {
 			return
 		}
 		calls.Add(1)
-		answer, cost := `{"findings":[]}`, 0.16
+		answer, cost := `{"support":[],"coverage":[{"status":"completed","check":"checked"}],"findings":[]}`, 0.16
 		switch req.Messages[0].Content {
 		case mapPrompt:
 			answer, cost = validMap, 0.02
@@ -450,5 +460,27 @@ func TestSharedReviewBudget(t *testing.T) {
 	a, err := run()
 	if err != nil || calls.Load() != 9 || len(a.Incomplete) != 4 || a.Synthesis == nil {
 		t.Fatal(err, calls.Load(), a.Incomplete)
+	}
+}
+
+func TestSupportScopeAndSource(t *testing.T) {
+	s := session{p: paper.Bundle{Lines: []string{"The control used 10 epochs."}}, executions: map[string]bool{"calc": true}}
+	v := Support{Claim: 1, Line: 1, Quote: "10 epochs", Kind: "independent_confirmation", Execution: "calc", Check: "recomputed", Result: "matched", Scope: "one seed"}
+	check := func(v Support) error {
+		return s.validateReport([]Support{v}, []Coverage{{Status: "completed", Check: "epochs"}}, 2, 1)
+	}
+	if err := check(v); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*Support){
+		func(v *Support) { v.Claim = 2 }, func(v *Support) { v.Claim = 0 }, func(v *Support) { v.Line = 2 },
+		func(v *Support) { v.Quote = "12 epochs" }, func(v *Support) { v.Execution = "unknown" },
+		func(v *Support) { v.Scope = " " }, func(v *Support) { v.Check = "" }, func(v *Support) { v.Result = strings.Repeat("x", 201) },
+	} {
+		invalid := v
+		change(&invalid)
+		if check(invalid) == nil {
+			t.Errorf("accepted invalid support %+v", invalid)
+		}
 	}
 }
