@@ -83,6 +83,11 @@ func extract(ctx context.Context, c *llm.Client, n *graph.Node, u *llm.Usage) er
 }
 
 func Remember(ctx context.Context, c *llm.Client, g *graph.Graph, p paper.Bundle, a review.Artifact, u *llm.Usage) error {
+	for _, n := range a.External {
+		if err := g.Remember(n); err != nil {
+			return err
+		}
+	}
 	priors, err := g.FetchPrior(p.Date, a.PriorIDs)
 	if err != nil {
 		return err
@@ -107,7 +112,7 @@ func Remember(ctx context.Context, c *llm.Client, g *graph.Graph, p paper.Bundle
 		return err
 	}
 	for i, v := range a.Comparisons {
-		e := graph.Edge{ID: fmt.Sprintf("%s-%d", p.ID, i+1), From: p.ID, To: v.Source, Relation: v.Relation, Assumption: v.Reason, Quote: v.Quote, SourceDate: dates[v.Source]}
+		e := graph.Edge{FromClaim: a.Claims[v.Claim-1].Statement, ToClaim: v.PriorClaim, Scope: v.Scope, FromQuote: v.SubmissionQuote, ID: fmt.Sprintf("%s-%d", p.ID, i+1), From: p.ID, To: v.Source, Relation: v.Relation, Assumption: v.Reason, Quote: v.Quote, SourceDate: dates[v.Source]}
 		if err := g.Append(p.Date, e); err != nil {
 			return err
 		}

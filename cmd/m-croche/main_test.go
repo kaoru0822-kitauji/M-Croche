@@ -140,7 +140,7 @@ func TestAblationsAndTransfer(t *testing.T) {
 			if err := store.Write(filepath.Join(root, "graph", "nodes.jsonl"), nodes); err != nil {
 				t.Fatal(err)
 			}
-			a := review.Artifact{ID: "x", Version: "v0", Edge: &graph.Edge{ID: "edge", From: "a", To: "b", Relation: "extends", SourceDate: "2023-01-01", Quote: "source"}, Friction: []review.Friction{{Kind: "unresolved_concern", Category: "math", Summary: "ambiguous statement"}}}
+			a := review.Artifact{ID: "x", Version: "v0", Edge: &graph.Edge{FromQuote: "source", FromClaim: "proof", ToClaim: "baseline", Scope: "test", ID: "edge", From: "a", To: "b", Relation: "extends", SourceDate: "2023-01-01", Quote: "source"}, Friction: []review.Friction{{Kind: "unresolved_concern", Category: "math", Summary: "ambiguous statement"}}}
 			if err := store.JSON(loop.ReviewPath(root, 0, a.ID), a); err != nil {
 				t.Fatal(err)
 			}

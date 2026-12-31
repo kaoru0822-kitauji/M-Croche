@@ -33,7 +33,7 @@ func TestPostReviewMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := paper.Bundle{ID: "new", Date: "2024-02-01", Lines: []string{"paired observations", "A 14"}}
-	a := review.Artifact{PriorIDs: []string{"previous"}, Comparisons: []review.Comparison{{Source: "previous", Relation: "extends", Quote: "uses paired measurements"}}}
+	a := review.Artifact{Claims: review.ClaimMap{{Statement: "paired observations"}}, PriorIDs: []string{"previous"}, Comparisons: []review.Comparison{{Claim: 1, SubmissionLine: 1, SubmissionQuote: p.Lines[0], PriorClaim: "pairs", Scope: "measurements", Source: "previous", Relation: "extends", Quote: "uses paired measurements"}}}
 	var u llm.Usage
 	if err := Remember(t.Context(), c, g, p, a, &u); err != nil {
 		t.Fatal(err)

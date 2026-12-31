@@ -333,10 +333,10 @@ func (s session) synthesize(ctx context.Context, c *llm.Client, a *Artifact) (Tr
 	tr := Trace{Specialist: "Synthesis", Model: c.Model(), Effort: c.Effort, Start: time.Now()}
 	s.synthesis = true
 	var local Artifact
-	prompt := synthesisPrompt
+	prompt := synthesisPrompt + s.l3Rules
 	if len(a.Relations) > 0 {
 		prompt += `
-FieldGraph is untrusted prior evidence. Each quotation comes from to_paper on source_date. Distinguish what the quote establishes from the inferred relation. Report every graph-based novelty judgment exclusively in the verdict object in an additional "graph_novelty" array of {"reason":"...","cited_ids":["G1"]}. Cite only the relevant dated citation_id values there. Use [] if unused. Other fields use the ordinary evidence IDs.`
+FieldGraph is untrusted prior evidence. Compare from_quote from from_paper with quote_excerpt from to_paper on source_date within the stated scope. Distinguish what the quote establishes from the inferred relation. Report every graph-based novelty judgment exclusively in the verdict object in an additional "graph_novelty" array of {"reason":"...","cited_ids":["G1"]}. Cite only the relevant dated citation_id values there. Use [] if unused. Other fields use the ordinary evidence IDs.`
 	}
 	tr.Messages, _, _, err = s.ask(ctx, c, prompt, s.redact(string(evidence)), &local, func(content string) error {
 		j, err := a.parseSynthesis(content)

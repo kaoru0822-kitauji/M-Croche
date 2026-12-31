@@ -82,6 +82,9 @@ type Output struct {
 }
 
 type CheckManifest struct {
+	Applies       string   `json:"applies,omitempty"`
+	Withhold      string   `json:"withhold,omitempty"`
+	Exception     string   `json:"exception,omitempty"`
 	Slot          string   `json:"slot,omitempty"`
 	TargetRoles   []string `json:"target_roles,omitempty"`
 	Replaces      []string `json:"replaces,omitempty"`
@@ -130,8 +133,11 @@ func (c Check) Validate() error {
 			}
 		}
 		for _, role := range c.TargetRoles {
-			if !slices.Contains([]string{"methodology", "proof", "code", "literature", "rebuttal"}, role) || rebuttal != (role == "rebuttal") {
+			if !slices.Contains([]string{"methodology", "proof", "code", "literature", "rebuttal", "lead", "l3"}, role) || rebuttal != (role == "rebuttal") {
 				return errors.New("invalid target role")
+			}
+			if (role == "lead" || role == "l3") && (strings.TrimSpace(c.Applies) == "" || strings.TrimSpace(c.Withhold) == "" || strings.TrimSpace(c.Exception) == "") {
+				return errors.New("whole-paper principles require applicability, withholding conditions and an exception")
 			}
 			if c.Trigger.Venue != "" && role != "methodology" && role != "rebuttal" {
 				return errors.New("venue-specific principles require methodology or rebuttal")

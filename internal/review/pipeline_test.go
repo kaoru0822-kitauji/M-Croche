@@ -621,3 +621,51 @@ func TestLemmaReach(t *testing.T) {
 		})
 	}
 }
+
+func TestPlannedReviewPrinciples(t *testing.T) {
+	rule := func(role, method string) harness.Check {
+		return harness.Check{CheckManifest: harness.CheckManifest{ID: role, Kind: "review_principle", Status: "active", Slot: "methodology_design", Timeout: 5, TargetRoles: []string{role}, Trigger: harness.Trigger{ClaimTypes: []string{"other"}}, Applies: "grouped observations", Exception: "future observations of known units", Withhold: "target population unknown", Instruction: method}}
+	}
+	v := harness.Version{Checks: []harness.Check{rule("lead", "Map the held-out unit"), rule("l3", "Trace dependent estimates")}}
+	for _, c := range v.Checks {
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		sys := req.Messages[0].Content
+		var answer string
+		switch {
+		case strings.HasPrefix(sys, mapPrompt):
+			if !strings.Contains(sys, "Map the held-out unit") || strings.Contains(sys, "Trace dependent estimates") {
+				t.Error("lead routing")
+			}
+			answer = `{"plan":[{"role":"methodology","claim_id":1,"check":"compare evaluation units","stop_when":"split identity established"}],` + validMap[1:]
+		case strings.HasPrefix(sys, "Methodology reviewer"):
+			if !strings.Contains(sys, "split identity established") || strings.Contains(sys, "grouped observations") {
+				t.Error("plan routing")
+			}
+			answer = `{"findings":[],"support":[],"coverage":[{"status":"completed","check":"known units, later visits"}]}`
+		case strings.HasPrefix(sys, synthesisPrompt):
+			if !strings.Contains(sys, "Trace dependent estimates") || !strings.Contains(sys, "future observations of known units") || strings.Contains(sys, "Map the held-out unit") {
+				t.Error("L3 routing")
+			}
+			answer = validSynthesis
+		default:
+			t.Error("unselected assignment")
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	})
+	a, _, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"Predict future visits for returning patients"}}, v, nil, Options{})
+	if err != nil || len(a.Coverage) != 4 || len(a.Plan) != 1 || a.Online.Calls != 3 {
+		t.Fatal(err, a.Coverage)
+	}
+	if _, _, err := a.Claims.assign(append(a.Plan, a.Plan...)); err == nil {
+		t.Error("repeated assignment")
+	}
+}

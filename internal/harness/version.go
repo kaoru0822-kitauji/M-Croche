@@ -159,11 +159,27 @@ func (v Version) Publish(root string, ledger map[string]Stats) error {
 // Instructions is shared by online specialists and the paired gate.
 func (v Version) Instructions(input Input, role ...string) string {
 	prompt := v.Prompts["reviewer"]
+	whole := len(role) > 0 && (role[0] == "lead" || role[0] == "l3")
+	if whole {
+		prompt = ""
+	}
 	for _, c := range v.Checks {
 		routed := c.Kind == "review_principle" && (len(role) == 0 || slices.Contains(c.TargetRoles, role[0]))
-		if c.Status == "active" && (routed || c.Kind == "llm_rule") && c.Trigger.Matches(input) {
-			prompt += "\n" + c.Instruction
+		if c.Status != "active" || !(routed || !whole && c.Kind == "llm_rule") {
+			continue
 		}
+		// The Lead is still identifying the claim types. Present the scope conditionally.
+		if whole && role[0] == "lead" {
+			input.ClaimTypes = c.Trigger.ClaimTypes
+		}
+		if !c.Trigger.Matches(input) {
+			continue
+		}
+		prompt += "\n"
+		if c.Applies != "" {
+			prompt += fmt.Sprintf("For %s when %s. Exception: %s. Withhold judgment when %s. ", strings.Join(c.Trigger.ClaimTypes, ", "), c.Applies, c.Exception, c.Withhold)
+		}
+		prompt += c.Instruction
 	}
 	return prompt
 }
