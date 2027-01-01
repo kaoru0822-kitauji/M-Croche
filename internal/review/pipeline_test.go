@@ -621,3 +621,136 @@ func TestLemmaReach(t *testing.T) {
 		})
 	}
 }
+
+func TestPlannedReviewPrinciples(t *testing.T) {
+	rule := func(role, method string) harness.Check {
+		return harness.Check{CheckManifest: harness.CheckManifest{ID: role, Kind: "review_principle", Status: "active", Slot: "methodology_design", Timeout: 5, TargetRoles: []string{role}, Trigger: harness.Trigger{ClaimTypes: []string{"other"}}, Applies: "grouped observations", Exception: "future observations of known units", Withhold: "target population unknown", Instruction: method}}
+	}
+	v := harness.Version{Checks: []harness.Check{rule("lead", "Map the held-out unit"), rule("l3", "Trace dependent estimates")}}
+	for _, c := range v.Checks {
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		sys := req.Messages[0].Content
+		var answer string
+		switch {
+		case strings.HasPrefix(sys, mapPrompt):
+			if !strings.Contains(sys, "Map the held-out unit") || strings.Contains(sys, "Trace dependent estimates") {
+				t.Error("lead routing")
+			}
+			answer = `{"plan":[{"role":"methodology","claim_id":1,"check":"compare evaluation units","stop_when":"split identity established"},{"role":"proof","claim_id":0,"check":"inspect premise","stop_when":"induction established"}],` + validMap[1:]
+		case strings.HasPrefix(sys, "Methodology reviewer"):
+			body := req.Messages[1].Content
+			if !strings.Contains(body, "split identity established") || !strings.Contains(body, "compare evaluation units") || strings.Contains(body, "inspect premise") || strings.Contains(sys, "split identity established") || strings.Contains(sys, "compare evaluation units") || strings.Contains(sys, "grouped observations") {
+				t.Error("plan routing")
+			}
+			answer = `{"findings":[],"support":[],"coverage":[{"status":"completed","check":"known units, later visits"}]}`
+		case strings.HasPrefix(sys, "Proof reviewer"):
+			body := req.Messages[1].Content
+			if !strings.Contains(body, "inspect premise") || !strings.Contains(body, "induction established") || strings.Contains(body, "split identity established") || strings.Contains(sys, "inspect premise") || strings.Contains(sys, "induction established") {
+				t.Error("paper-wide plan routing")
+			}
+			answer = `{"findings":[],"support":[],"coverage":[{"status":"completed","check":"premise examined"}]}`
+		case strings.HasPrefix(sys, synthesisPrompt):
+			if !strings.Contains(sys, "Trace dependent estimates") || !strings.Contains(sys, "future observations of known units") || strings.Contains(sys, "Map the held-out unit") {
+				t.Error("L3 routing")
+			}
+			answer = validSynthesis
+		default:
+			t.Error("unselected assignment")
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	})
+	a, _, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"Predict future visits for returning patients"}}, v, nil, Options{})
+	if err != nil || len(a.Coverage) != 4 || len(a.Plan) != 2 || a.Online.Calls != 4 {
+		t.Fatal(err, a.Coverage)
+	}
+	if _, _, err := a.Claims.assign(append(a.Plan, a.Plan...)); err == nil {
+		t.Error("repeated assignment")
+	}
+}
+
+func TestCounterfactualReplay(t *testing.T) {
+	client := reviewClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []llm.Message
+			Tools    json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		sys, data := req.Messages[0].Content, req.Messages[1].Content
+		answer := validMap
+		switch {
+		case sys == mapPrompt:
+		case strings.HasPrefix(sys, "Proof reviewer"):
+			if len(req.Tools) == 0 {
+				t.Error("missing fixed input or tools")
+			}
+			answer = `{"findings":[],"support":[],"coverage":[{"status":"partial","check":"unchecked"}]}`
+			if strings.Contains(sys, "check the base case") {
+				answer = `{"findings":[],"support":[{"kind":"specialist_check","claim_id":1,"line":1,"quote":"induction","check":"base case","result":"holds","scope":"nonnegative integers"}],"coverage":[{"status":"completed","check":"induction"}]}`
+			}
+		case strings.HasPrefix(sys, synthesisPrompt):
+			answer = validSynthesis
+			if strings.Contains(data, "base case") {
+				answer = strings.Replace(answer, "Claim 1", "S1", 1)
+			}
+		case strings.Contains(sys, " reviewer."):
+			answer = `{"findings":[],"support":[],"coverage":[{"status":"completed","check":"reviewed"}]}`
+		default:
+			t.Error("unexpected role")
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	})
+	p := paper.Bundle{Lines: []string{"induction"}}
+	fixed := Artifact{Question: "constant sample", Claims: ClaimMap{{Statement: "induction", Type: "other"}}, Plan: []Assignment{{Role: "proof", Check: "proof", Stop: "established"}}}
+	c := harness.Check{CheckManifest: harness.CheckManifest{ID: "basis", Kind: "review_principle", TargetRoles: []string{"proof"}, Status: "active", Instruction: "check the base case", Trigger: harness.Trigger{ClaimTypes: []string{"other"}}}}
+	v := harness.Version{Name: "v0"}
+	for _, version := range []harness.Version{v, v.Next(c)} {
+		a, tr, err := Replay(t.Context(), client, p, version, nil, Options{}, "panel", fixed)
+		if err != nil || len(tr) != 2 || tr[0].Specialist != "Proof" || !strings.Contains(tr[0].Messages[1].Content, "constant sample") || tr[1].Specialist != "Synthesis" || (len(a.Uses["S1"]) == 1) != (version.Name == "v1") {
+			t.Fatal(err, a.Uses)
+		}
+		b, t2, err := Replay(t.Context(), client, p, v, nil, Options{}, "l3", a)
+		if err != nil || len(t2) != 1 || b.Online.Calls != 1 || len(b.Support) != len(a.Support) {
+			t.Fatal(err, b.Uses)
+		}
+	}
+	_, tr, err := Replay(t.Context(), client, p, v, nil, Options{}, "lead", fixed)
+	if err != nil || tr[0].Specialist != "Lead Reviewer" {
+		t.Fatal(err)
+	}
+}
+
+func TestDependencyRepairPath(t *testing.T) {
+	claims := ClaimMap{{DependsOn: []int{2}}, {DependsOn: []int{3}}, {DependsOn: []int{2}}}
+	if err := claims.dependencies(); err == nil || !strings.Contains(err.Error(), "[2 3 2]") {
+		t.Fatal(err)
+	}
+	claims[2].DependsOn = nil
+	if err := claims.dependencies(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFocusedSpecialistPlan(t *testing.T) {
+	claims := ClaimMap{{}, {}}
+	plan := []Assignment{{Role: "proof", Claim: 2, Check: "extension", Stop: "counterexample found"}, {Role: "proof", Claim: 1, Check: "main theorem", Stop: "premises checked"}, {Role: "code", Claim: 1, Check: "compute", Stop: "verified"}}
+	selected, skipped, err := claims.assign(plan)
+	if err != nil || len(selected) != 3 || selected[0].name != "Proof" || selected[0].claimID != 2 || selected[1].claimID != 1 || selected[2].name != "Code-Forensics" || len(skipped) != 3 {
+		t.Fatal(selected, skipped, err)
+	}
+	plan[0].Claim = 3
+	if _, _, err := claims.assign(plan); err == nil {
+		t.Fatal("unknown claim")
+	}
+}

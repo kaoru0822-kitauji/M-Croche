@@ -345,6 +345,9 @@ func (s *SearchSession) provider(ctx context.Context, name, base, date, q string
 
 func (s *SearchSession) request(ctx context.Context, name, target, date string) ([]Node, error) {
 	g := s.g
+	if g.dir == "" && g.Offline {
+		return nil, nil
+	}
 	file := filepath.Join(g.dir, "cache", name, fmt.Sprintf("%x.json", sha256.Sum256([]byte(target))))
 	raw, err := os.ReadFile(file)
 	miss := errors.Is(err, os.ErrNotExist)

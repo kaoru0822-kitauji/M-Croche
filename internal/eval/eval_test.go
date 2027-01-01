@@ -70,3 +70,21 @@ func TestVenueInvariance(t *testing.T) {
 		t.Fatal("lost fact")
 	}
 }
+
+func TestFrozenStreamReport(t *testing.T) {
+	root := t.TempDir()
+	s := loop.State{Completed: []string{"study"}, Online: llm.Usage{USD: 2, Seconds: 20}, Offline: llm.Usage{USD: 3}, OfflineWall: 7, AuditCost: llm.Usage{USD: 1}, Round: 1}
+	a := review.Artifact{ID: "study", Version: "v0", Elapsed: 9, PriorIDs: []string{"previous"}, Synthesis: &review.Synthesis{Summary: "The control still establishes the narrower claim."}}
+	for path, v := range map[string]any{"state.json": s, loop.ReviewPath("", 0, a.ID): a, "evolve/round-1/proposal.json": map[string]bool{}, "evolve/round-1/gate.json": map[string]string{"decision": "deferred"}} {
+		if err := store.JSON(filepath.Join(root, path), v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := StreamReport(root); err != nil {
+		t.Fatal(err)
+	}
+	var report streamReport
+	if err := store.Read(filepath.Join(root, "eval", "stream.json"), &report); err != nil || report.OnlineWall != 9 || report.OfflineWall != 7 || report.Offline.USD != 4 || report.Updates[0].Decision != "deferred" || report.Reviews[0].Verdict.Summary != a.Synthesis.Summary {
+		t.Fatal(err, report)
+	}
+}

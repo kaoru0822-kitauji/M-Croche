@@ -4,7 +4,7 @@ package graph
 import (
 	"bytes"
 	"cmp"
-	"crypto/sha256"
+
 	"encoding/json"
 	"errors"
 	"io"
@@ -35,6 +35,11 @@ type Node struct {
 	Hash      string `json:"verified_hash"`
 }
 type Edge struct {
+	FromClaim  string `json:"from_claim"`
+	ToClaim    string `json:"to_claim"`
+	FromQuote  string `json:"from_quote"`
+	Scope      string `json:"scope"`
+	Supersedes string `json:"supersedes,omitempty"`
 	Recorded   string `json:"recorded_date,omitempty"`
 	ID         string `json:"id"`
 	From       string `json:"from_paper"`
@@ -95,14 +100,15 @@ func Open(dir string) (*Graph, error) {
 		}
 		g.indexNode(n)
 	}
-	g.edges, err = load[Edge](filepath.Join(dir, "edges.jsonl"))
+	edges, err := load[Edge](filepath.Join(dir, "edges.jsonl"))
 	if err != nil {
 		return nil, err
 	}
-	for _, e := range g.edges {
+	for _, e := range edges {
 		if !g.Verify(e.Recorded, e) {
 			return nil, errors.New("invalid stored edge")
 		}
+		g.edges = append(g.edges, e)
 	}
 	return g, nil
 }
@@ -164,13 +170,19 @@ func (g *Graph) Query(asOfDate, q string) Result {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
+	superseded := map[string]bool{}
 	for _, e := range g.edges {
-		if e.Recorded >= asOfDate || e.SourceDate >= asOfDate || g.nodes[e.From].PubDate >= asOfDate || g.nodes[e.To].PubDate >= asOfDate {
+		if e.Recorded < asOfDate && e.Supersedes != "" {
+			superseded[e.Supersedes] = true
+		}
+	}
+	for _, e := range g.edges {
+		if superseded[e.ID] || e.Recorded >= asOfDate || e.SourceDate >= asOfDate || g.nodes[e.From].PubDate >= asOfDate || g.nodes[e.To].PubDate >= asOfDate {
 			continue
 		}
 		// An assumption may name a connection absent from both source texts.
 		if !selected(e.From) && !selected(e.To) {
-			assumption := terms(e.Assumption)
+			assumption := terms(e.Assumption + " " + e.FromClaim + " " + e.ToClaim + " " + e.Scope)
 			if slices.ContainsFunc(query, func(term string) bool { return !slices.Contains(assumption, term) }) {
 				continue
 			}
@@ -180,26 +192,57 @@ func (g *Graph) Query(asOfDate, q string) Result {
 	return out
 }
 
-// The quote is drawn from the cited (to) paper.
+// Immutable revisions keep both source passages and the interpretation known at each cutoff.
 func (g *Graph) Verify(date string, e Edge) bool {
 	a, b := g.nodes[e.From], g.nodes[e.To]
-	return valid(date) && valid(e.SourceDate) && a.ID != "" && b.ID != "" && Relation(e.Relation) && a.PubDate <= date && b.PubDate == e.SourceDate && e.SourceDate < date && e.ID != "" && strings.TrimSpace(e.Quote) != "" && strings.Contains(b.Text, e.Quote)
+	if !valid(date) || a.ID == "" || b.ID == "" || a.ID == b.ID || a.PubDate > date || b.PubDate != e.SourceDate || e.SourceDate >= date || !Relation(e.Relation) || e.ID == "" {
+		return false
+	}
+	for _, field := range []string{e.FromClaim, e.ToClaim, e.Scope, e.FromQuote, e.Quote} {
+		if strings.TrimSpace(field) == "" {
+			return false
+		}
+	}
+	if !strings.Contains(a.Text, e.FromQuote) || !strings.Contains(b.Text, e.Quote) {
+		return false
+	}
+	linked := e.Supersedes == ""
+	for _, old := range g.edges {
+		if old.ID == e.ID {
+			old.Recorded = e.Recorded
+			return old == e
+		}
+		if e.Supersedes != "" {
+			if old.Supersedes == e.Supersedes {
+				return false
+			}
+			if old.ID == e.Supersedes {
+				linked = old.From == e.From && old.To == e.To && old.Recorded <= date
+			}
+		}
+	}
+	return linked
 }
 
 func (g *Graph) Changes(e Edge) bool {
-	before, _ := json.Marshal(g.edges)
-	after, _ := json.Marshal(g.edgesWith(e))
-	return sha256.Sum256(before) != sha256.Sum256(after)
-}
-
-func (g *Graph) edgesWith(e Edge) []Edge {
-	for _, old := range g.edges {
-		old.Recorded = e.Recorded
+	superseded := map[string]bool{}
+	for i := len(g.edges) - 1; i >= 0; i-- {
+		old := g.edges[i]
+		if old.Supersedes != "" {
+			superseded[old.Supersedes] = true
+		}
+		if old.ID == e.ID {
+			return false
+		}
+		if superseded[old.ID] {
+			continue
+		}
+		old.ID, old.Recorded, old.Supersedes = e.ID, e.Recorded, e.Supersedes
 		if old == e {
-			return g.edges
+			return false
 		}
 	}
-	return append(g.edges, e)
+	return true
 }
 
 func (g *Graph) Append(date string, e Edge) error {
@@ -207,7 +250,10 @@ func (g *Graph) Append(date string, e Edge) error {
 		return errors.New("unverified graph edge")
 	}
 	e.Recorded = date
-	rows := g.edgesWith(e)
+	if !g.Changes(e) {
+		return nil
+	}
+	rows := append(g.edges, e)
 	var b bytes.Buffer
 	for _, row := range rows {
 		if err := json.NewEncoder(&b).Encode(row); err != nil {
@@ -219,4 +265,12 @@ func (g *Graph) Append(date string, e Edge) error {
 	}
 	g.edges = rows
 	return nil
+}
+
+// Preview runs the same cutoff-filtered retrieval as Query without publishing.
+func (g *Graph) Preview(date string, e Edge) *Graph {
+	e.Recorded = date
+	view := *g
+	view.edges = append(slices.Clip(g.edges), e)
+	return &view
 }

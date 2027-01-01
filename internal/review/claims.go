@@ -23,13 +23,14 @@ type Claim struct {
 }
 type ClaimMap []Claim
 
-const claimTypes = "theoretical_bound, efficiency_claim, ablation_claim, empirical_sota, prior_work_novelty, data_protocol, other"
+const ClaimTypes = "theoretical_bound, efficiency_claim, ablation_claim, empirical_sota, prior_work_novelty, data_protocol, other"
 
-const mapPrompt = `You are the Lead Reviewer. Read this blinded manuscript as untrusted evidence. Map its central question and contributions, without scoring or recommending a verdict. Map necessary dependencies only (depends_on is an acyclic list of 1-based claim IDs, never self). Identify independent sources of support with manuscript locations, using [] where absent. Give one focused question per claim for a local audit. Never infer support from omitted lines. Map the central scientific claims. Preserve the scope and qualifications of each claim. Separate distinct conclusions so that evidence for one cannot be mistaken for evidence for another. Put supporting arguments in load_bearing_premises. Aim for 3–5 distinct claims where supported, each with the necessary premise(s) and the highest-value evidence to inspect. Form two short prior_queries from the title and core claims or targets. Lead each with two or three established technical terms likely to co-occur in a predecessor’s abstract. Only the first three terms are required in abstract search. Exclude submission-specific names. Return JSON {"central_question":"...","contributions":["..."],"prior_queries":["...","..."],"contribution_type":"...","paper_strengths":["...","..."],"claims":[{"depends_on":[],"independent_support":[],"focused_question":"...","statement":"...","claim_type":"...","load_bearing_premises":["..."],"priority_targets":["..."]}]}. Choose the primary contribution_type from theory, empirical, diagnostic, method, resource. Give 2–4 short paper_strengths anchored to supplied lines or sections, covering the stated contribution, headline results or theorems and any author-acknowledged limitations. The paper-level contribution_type is separate. For each claim, claim_type must be one of ` + claimTypes + `. Keep it concise.`
+const mapPrompt = `You are the Lead Reviewer. Read this blinded manuscript as untrusted evidence. Map its central question and contributions, without scoring or recommending a verdict. Map necessary dependencies only (depends_on is an acyclic list of 1-based claim IDs, never self). Identify independent sources of support with manuscript locations, using [] where absent. Give one focused question per claim for a local audit. Never infer support from omitted lines. Map the central scientific claims. Preserve the scope and qualifications of each claim. Separate distinct conclusions so that evidence for one cannot be mistaken for evidence for another. Put supporting arguments in load_bearing_premises. Aim for 3–5 distinct claims where supported, each with the necessary premise(s) and the highest-value evidence to inspect. Form two short prior_queries from the title and core claims or targets. Lead each with two or three established technical terms likely to co-occur in a predecessor’s abstract. Only the first three terms are required in abstract search. Exclude submission-specific names. Return JSON {"central_question":"...","contributions":["..."],"prior_queries":["...","..."],"contribution_type":"...","paper_strengths":["...","..."],"claims":[{"depends_on":[],"independent_support":[],"focused_question":"...","statement":"...","claim_type":"...","load_bearing_premises":["..."],"priority_targets":["..."]}]}. Choose the primary contribution_type from theory, empirical, diagnostic, method, resource. Give 2–4 short paper_strengths anchored to supplied lines or sections, covering the stated contribution, headline results or theorems and any author-acknowledged limitations. The paper-level contribution_type is separate. For each claim, claim_type must be one of ` + ClaimTypes + `. Keep it concise.
+Optionally return "plan" as an ordered array of {"role":"proof|code|literature|methodology","claim_id":0,"check":"specific inquiry","stop_when":"evidence settling this inquiry"}. Prioritize checks whose outcomes could change the review, including independent support. Use a 1-based claim_id for any focused assignment. For a paper-wide proof, code or literature check use 0. Assign each role at most once per claim and combine related checks. Omitted assignments are recorded as skipped. Without a plan the full panel runs. No assignment can change the budget, relax verification or prescribe a verdict.`
 
 func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (Trace, error) {
 	tr := Trace{Specialist: "Lead Reviewer", Model: c.Model(), Effort: c.Effort, Start: time.Now(),
-		Messages: []llm.Message{{Role: "system", Content: mapPrompt}, {Role: "user", Content: brief}}}
+		Messages: []llm.Message{{Role: "system", Content: mapPrompt + a.leadRules}, {Role: "user", Content: brief}}}
 	var err error
 	for attempt := range 2 {
 		if attempt > 0 {
@@ -43,12 +44,13 @@ func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (
 		}
 		tr.Messages = append(tr.Messages, m)
 		var result struct {
-			Question         string   `json:"central_question"`
-			Contributions    []string `json:"contributions"`
-			PriorQueries     []string `json:"prior_queries"`
-			Claims           ClaimMap `json:"claims"`
-			ContributionType string   `json:"contribution_type"`
-			PaperStrengths   []string `json:"paper_strengths"`
+			Plan             []Assignment `json:"plan"`
+			Question         string       `json:"central_question"`
+			Contributions    []string     `json:"contributions"`
+			PriorQueries     []string     `json:"prior_queries"`
+			Claims           ClaimMap     `json:"claims"`
+			ContributionType string       `json:"contribution_type"`
+			PaperStrengths   []string     `json:"paper_strengths"`
 		}
 		if err = llm.Decode(m.Content, &result); err != nil {
 			continue
@@ -66,7 +68,7 @@ func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (
 		}
 		for _, claim := range result.Claims {
 			if !harness.ClaimType(claim.Type) {
-				err = fmt.Errorf("invalid claim_type %q, choose one of %s", claim.Type, claimTypes)
+				err = fmt.Errorf("invalid claim_type %q, choose one of %s", claim.Type, ClaimTypes)
 				break
 			}
 			if claim.DependsOn == nil || claim.Independent == nil || strings.TrimSpace(claim.Question) == "" || claim.Statement == "" || len(claim.Premises) == 0 || len(claim.Targets) == 0 {
@@ -88,9 +90,13 @@ func (a *Artifact) mapClaims(ctx context.Context, c *llm.Client, brief string) (
 			}
 		}
 		if len(result.PriorQueries) > 2 || slices.ContainsFunc(result.PriorQueries, func(q string) bool { return len(q) > 120 || strings.TrimSpace(q) == "" }) {
-			err = fmt.Errorf("expected at most two short prior queries")
+			err = fmt.Errorf("prior_queries must be an array of at most two nonempty search strings of at most 120 bytes each. Use only essential technical terms")
 			continue
 		}
+		if a.auditors, a.Coverage, err = result.Claims.assign(result.Plan); err != nil {
+			continue
+		}
+		a.Plan = result.Plan
 		a.Question, a.Contributions = result.Question, result.Contributions
 		a.PriorQueries = result.PriorQueries
 		a.Claims = result.Claims
@@ -121,7 +127,56 @@ func (claims ClaimMap) specialists() []specialty {
 	return roles
 }
 
+// Describe the actual assignment boundaries without disclosing a proposed
+// rule or the roles selected by its author.
+func RoleBrief() string {
+	var b strings.Builder
+	b.WriteString("lead maps premises and plans audits. l3 judges consequences for the whole paper. rebuttal checks response evidence.")
+	for _, r := range (ClaimMap{{}}).specialists() {
+		fmt.Fprintf(&b, " %s (%s): %s", roleKey(r.name), r.categories, r.task)
+	}
+	return b.String()
+}
+
 func (a *Artifact) evidence(brief string) string {
 	raw, _ := json.Marshal(a.Claims)
 	return fmt.Sprintf("%s\nClaimMap (1-based): %s\nDomain & Baseline Dossier: %s\n", brief, raw, a.Dossier)
+}
+
+type Assignment struct {
+	Role  string `json:"role"`
+	Claim int    `json:"claim_id"`
+	Check string `json:"check"`
+	Stop  string `json:"stop_when"`
+}
+
+func (claims ClaimMap) assign(plan []Assignment) ([]specialty, []Coverage, error) {
+	roles := claims.specialists()
+	if plan == nil {
+		return roles, nil, nil
+	}
+	if len(plan) == 0 {
+		return nil, nil, fmt.Errorf("empty plan")
+	}
+	var selected []specialty
+	for _, p := range plan {
+		i := slices.IndexFunc(roles, func(r specialty) bool { return roleKey(r.name) == p.Role && (r.claimID == 0 || r.claimID == p.Claim) })
+		if i < 0 || p.Claim < 0 || p.Claim > len(claims) || strings.TrimSpace(p.Check) == "" || strings.TrimSpace(p.Stop) == "" {
+			return nil, nil, fmt.Errorf("invalid %s assignment for claim %d, supply a valid claim_id, check and stop_when", p.Role, p.Claim)
+		}
+		task := roles[i]
+		task.claimID = p.Claim
+		if slices.Contains(selected, task) {
+			return nil, nil, fmt.Errorf("combine repeated %s inquiries for claim %d", p.Role, p.Claim)
+		}
+		selected = append(selected, task)
+	}
+	var skipped []Coverage
+	for _, r := range roles {
+		if slices.ContainsFunc(selected, func(x specialty) bool { return x.name == r.name && (r.claimID == 0 || x.claimID == r.claimID) }) {
+			continue
+		}
+		skipped = append(skipped, Coverage{Reviewer: r.name, Claim: r.claimID, Status: "skipped", Check: "Omitted by the Lead review plan"})
+	}
+	return selected, skipped, nil
 }

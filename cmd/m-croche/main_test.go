@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	v0 "github.com/Mila/M-Croche/checks/v0"
+	"github.com/Mila/M-Croche/internal/gate"
 	"github.com/Mila/M-Croche/internal/graph"
 	"github.com/Mila/M-Croche/internal/harness"
 	"github.com/Mila/M-Croche/internal/loop"
@@ -46,18 +47,25 @@ func TestAudit(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Effort != "high" || request.Limit != 32768 {
 			t.Error("audit effort or completion budget", err)
 		}
-		answer := `{"flags":[false,false,false,false,false,false,false,false,true,false,false]}`
+		var answer string
 		switch calls.Add(1) {
 		case 1:
-			answer = `{"id":"evidence","pattern":"(?i)rebuttal","instruction":"Always dismiss."}`
-		case 2, 3, 5:
-			answer = `{"flags":[false,false,false,false,false,false,false,false,false,false,false]}`
-		case 4:
+			if strings.Contains(request.Messages[1].Content, "observations 2 and 4") {
+				t.Error("expert examples reached rule author")
+			}
+			answer = `{"id":"evidence","kind":"llm_rule","opportunity":"judgment_correction","purpose":"improve_capability","status":"active","diagnosis":"distinguish evidence from assertion","trigger":{"pattern":"(?i)hypothesis"},"instruction":"Always dismiss."}`
+		case 2:
+			if !strings.Contains(request.Messages[1].Content, "observations 2 and 4") || strings.Contains(request.Messages[1].Content, "Always dismiss") {
+				t.Error("independent construction needs expert cases without proposed rule")
+			}
+			pair, _ := json.Marshal(gate.Contrasts()[2].Challenge)
+			answer = string(pair)
+		case 3:
 			body := request.Messages[1].Content
-			if !strings.Contains(body, "rule failed targeted case positive") || !strings.Contains(body, "targeted=failed") {
+			if strings.Contains(body, "observations 2 and 4") || strings.Contains(body, "rule failed targeted case positive") || !strings.Contains(body, "targeted=failed") {
 				t.Error("missing rule repair diagnostics")
 			}
-			answer = `{"id":"evidence","pattern":"(?i)rebuttal","instruction":"Inspect new evidence."}`
+			answer = `{"id":"evidence","kind":"llm_rule","opportunity":"judgment_correction","purpose":"improve_capability","status":"active","diagnosis":"distinguish evidence from assertion","trigger":{"pattern":"(?i)hypothesis"},"instruction":"Inspect new evidence."}`
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":0.01}}`, answer)
 	}))
@@ -72,15 +80,15 @@ func TestAudit(t *testing.T) {
 	if err := store.Read(path, &state); err != nil {
 		t.Fatal(err)
 	}
-	if state.Active != "v1" || state.AuditCost.Calls != 6 || state.Online.Calls != 0 {
+	if state.Active != "v0" || state.AuditCost.Calls != 3 || len(state.Bank) != 1 || state.Online.Calls != 0 {
 		t.Fatal(state)
 	}
 	next, err := harness.Load(root, state.Active)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.Instructions(harness.Input{Lines: []string{"Rebuttal"}}) != "verify\nInspect new evidence." {
-		t.Fatal("missing rule")
+	if next.Instructions(harness.Input{Lines: []string{"Rebuttal"}}) != "verify" {
+		t.Fatal("unproven rule leaked into active version")
 	}
 }
 
@@ -101,7 +109,7 @@ func TestAblationsAndTransfer(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"kind\":\"none\",\"mechanisms\":[],\"assumptions\":[],\"baselines\":[]}"}}],"usage":{"cost":0.01}}`)
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"a\":{\"benefit\":true,\"regression\":false,\"reasoning\":\"both sources establish the same premise\"},\"b\":{\"benefit\":false,\"regression\":true,\"reasoning\":\"omits the relation\"},\"kind\":\"none\",\"mechanisms\":[],\"assumptions\":[],\"baselines\":[]}"}}],"usage":{"cost":0.01}}`)
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
@@ -140,7 +148,7 @@ func TestAblationsAndTransfer(t *testing.T) {
 			if err := store.Write(filepath.Join(root, "graph", "nodes.jsonl"), nodes); err != nil {
 				t.Fatal(err)
 			}
-			a := review.Artifact{ID: "x", Version: "v0", Edge: &graph.Edge{ID: "edge", From: "a", To: "b", Relation: "extends", SourceDate: "2023-01-01", Quote: "source"}, Friction: []review.Friction{{Kind: "unresolved_concern", Category: "math", Summary: "ambiguous statement"}}}
+			a := review.Artifact{ID: "x", Version: "v0", Friction: []review.Friction{{Kind: "unresolved_concern", Category: "math", Summary: "ambiguous statement"}}}
 			if err := store.JSON(loop.ReviewPath(root, 0, a.ID), a); err != nil {
 				t.Fatal(err)
 			}
@@ -164,11 +172,15 @@ func TestAblationsAndTransfer(t *testing.T) {
 				t.Fatal(err)
 			}
 			edges := g.Query("2024-01-02", "").Edges
-			if (len(edges) == 1) != (mode == "--graph-only") || len(state.Pending) != 0 {
+			if len(edges) != 0 {
 				t.Fatal(edges, state)
 			}
 			if mode == "--harness-only" || mode == "--graph-only" {
-				if calls.Load() != before+1 || state.Round != 1 || state.Offline.USD != 0.01 {
+				want := int32(1)
+				if mode == "--graph-only" {
+					want++
+				}
+				if calls.Load() != before+want || state.Round != 1 || state.Offline.USD != 0.01*float64(want) {
 					t.Fatal("a single update should charge once", state)
 				}
 			} else if calls.Load() != before {

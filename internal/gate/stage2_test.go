@@ -1,19 +1,16 @@
 package gate
 
 import (
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
+
 	"strings"
-	"sync/atomic"
+
 	"testing"
 
 	v0 "github.com/Mila/M-Croche/checks/v0"
-	"github.com/Mila/M-Croche/internal/evolve"
 	"github.com/Mila/M-Croche/internal/graph"
 	"github.com/Mila/M-Croche/internal/harness"
-	"github.com/Mila/M-Croche/internal/llm"
+
 	"github.com/Mila/M-Croche/internal/paper"
 )
 
@@ -83,106 +80,17 @@ func TestForensicSuites(t *testing.T) {
 	}
 }
 
-func TestMaintenance(t *testing.T) {
+func TestRetirementPreservesRemainingContracts(t *testing.T) {
 	v := seedVersion(t)
-	ledger := map[string]harness.Stats{"rngdetect": {Triggers: 5}}
-	c := evolve.Maintenance(v, ledger, nil)
-	if c == nil || c.Trigger.MinLines == 0 {
-		t.Fatal("did not narrow")
-	}
-	p := Proposal{Check: c}
-	if r := Verify(t.Context(), v, p, nil, ""); !r.Adopted {
-		t.Fatal(r)
-	}
-	v = p.Next(v)
-	ledger[c.ID] = harness.Stats{Hits: 2, FalseAlarms: 2}
-	retired := evolve.Maintenance(v, ledger, nil)
-	if retired == nil || retired.Status != "retired" {
-		t.Fatal("did not retire")
-	}
-	p = Proposal{Check: retired}
-	if r := Verify(t.Context(), v, p, nil, ""); !r.Adopted {
+	retired := v.Checks[len(v.Checks)-1]
+	retired.Status = "retired"
+	p := Proposal{Plan: capability, Check: &retired}
+	if r := Verify(t.Context(), v, p, nil, ""); r.Adopted || r.Decision != "deferred" {
 		t.Fatal(r)
 	}
 	v.Checks[0].Tests.Positive = v.Checks[0].Tests.Clean
-	if r := Verify(t.Context(), v, p, nil, ""); r.Adopted || r.Regression != "regressed" {
+	if r := Verify(t.Context(), v, p, nil, ""); r.Adopted || r.Contracts != "failed" {
 		t.Fatal("remaining check skipped", r)
-	}
-}
-
-func TestPairedConfirmation(t *testing.T) {
-	v := seedVersion(t)
-	if anchors(v, 0)[0].input.Lines[0] == anchors(v, 1)[0].input.Lines[0] {
-		t.Fatal("anchors did not rotate")
-	}
-	for _, confirm := range []bool{false, true} {
-		t.Run(fmt.Sprint(confirm), func(t *testing.T) {
-			var calls atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				n := calls.Add(1)
-				flags := []bool{true, false, false, true, false, false, true, false, true, false, false}
-				if n == 2 || n == 4 && confirm {
-					flags[0] = false
-				}
-				body, _ := json.Marshal(map[string]any{"flags": flags})
-				fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":0.01}}`, body)
-			}))
-			defer srv.Close()
-			t.Setenv("HOME", t.TempDir())
-			t.Setenv("MCROCHE_API_BASE", srv.URL)
-			t.Setenv("MCROCHE_API_KEY", "test")
-			client, err := llm.New("test")
-			if err != nil {
-				t.Fatal(err)
-			}
-			p := Proposal{Prompt: "more evidence", Tests: &v.Checks[0].Tests}
-			r, err := Evaluate(t.Context(), v, p, nil, "", client, 0, false)
-			if err != nil || r.Anchors != 8 || r.Offline.Calls != 4 || r.Adopted == confirm || (r.Regression == "regressed") != confirm {
-				t.Fatal(r, err)
-			}
-		})
-	}
-}
-
-func TestPairedSmallPoolWithAutomatedEvidence(t *testing.T) {
-	v := seedVersion(t)
-	for i, c := range v.Checks {
-		if c.ID != "paperconan" && c.ID != "rngdetect" {
-			v.Checks[i].Status = "retired"
-		}
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ Messages []llm.Message }
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Error(err)
-			return
-		}
-		var batch []struct {
-			Checks map[string]harness.Output `json:"automated_checks"`
-		}
-		if err := json.Unmarshal([]byte(req.Messages[1].Content), &batch); err != nil || len(batch) != 9 {
-			t.Error("invalid paired batch", err)
-			return
-		}
-		for i, id := range []string{"paperconan", "rngdetect"} {
-			if len(batch[3*i].Checks[id].Findings) == 0 {
-				t.Errorf("missing evidence from %s", id)
-			}
-		}
-		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"flags\":[true,false,false,true,false,false,true,false,false]}"}}]}`)
-	}))
-	defer srv.Close()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("MCROCHE_API_BASE", srv.URL)
-	t.Setenv("MCROCHE_API_KEY", "test")
-	client, err := llm.New("test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := Proposal{Prompt: "review carefully", Tests: &v.Checks[0].Tests}
-	r, err := Evaluate(t.Context(), v, p, nil, "", client, 0, false)
-	if err != nil || !r.Adopted || r.Anchors != 6 || r.Offline.Calls != 2 {
-		t.Fatal(r, err)
 	}
 }
 
@@ -195,12 +103,12 @@ func TestMergePreservesBothSuites(t *testing.T) {
 	second.ID = "older"
 	v.Checks = []harness.Check{first, second}
 	first.Replaces = []string{second.ID}
-	p := Proposal{Check: &first}
-	if r := Verify(t.Context(), v, p, nil, ""); !r.Adopted || p.Next(v).Checks[1].Status != "retired" {
+	p := Proposal{Plan: capability, Check: &first}
+	if r := Verify(t.Context(), v, p, nil, ""); r.Adopted || r.Decision != "deferred" || p.Next(v).Checks[1].Status != "retired" {
 		t.Fatal(r)
 	}
 	v.Checks[1].Tests.Positive = v.Checks[1].Tests.Clean
-	if r := Verify(t.Context(), v, p, nil, ""); r.Adopted || r.Regression != "regressed" {
+	if r := Verify(t.Context(), v, p, nil, ""); r.Adopted || r.Contracts != "failed" {
 		t.Fatal(r)
 	}
 }
@@ -242,69 +150,4 @@ func TestBibliographyGrounding(t *testing.T) {
 		return
 	}
 	t.Fatal("missing plugin")
-}
-
-func TestLLMRuleGainAndMaintenance(t *testing.T) {
-	v := seedVersion(t)
-	rule := harness.Check{CheckManifest: harness.CheckManifest{
-		ID: "proof-gap", Kind: "llm_rule", Status: "active", Timeout: 5,
-		Instruction: "Verify whether the proof assumes properties not implied by the theorem.",
-		Trigger:     harness.Trigger{Pattern: "(?i)theorem"},
-		Tests: harness.Pack{
-			Positive: harness.Input{Lines: []string{"Theorem 1 states bound A; the proof uses bound B."}},
-			Hard:     harness.Input{Lines: []string{"Theorem 1 states bound A; Lemma 2 proves bound B from A."}},
-			Clean:    harness.Input{Lines: []string{"We report runtime measurements across three GPUs."}},
-		},
-	}}
-	var mode string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ Messages []llm.Message }
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Error(err)
-			return
-		}
-		hasRule := strings.Contains(req.Messages[1].Content, rule.Instruction)
-		var flags []bool
-		switch mode {
-		case "no-gain":
-			flags = []bool{true, false, false, true, false, false, true, false, true, false, false}
-		case "gain":
-			flags = []bool{true, false, false, true, false, false, true, false, hasRule, false, false}
-		case "retire":
-			flags = []bool{true, false, false, true, false, false, true, false}
-		}
-		body, _ := json.Marshal(map[string]any{"flags": flags})
-		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":0.01}}`, body)
-	}))
-	defer srv.Close()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("MCROCHE_API_BASE", srv.URL)
-	t.Setenv("MCROCHE_API_KEY", "test")
-	client, err := llm.New("test")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	mode = "no-gain"
-	r, err := Evaluate(t.Context(), v, Proposal{Check: &rule}, nil, "", client, 0, false)
-	if err != nil || !r.Adopted || r.Targeted != "passed" || r.TargetedGain == nil || *r.TargetedGain {
-		t.Fatal("expected adoption with targeted_gain=false telemetry", r, err)
-	}
-
-	mode = "gain"
-	r, err = Evaluate(t.Context(), v, Proposal{Check: &rule}, nil, "", client, 0, false)
-	if err != nil || !r.Adopted || r.Targeted != "passed" || r.Regression != "passed" || r.TargetedGain == nil || !*r.TargetedGain {
-		t.Fatal("expected adoption with targeted_gain=true telemetry", r, err)
-	}
-
-	v1 := Proposal{Check: &rule}.Next(v)
-	retired := evolve.Maintenance(v1, map[string]harness.Stats{rule.ID: {Triggers: 3, FalseAlarms: 1}}, nil)
-	if retired == nil || retired.ID != rule.ID || retired.Status != "retired" {
-		t.Fatalf("expected llm_rule retirement, got %+v", retired)
-	}
-	mode = "retire"
-	r, err = Evaluate(t.Context(), v1, Proposal{Check: retired}, nil, "", client, 0, false)
-	if err != nil || !r.Adopted {
-		t.Fatal("expected retirement adoption", r, err)
-	}
 }

@@ -26,7 +26,7 @@ import (
 )
 
 type session struct {
-	fieldGraph                             bool
+	l3Rules                                string
 	synthesis                              bool
 	executions                             map[string]execution
 	budget                                 *Budget

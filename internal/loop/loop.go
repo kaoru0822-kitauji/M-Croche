@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	v0 "github.com/Mila/M-Croche/checks/v0"
 	"github.com/Mila/M-Croche/internal/evolve"
@@ -25,27 +26,32 @@ import (
 
 type State struct {
 	review.Settings
-	GraphOnly           bool                     `json:"graph_only"`
-	HarnessOnly         bool                     `json:"harness_only"`
-	FromVersion         string                   `json:"from_version,omitempty"`
-	SeedDigest          string                   `json:"seed_digest,omitempty"`
-	RejectedMaintenance map[string]bool          `json:"rejected_maintenance,omitempty"`
-	Ungated             bool                     `json:"ungated"`
-	AuditCost           llm.Usage                `json:"audit_cost"`
-	Frozen              bool                     `json:"frozen"`
-	Active              string                   `json:"active_version"`
-	Block               int                      `json:"block_size"`
-	Completed           []string                 `json:"completed_papers"`
-	Pending             []review.Friction        `json:"pending_friction"`
-	Versions            []string                 `json:"versions"`
-	Ledger              map[string]harness.Stats `json:"check_ledger"`
-	Online              llm.Usage                `json:"total_online_cost"`
-	Offline             llm.Usage                `json:"total_offline_cost"`
-	Round               int                      `json:"round"`
+	AsOf        string                   `json:"as_of"`
+	Audits      []string                 `json:"processed_audits,omitempty"`
+	OfflineWall float64                  `json:"offline_wall_sec"`
+	GraphOnly   bool                     `json:"graph_only"`
+	HarnessOnly bool                     `json:"harness_only"`
+	FromVersion string                   `json:"from_version,omitempty"`
+	SeedDigest  string                   `json:"seed_digest,omitempty"`
+	Ungated     bool                     `json:"ungated"`
+	AuditCost   llm.Usage                `json:"audit_cost"`
+	Frozen      bool                     `json:"frozen"`
+	Active      string                   `json:"active_version"`
+	Block       int                      `json:"block_size"`
+	Completed   []string                 `json:"completed_papers"`
+	Bank        gate.Bank                `json:"test_bank,omitempty"`
+	Memory      evolve.Memory            `json:"experience_memory,omitempty"`
+	Through     int                      `json:"processed_papers"`
+	Versions    []string                 `json:"versions"`
+	Ledger      map[string]harness.Stats `json:"check_ledger"`
+	Online      llm.Usage                `json:"total_online_cost"`
+	Offline     llm.Usage                `json:"total_offline_cost"`
+	Round       int                      `json:"round"`
 }
 
 type Config struct {
 	Review                 review.Options
+	Stream                 bool
 	Offline                bool
 	GraphOnly, HarnessOnly bool
 	FromVersion            string
@@ -110,8 +116,11 @@ func freeze(ctx context.Context, c Config, p paper.Bundle, v harness.Version, g 
 	var a review.Artifact
 	err := store.Read(path, &a)
 	if err == nil {
-		if a.ID != p.ID || a.Version != v.Name {
+		if a.ID != p.ID || a.Version != v.Name || a.HarnessHash != "" && a.HarnessHash != v.Digest() {
 			return a, errors.New("frozen review mismatch")
+		}
+		if !c.Stream && a.SynthesisError == review.ErrWithheld.Error() {
+			return a, review.ErrWithheld
 		}
 		return a, checkSettings(a.Settings, c.Review.Settings)
 	}
@@ -119,11 +128,16 @@ func freeze(ctx context.Context, c Config, p paper.Bundle, v harness.Version, g 
 		return a, err
 	}
 	a, trace, err := review.Run(ctx, c.Reviewer, p, v, g, c.Review)
+	// An explicit abstention is an outcome in a chronological experiment.
+	// Preserve its basis and null verdict. Never retry for a score.
+	if c.Stream && errors.Is(err, review.ErrWithheld) {
+		return a, writeReview(path, a, trace)
+	}
 	if err != nil {
 		if a.SynthesisError == "" {
 			return a, err
 		}
-		// Only a complete review can be reused as a frozen checkpoint.
+		// Errors are never replayable stream outcomes.
 		path = filepath.Join(filepath.Dir(path), "partial", "review.json")
 	}
 	return a, errors.Join(err, writeReview(path, a, trace))
@@ -142,12 +156,40 @@ func writeReview(path string, a review.Artifact, trace []review.Trace) error {
 	return store.JSON(path, a)
 }
 
+// A missing cursor predates block decisions. Zero is a valid cursor for
+// a new stream, including the checkpoint just before its first decision.
+func loadState(root string) (State, error) {
+	var saved struct {
+		State
+		Rounds []int `json:"contract_rounds"`
+	}
+	saved.Through = -1
+	if err := store.Read(filepath.Join(root, "state.json"), &saved); err != nil {
+		return State{}, err
+	}
+	pending := len(saved.Completed) - saved.Through
+	if saved.Through < 0 || pending < 0 || !saved.Frozen && (pending > saved.Block || saved.Block > 0 && saved.Through%saved.Block != 0) {
+		return State{}, errors.New("incompatible stream checkpoint: invalid or missing processed_papers")
+	}
+	// Older block checkpoints stored required cases as proposal references.
+	for _, round := range saved.Rounds {
+		var old proposal
+		if err := store.Read(filepath.Join(root, "evolve", fmt.Sprintf("round-%d", round), "proposal.json"), &old); err != nil {
+			return State{}, fmt.Errorf("cannot recover required round %d: %v", round, err)
+		}
+		t := old.Panel[0]
+		t.Required = true
+		saved.Bank.Retain(t)
+	}
+	return saved.State, nil
+}
+
 func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 	if c.Block < 1 {
 		return errors.New("block size must be positive")
 	}
-	frozen := c.Evolver == nil && !c.GraphOnly
-	if c.GraphOnly && c.HarnessOnly || frozen && (c.HarnessOnly || c.Ungated) {
+	frozen := c.Evolver == nil
+	if c.GraphOnly && c.HarnessOnly || frozen && (c.GraphOnly || c.HarnessOnly || c.Ungated) {
 		return errors.New("incompatible stream controls")
 	}
 	var seed harness.Version
@@ -166,8 +208,8 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		seed.Name, seed.Parent = "v0", ""
 	}
 	path := filepath.Join(c.Root, "state.json")
-	var s State
-	if err := store.Read(path, &s); errors.Is(err, os.ErrNotExist) {
+	s, err := loadState(c.Root)
+	if errors.Is(err, os.ErrNotExist) {
 		if c.FromVersion == "" {
 			checks, err := v0.Checks()
 			if err != nil {
@@ -205,16 +247,15 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		return err
 	}
 	g.Offline = c.Offline
-	evolveHarness := !s.Frozen && !s.GraphOnly
 	evolveGraph := !s.Frozen && !s.HarnessOnly
 	for i, p := range papers {
 		if i < len(s.Completed) {
 			if s.Completed[i] != p.ID {
 				return errors.New("stream prefix changed")
 			}
-			// A checkpoint after 4a may still have a full block awaiting 4b.
+			// The review and source ingestion commit before the block decision.
 			if i == len(s.Completed)-1 && s.ready() {
-				if err := s.flush(ctx, c, g, p.Date); err != nil {
+				if err := s.flush(ctx, c, g, papers); err != nil {
 					return err
 				}
 			}
@@ -222,6 +263,11 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if _, err := os.Stat(ReviewPath(c.Root, i, p.ID)); errors.Is(err, os.ErrNotExist) {
+			if err := s.drain(ctx, c, g); err != nil {
+				return err
+			}
 		}
 		v, err := harness.Load(c.Root, s.Active)
 		if err != nil {
@@ -233,7 +279,10 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		}
 		if evolveGraph && len(p.Lines) > 0 {
 			blind, _ := p.Blind()
-			if err := evolve.Remember(ctx, c.Reviewer, g, blind, a, &s.Offline); err != nil {
+			start := time.Now()
+			err = evolve.Remember(ctx, c.Reviewer, g, blind, a, &s.Offline)
+			s.OfflineWall += time.Since(start).Seconds()
+			if err != nil {
 				return errors.Join(fmt.Errorf("graph extraction %s: %w", p.ID, err), store.JSON(path, s))
 			}
 		}
@@ -248,136 +297,117 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 			s.Ledger[id] = stats
 		}
 		s.Completed = append(s.Completed, p.ID)
+		s.AsOf = p.Date
 		if err := store.JSON(filepath.Join(c.Root, "check_ledger.json"), s.Ledger); err != nil {
 			return err
-		}
-		if evolveHarness {
-			s.Pending = append(s.Pending, evolve.Sanitize(a.Friction, p)...)
-		}
-		if evolveGraph && a.Edge != nil {
-			if err := s.update(ctx, c, g, v, p.Date, a.Edge, nil, nil); err != nil {
-				return err
-			}
-		}
-		if evolveHarness && len(s.Completed)%s.Block == 0 {
-			if evolveGraph && a.Edge != nil {
-				if err := store.JSON(path, s); err != nil {
-					return err
-				}
-			}
-			if err := s.flush(ctx, c, g, p.Date); err != nil {
-				return err
-			}
-			continue
 		}
 		if err := store.JSON(path, s); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-// A review-tool invocation failure is not a scientific finding category.
-// Keep it in the checkpoint and send it with the next actionable block.
-func (s *State) ready() bool {
-	return !s.GraphOnly && !s.Frozen && len(s.Completed)%s.Block == 0 && slices.ContainsFunc(s.Pending, func(f review.Friction) bool { return harness.ValidCategory(f.Category) })
-}
-
-func (s *State) flush(ctx context.Context, c Config, g *graph.Graph, date string) error {
-	v, err := harness.Load(c.Root, s.Active)
-	if err != nil {
-		return err
-	}
-	if edit := evolve.Maintenance(v, s.Ledger, s.RejectedMaintenance); edit != nil {
-		if err := s.update(ctx, c, g, v, date, nil, edit, nil); err != nil {
-			return err
-		}
-		// Remember the exact rejected candidate alongside the round checkpoint.
-		if s.Active == v.Name {
-			if s.RejectedMaintenance == nil {
-				s.RejectedMaintenance = map[string]bool{}
-			}
-			s.RejectedMaintenance[v.Next(*edit).Digest()] = true
-		}
-		if err := store.JSON(filepath.Join(c.Root, "state.json"), s); err != nil {
-			return err
-		}
-		if s.Active != v.Name {
-			v, err = harness.Load(c.Root, s.Active)
-			if err != nil {
+		if s.ready() {
+			if err := s.flush(ctx, c, g, papers); err != nil {
 				return err
 			}
 		}
 	}
-	if s.ready() {
-		if err := s.update(ctx, c, g, v, date, nil, nil, nil); err != nil {
-			return err
-		}
-		s.Pending = nil
+	return s.drain(ctx, c, g)
+}
+
+func (s *State) ready() bool { return !s.Frozen && len(s.Completed)-s.Through == s.Block }
+
+func (s *State) flush(ctx context.Context, c Config, g *graph.Graph, papers []paper.Bundle) error {
+	if err := s.update(ctx, c, g, papers[s.Through:len(s.Completed)], nil); err != nil {
+		return err
 	}
+	s.Through = len(s.Completed)
 	return store.JSON(filepath.Join(c.Root, "state.json"), s)
 }
 
 type proposal struct {
-	NoOp bool `json:"no_op,omitempty"`
+	Opportunity string `json:"opportunity,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	NoOp        bool   `json:"no_op,omitempty"`
 	gate.Proposal
 	Usage llm.Usage `json:"usage"`
 }
 
 // Each step is durable before the next. Replaying after a crash reuses both
 // the frozen review and any completed proposals or gate decisions.
-func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.Version, date string, edge *graph.Edge, edit *harness.Check, audit *AuditInput) error {
-	summary := evolve.NewFeedback(v, s.Pending, s.Ledger)
-	if audit != nil {
-		summary.Events = audit.Events
+func (s *State) update(ctx context.Context, c Config, g *graph.Graph, block []paper.Bundle, audit *AuditInput) error {
+	start := time.Now()
+	defer func() { s.OfflineWall += time.Since(start).Seconds() }()
+	v, err := harness.Load(c.Root, s.Active)
+	if err != nil {
+		return err
 	}
-	if edge != nil {
-		summary = evolve.Feedback{}
+	summary := evolve.NewFeedback(v, s.Ledger)
+	if s.GraphOnly {
+		summary.Target = "graph"
+	} else if s.HarnessOnly {
+		summary.Target = "harness"
+	}
+	for i, p := range block {
+		var a review.Artifact
+		if err := store.Read(ReviewPath(c.Root, s.Through+i, p.ID), &a); err != nil {
+			return err
+		}
+		summary.Review(a, p, g)
+	}
+	if audit != nil {
+		summary.Expert(audit.Events, audit.Overturned, audit.Revision, s.Completed)
+	}
+	work, judge, cancel := s.Budget.UpdateContexts(ctx)
+	defer cancel()
+	if err := summary.Select(&s.Memory, c.Evolver.InputBytes(work)-len(v.Prompts["evolver"])); err != nil {
+		return err
+	}
+	parents := gate.Parents{}
+	account := &s.Offline
+	if audit != nil {
+		account = &s.AuditCost
 	}
 	repair := ""
+	s.Round++
+	root := filepath.Join(c.Root, "evolve", fmt.Sprintf("round-%d", s.Round))
+	if err := store.JSON(filepath.Join(root, "sanitized_input.json"), summary); err != nil {
+		return err
+	}
+	var initial proposal
 	for attempt := 0; attempt <= 1; attempt++ {
-		s.Round++
-		dir := filepath.Join(c.Root, "evolve", fmt.Sprintf("round-%d", s.Round))
-		if err := store.JSON(filepath.Join(dir, "sanitized_input.json"), summary); err != nil {
-			return err
+		dir := root
+		if attempt == 1 {
+			dir = filepath.Join(root, "repair")
 		}
 		var p proposal
 		path := filepath.Join(dir, "proposal.json")
 		if err := store.Read(path, &p); errors.Is(err, os.ErrNotExist) {
-			p.Edge = edge
-			if edit != nil {
-				p.Check = edit
-			} else if edge == nil {
-				var check harness.Check
-				var err error
-				if audit != nil {
-					check, p.Usage, err = evolve.Rule(ctx, c.Evolver, summary, audit.Tests, repair)
-				} else {
-					check, p.Usage, err = evolve.Propose(ctx, c.Evolver, v.Prompts, summary, repair)
-				}
-				if err != nil {
-					return err
-				}
-				if check.Kind == "none" {
-					p.NoOp = true
-				} else {
-					p.Check = &check
-				}
+			err = s.prepare(work, c, v, summary, audit, repair, initial, &p)
+			inconclusive := errors.Is(err, llm.ErrBudget) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, evolve.ErrChallenge)
+			if err != nil && (ctx.Err() != nil || !inconclusive) {
+				return fmt.Errorf("proposal (%d calls, USD %.4f): %w", p.Usage.Calls, p.Usage.USD, err)
 			}
-			if err := store.JSON(path, p); err != nil {
-				return err
+			if saveErr := store.JSON(path, p); saveErr != nil {
+				return saveErr
+			}
+			if err != nil {
+				account.Add(p.Usage)
+				return store.JSON(filepath.Join(dir, "gate.json"), gate.Result{Parent: v.Name, Decision: "deferred", Judgment: gate.Judgment{Reasoning: err.Error()}, Offline: p.Usage, Retry: attempt})
 			}
 		} else if err != nil {
 			return err
 		}
 		if p.NoOp {
-			s.Offline.Add(p.Usage)
+			account.Add(p.Usage)
 			return nil
 		}
+		if attempt == 0 {
+			initial = p
+		}
+		p.Models = c.Review.Panel
 		var r gate.Result
 		path = filepath.Join(dir, "gate.json")
 		if err := store.Read(path, &r); errors.Is(err, os.ErrNotExist) {
-			r, err = gate.Evaluate(ctx, v, p.Proposal, g, date, c.Reviewer, s.Round, c.Ungated && audit == nil)
+			r, err = gate.Compare(work, judge, v, p.Proposal, g, s.AsOf, c.Reviewer, s.Round, c.Ungated && audit == nil, parents)
 			if err != nil {
 				return err
 			}
@@ -392,14 +422,13 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 		} else if err != nil {
 			return err
 		}
-		if audit != nil {
-			s.AuditCost.Add(r.Offline)
-		} else {
-			s.Offline.Add(r.Offline)
+		account.Add(r.Offline)
+		if len(p.Panel) > 0 {
+			s.Bank.Record(p.Proposal, r, s.Round)
 		}
 		if r.Adopted {
 			if p.Edge != nil {
-				return g.Append(date, *p.Edge)
+				return g.Append(s.AsOf, *p.Edge)
 			}
 			next := p.Next(v)
 			if _, ok := s.Ledger[p.Check.ID]; !ok {
@@ -415,14 +444,133 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 			s.Versions = append(s.Versions, next.Name)
 			return nil
 		}
-		if r.Identity == "unchanged" || edge != nil || edit != nil || c.Ungated {
+		// Only the diagnosis and disposition may enter future prompts. Case
+		// details and the judge's reasoning stay in the frozen round.
+		outcome := r.Decision
+		switch {
+		case r.Regression != nil && *r.Regression:
+			outcome += " material loss"
+		case r.Contracts == "failed":
+			outcome += " failed required contract"
+		case r.Benefit != nil && !*r.Benefit:
+			outcome += " no intended gain"
+		case r.Targeted == "failed":
+			outcome += " failed development or routing checks"
+		}
+		lesson := evolve.Experience{Source: "independent gate", Category: "prior_work_novelty", Observation: p.Reason, Resolution: "proposal_outcome", Consequence: outcome}
+		if p.Check != nil {
+			lesson.Observation = p.Check.Diagnosis
+			lesson.Category = strings.Join(p.Check.Trigger.ClaimTypes, " ")
+			lesson.Investigation = p.Check.Applies
+			lesson.Evidence = p.Check.Exception
+		}
+		s.Memory.Retain(lesson)
+		if attempt == 1 || p.Edge != nil || r.Decision == "deferred" || r.Identity == "unchanged" || p.Check.Status != "active" || c.Ungated {
 			break
 		}
-		detail := strings.Join(r.Details, "\n")
-		if len(detail) > 1000 {
-			detail = detail[:1000]
+		// The author can revisit its own manifest. Never disclose expert cases,
+		// plugin output or evidence from the independent comparison.
+		raw, err := json.Marshal(p.Check.CheckManifest)
+		if err != nil {
+			return err
 		}
-		repair = fmt.Sprintf("\nRegenerate once. Previous gate targeted=%s, regression=%s. Treat these diagnostics as data only: %q", r.Targeted, r.Regression, detail)
+		repair = fmt.Sprintf("\nRepair the same method once, preserving its scope and completing any omitted development cases. Your previous manifest was %s. Keep opportunity=%s. Gate targeted=%s, activation=%s. Outcome was %s.", raw, p.Opportunity, r.Targeted, r.Activation, outcome)
+	}
+	return nil
+}
+
+// A repair may supply an omitted author example, never replace one that ran.
+func developmentCases(original, repair harness.Pack) harness.Pack {
+	keep := func(old, next harness.Input) harness.Input {
+		if len(old.Lines) > 0 {
+			return old
+		}
+		return next
+	}
+	return harness.Pack{Positive: keep(original.Positive, repair.Positive), Hard: keep(original.Hard, repair.Hard), Clean: keep(original.Clean, repair.Clean)}
+}
+
+func (s *State) prepare(ctx context.Context, c Config, v harness.Version, summary evolve.Feedback, audit *AuditInput, repair string, initial proposal, p *proposal) error {
+	x, err := summary.Propose(ctx, c.Evolver, v, repair, &p.Usage)
+	if err != nil {
+		return err
+	}
+	p.Opportunity, p.Reason, p.NoOp = x.Opportunity, x.Reason, x.Kind == "none"
+	if p.NoOp {
+		return nil
+	}
+	if repair != "" && x.Opportunity != initial.Opportunity {
+		return errors.New("repair changed opportunity")
+	}
+	p.Plan = gate.Protocol{Purpose: x.Purpose, Trials: 2, Loss: "none", Review: s.Settings}
+	if x.Kind == "field_graph" {
+		edge, err := summary.Edge(x, s.Round)
+		if err != nil {
+			return err
+		}
+		p.Edge = &edge
+		p.Plan.Purpose = gate.Revision
+		if x.Query != "" {
+			// The Lead wrote its query before the review. Never expose it to
+			// the proposal writer or let the proposed edge choose the probe.
+			i := len(s.Completed) - 1
+			var a review.Artifact
+			if i >= 0 {
+				if err := store.Read(ReviewPath(c.Root, i, s.Completed[i]), &a); err != nil {
+					return err
+				}
+			}
+			if len(a.PriorQueries) > 0 && strings.TrimSpace(a.PriorQueries[0]) != "" {
+				p.Probe = &review.Artifact{ID: a.ID, Title: a.PriorQueries[0], Claims: a.Claims, External: a.External}
+			} else {
+				p.RetrievalUnknown = true
+			}
+		}
+		return nil
+	}
+	check, err := x.Check(ctx, c.Evolver, v, &p.Usage)
+	if err != nil {
+		return err
+	}
+	p.Check = &check
+	if repair != "" {
+		p.Plan, p.Panel, p.CoveredBy = initial.Plan, initial.Panel, initial.CoveredBy
+		p.Check.Diagnosis, p.Check.Purpose = initial.Check.Diagnosis, initial.Check.Purpose
+		p.Check.Tests = developmentCases(initial.Check.Tests, p.Check.Tests)
+		return nil
+	}
+	if c.Ungated {
+		return nil
+	}
+	var expert *harness.Pack
+	if audit != nil && len(audit.Tests.Positive.Lines) > 0 {
+		expert = &audit.Tests
+	}
+	bank := slices.Clone(s.Bank)
+	required := bank.Required()
+	var existing []evolve.Challenge
+	for _, t := range required {
+		existing = append(existing, t.Challenge)
+	}
+	pair, err := evolve.Construct(ctx, c.Evolver, evolve.Experience{Source: "diagnosis", Resolution: p.Opportunity, Observation: p.Check.Diagnosis}, expert, existing, &p.Usage)
+	if err != nil {
+		return err
+	}
+	if pair.Reuse != nil && !required[*pair.Reuse].Matches(p.Check) {
+		return fmt.Errorf("%w: pair %d does not match the proposed check", evolve.ErrChallenge, *pair.Reuse)
+	}
+	p.CoveredBy = pair.CoveredBy
+	for i := range p.CoveredBy {
+		required[i].Required = false
+	}
+	p.Panel, err = bank.Sample(p.Check, gate.Bank{{Challenge: pair.Challenge, Capability: p.Check.Slot}})
+	if err != nil {
+		return err
+	}
+	for _, contrast := range gate.Contrasts() {
+		if contrast.Role == pair.Role || pair.Role == "lead" || pair.Role == "l3" {
+			p.Panel.Include(contrast)
+		}
 	}
 	return nil
 }

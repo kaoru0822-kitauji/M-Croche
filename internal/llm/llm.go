@@ -327,6 +327,9 @@ func (c *Client) chat(ctx context.Context, messages []Message, tools json.RawMes
 		l, limited := ctx.Value(limitKey{}).(limit)
 		estimate := c.estimate(len(b))
 		if limited {
+			if !c.Priced() {
+				return Message{}, errors.New("a budget requires positive input and output prices")
+			}
 			if finalExtra > 0 {
 				l.ceiling -= c.estimate(len(b) + finalExtra)
 			}

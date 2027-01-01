@@ -35,7 +35,7 @@ func TestPriorWorkSelection(t *testing.T) {
 		if strings.Contains(req.Messages[1].Content, "body outside index") {
 			t.Error("historian received full text")
 		}
-		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, `{"timeline":"prior study","baseline_audit":"difference","characterization":"related","comparisons":[{"source":"earlier","relation":"baseline_discrepancy","prior_line":2,"claim_id":1,"reason":"measured 12 vs 8","quote":"fabrication"}]}`)
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, `{"timeline":"prior study","baseline_audit":"difference","characterization":"related","comparisons":[{"source":"earlier","relation":"baseline_discrepancy","scope":"trial","prior_claim":"measured trial","submission_line":1,"prior_line":2,"claim_id":1,"reason":"measured 12 vs 8","quote":"fabrication"}]}`)
 	}))
 	defer srv.Close()
 	t.Setenv("HOME", t.TempDir())
@@ -45,7 +45,7 @@ func TestPriorWorkSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := session{p: paper.Bundle{Title: "trial", Lines: append(make([]string, 20), "body outside index"), Date: "2024-01-01"}, graph: g}
+	s := session{p: paper.Bundle{Title: "trial", Lines: append(append([]string{"measured 8"}, make([]string, 19)...), "body outside index"), Date: "2024-01-01"}, graph: g}
 	a := Artifact{Claims: ClaimMap{{Statement: "trial", Targets: []string{"results"}}}}
 	if _, err := s.literature(t.Context(), c, &a, nil); err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func TestExternalPriorDossier(t *testing.T) {
 		if req.Messages[0].Content != historian || !strings.Contains(req.Messages[1].Content, "2: We route memory.\n3: Routing helped.") {
 			t.Error("missing numbered abstract")
 		}
-		answer := `{"timeline":"earlier work","baseline_audit":"unknown","characterization":"extends","comparisons":[{"source":"arXiv:2301.00002v1","relation":"extends","claim_id":1,"prior_line":2,"reason":"shared memory routing"}]}`
+		answer := `{"timeline":"earlier work","baseline_audit":"unknown","characterization":"extends","comparisons":[{"source":"arXiv:2301.00002v1","relation":"extends","claim_id":1,"scope":"trial","prior_claim":"measured trial","submission_line":1,"prior_line":2,"reason":"shared memory routing"}]}`
 		if len(req.Messages) == 2 {
 			answer = strings.Replace(answer, "arXiv:2301.00002v1", "2301.00002", 1)
 		} else {
@@ -129,7 +129,7 @@ func TestExternalPriorDossier(t *testing.T) {
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	})
-	s := session{graph: g, p: paper.Bundle{Title: "Routing", ID: "paper_2201_00001", DOI: "https://doi.org/10.1234/A", Date: "2024-01-01"}}
+	s := session{graph: g, p: paper.Bundle{Title: "Routing", Lines: []string{"memory routing"}, ID: "paper_2201_00001", DOI: "https://doi.org/10.1234/A", Date: "2024-01-01"}}
 	a := Artifact{PriorQueries: []string{"routing memory compression efficiency"}, Claims: ClaimMap{{Statement: "memory routing"}}}
 	if _, err := s.literature(t.Context(), client, &a, nil); err != nil {
 		t.Fatal(err)
@@ -170,7 +170,7 @@ func TestSynthesisFieldGraphCutoff(t *testing.T) {
 		case system == mapPrompt:
 			answer = validMap
 		case system == historian:
-			answer = `{"timeline":"trial","baseline_audit":"control","characterization":"related","comparisons":[{"source":"prior","relation":"extends","prior_line":1,"claim_id":1,"reason":"earlier trial"}]}`
+			answer = `{"timeline":"trial","baseline_audit":"control","characterization":"related","comparisons":[{"source":"prior","relation":"extends","scope":"trial","prior_claim":"measured trial","submission_line":1,"prior_line":1,"claim_id":1,"reason":"earlier trial"}]}`
 		case system == synthesisPrompt:
 			if strings.Contains(data, `"field_graph"`) {
 				t.Error("unexpected graph")
@@ -204,7 +204,7 @@ func TestSynthesisFieldGraphCutoff(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	edge := graph.Edge{ID: "valid", From: "neighbor", To: "prior", Relation: "extends", SourceDate: "2021-01-01", Quote: "trial control"}
+	edge := graph.Edge{FromQuote: "new protocol", FromClaim: "protocol", ToClaim: "control", Scope: "trial", ID: "valid", From: "neighbor", To: "prior", Relation: "extends", SourceDate: "2021-01-01", Quote: "trial control"}
 	if err := g.Append("2023-01-01", edge); err != nil {
 		t.Fatal(err)
 	}
@@ -212,6 +212,7 @@ func TestSynthesisFieldGraphCutoff(t *testing.T) {
 	if err := g.Append(p.Date, edge); err != nil {
 		t.Fatal(err)
 	}
+	edge.FromQuote = "future change"
 	edge.ID, edge.From = "future-edge", "future"
 	if err := g.Append("2025-02-01", edge); err != nil {
 		t.Fatal(err)
@@ -224,5 +225,16 @@ func TestSynthesisFieldGraphCutoff(t *testing.T) {
 		if _, err := on.parseSynthesis(raw); err == nil {
 			t.Error("accepted unsourced novelty")
 		}
+	}
+}
+
+func TestExternalDiscoveryReserve(t *testing.T) {
+	local := []graph.Node{{ID: "a", Text: "method"}, {ID: "b", Text: "method"}, {ID: "c", Text: "method"}}
+	external := []graph.Node{{ID: "d", Text: "method with extended hypothesis"}}
+	if got := selectPriors(local, external, []string{"method"}); len(got) != graph.MaxPrior || got[2].ID != "d" {
+		t.Fatal(got)
+	}
+	if got := selectPriors(local, external, []string{"method extended hypothesis"}); got[0].ID != "d" {
+		t.Fatal(got)
 	}
 }

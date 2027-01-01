@@ -16,7 +16,18 @@ func (c *Client) estimate(bytes int) float64 {
 	return (float64(bytes)/3*c.pin.InputRate + float64(c.maxTokens())*c.pin.OutputRate) / 1e6
 }
 
+// InputBytes bounds the next prompt using the same prices and completion
+// reservation as dispatch. The actual encoded request is charged at dispatch.
+func (c *Client) InputBytes(ctx context.Context) int {
+	size := c.ContextChars()
+	if l, ok := ctx.Value(limitKey{}).(limit); ok && c.Priced() {
+		size = min(size, int((l.ceiling-c.estimate(0))*3e6/c.pin.InputRate))
+	}
+	return size
+}
+
 type allowance struct {
+	outer          limit
 	mu             sync.Mutex
 	slots          chan struct{}
 	spent, pending float64
@@ -34,7 +45,8 @@ type limitKey struct{}
 // WithBudget returns the working and synthesis contexts for one paper.
 // Both debit the same account, but only synthesis can use the reserve.
 func WithBudget(ctx context.Context, concurrent int, cost, reserve float64) (context.Context, context.Context) {
-	a := &allowance{slots: make(chan struct{}, min(concurrent, cap(chatLimit.slots()))), changed: make(chan struct{})}
+	outer, _ := ctx.Value(limitKey{}).(limit)
+	a := &allowance{outer: outer, slots: make(chan struct{}, min(concurrent, cap(chatLimit.slots()))), changed: make(chan struct{})}
 	return context.WithValue(ctx, limitKey{}, limit{a, cost - reserve}), context.WithValue(ctx, limitKey{}, limit{a, cost})
 }
 
@@ -50,6 +62,12 @@ func (l limit) reserve(ctx context.Context, estimate float64) error {
 			l.pending += estimate
 			l.active++
 			l.mu.Unlock()
+			if l.outer.allowance != nil {
+				if err := l.outer.reserve(ctx, estimate); err != nil {
+					l.release(estimate, 0)
+					return err
+				}
+			}
 			return nil
 		}
 		// Wait for outstanding estimates to settle before skipping a check.
@@ -70,6 +88,13 @@ func (l limit) reserve(ctx context.Context, estimate float64) error {
 }
 
 func (l limit) settle(estimate, actual float64) {
+	if l.outer.allowance != nil {
+		l.outer.settle(estimate, actual)
+	}
+	l.release(estimate, actual)
+}
+
+func (l limit) release(estimate, actual float64) {
 	l.mu.Lock()
 	l.spent += actual
 	l.pending -= estimate

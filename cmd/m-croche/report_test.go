@@ -77,13 +77,22 @@ func TestRenderSampleAndCompare(t *testing.T) {
 		t.Fatal(err, q)
 	}
 	notes := filepath.Join(root, "expert.json")
-	if err := store.JSON(notes, map[string][]annotation{q.Random[0]: {{Category: "math", Line: 3, Comment: "counterexample"}, {Category: "citation", Line: 1}}}); err != nil {
+	if err := store.JSON(notes, map[string][]annotation{q.Disputed[0]: {}, q.Random[0]: {{Category: "math", Line: 3, Comment: "counterexample"}, {Category: "citation", Line: 1}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := run(append(args, "--expert", notes)); err != nil {
 		t.Fatal(err)
 	}
 	comparison := read("editor_report.md")
+	if !strings.Contains(comparison, "## Random sample") || !strings.Contains(comparison, "## Disputed sample") {
+		t.Fatal("mixed samples")
+	}
+	if err := store.JSON(notes, map[string][]annotation{q.Random[0]: {}, q.Disputed[0]: {}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(append(args, "--expert", notes)); err == nil {
+		t.Fatal("revised after disclosure")
+	}
 	if first != read("queue.json") || !strings.Contains(comparison, "Shared with F2") || !strings.Contains(comparison, "Expert only") || !strings.Contains(comparison, "M-Croche only") {
 		t.Fatal(comparison)
 	}

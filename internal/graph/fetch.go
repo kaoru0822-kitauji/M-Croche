@@ -17,9 +17,10 @@ import (
 )
 
 type Fact struct {
-	Summary string `json:"summary"`
-	Quote   string `json:"quote"`
-	Date    string `json:"pub_date"`
+	Provisional bool   `json:"provisional,omitempty"`
+	Summary     string `json:"summary"`
+	Quote       string `json:"quote"`
+	Date        string `json:"pub_date"`
 }
 type BaselineAnchor struct {
 	Fact
@@ -97,6 +98,22 @@ func (g *Graph) indexNode(n Node) {
 	for _, word := range terms(n.ID + " " + n.Title + " " + n.Text) {
 		g.index[word] = append(g.index[word], n.ID)
 	}
+}
+
+// Fixture is an immutable local corpus for paired manuscript replays.
+func Fixture(sources []Node) (*Graph, error) {
+	g := &Graph{nodes: map[string]Node{}, index: map[string][]string{}, Offline: true}
+	for _, n := range sources {
+		n.Hash = fmt.Sprintf("%x", sha256.Sum256([]byte(n.Text)))
+		if err := n.validate(); err != nil {
+			return nil, err
+		}
+		if _, ok := g.nodes[n.ID]; ok {
+			return nil, errors.New("duplicate fixture source")
+		}
+		g.indexNode(n)
+	}
+	return g, nil
 }
 
 // Remember is an ingestion boundary. The source becomes visible only to later submissions.

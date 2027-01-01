@@ -52,23 +52,27 @@ func (s session) leadText(limit int) (string, []LineRange) {
 
 func (claims ClaimMap) dependencies() error {
 	state := make([]int, len(claims))
+	var path []int
 	var visit func(int) error
 	visit = func(i int) error {
 		if i < 0 || i >= len(claims) {
 			return fmt.Errorf("unknown dependency Claim %d", i+1)
 		}
 		if state[i] == 1 {
-			return fmt.Errorf("circular dependency at Claim %d", i+1)
+			cycle := append(path[slices.Index(path, i+1):], i+1)
+			return fmt.Errorf("circular dependency %v (each claim requires the next). Keep necessary premises only. A converse, shared construction or mutual corroboration need not be a dependency", cycle)
 		}
 		if state[i] == 2 {
 			return nil
 		}
 		state[i] = 1
+		path = append(path, i+1)
 		for _, id := range claims[i].DependsOn {
 			if err := visit(id - 1); err != nil {
 				return err
 			}
 		}
+		path = path[:len(path)-1]
 		state[i] = 2
 		return nil
 	}

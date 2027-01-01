@@ -249,3 +249,36 @@ func TestInspectReservesExpandedFinalCall(t *testing.T) {
 		t.Fatal(err, calls.Load())
 	}
 }
+
+func TestUpdateSpendingIncludesNestedReplays(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}],"usage":{"cost":0.10}}`)
+	}))
+	defer srv.Close()
+	c, err := connect(endpoint{Model: "test", Base: srv.URL, InputRate: 2, OutputRate: 10}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, judge := WithBudget(t.Context(), 2, 0.64, 0.2)
+	var u Usage
+	ask := func(ctx context.Context, want error) {
+		t.Helper()
+		if _, err := c.Chat(ctx, nil, nil, &u); err != want {
+			t.Fatal(err, want, calls.Load())
+		}
+	}
+	ask(work, nil)
+	for range 2 {
+		_, synthesis := WithBudget(work, 1, 3, 1)
+		ask(synthesis, nil)
+	}
+	_, repair := WithBudget(work, 1, 3, 1)
+	ask(repair, ErrBudget)
+	ask(judge, nil)
+	ask(work, ErrBudget)
+	if calls.Load() != 4 {
+		t.Fatal(u)
+	}
+}

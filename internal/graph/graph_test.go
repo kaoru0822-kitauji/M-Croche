@@ -38,7 +38,7 @@ func TestQueryEnforcesBothDates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := Edge{ID: "link", Assumption: "with exchangeability", From: "a", To: "b", Quote: "prior", Relation: "extends", SourceDate: "2025-01-02"}
+	e := Edge{FromQuote: "prior", FromClaim: "new proof", ToClaim: "previous proof", Scope: "finite", ID: "link", Assumption: "with exchangeability", From: "a", To: "b", Quote: "prior", Relation: "extends", SourceDate: "2025-01-02"}
 	if g.Verify("2025-01-02", e) {
 		t.Fatal("future source verified")
 	}
@@ -498,5 +498,51 @@ func TestDiscoverNetworkAndJSONErrors(t *testing.T) {
 		if err != nil || len(hits) != 1 || hits[0].Provider != "arxiv" || len(notes) != 2 || !strings.Contains(notes[0], "crossref") || !strings.Contains(notes[1], failure.Error()) {
 			t.Fatal(hits, notes, err)
 		}
+	}
+}
+
+func TestRevisionHistory(t *testing.T) {
+	dir := t.TempDir()
+	g, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []Node{{ID: "a", Text: "proof removes boundedness", PubDate: "2021-01-01"}, {ID: "b", Text: "assumes boundedness", PubDate: "2020-01-01"}} {
+		if err := g.Remember(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := Edge{ID: "first", From: "a", To: "b", SourceDate: "2020-01-01", Relation: "extends", FromClaim: "bound", ToClaim: "bound", FromQuote: "removes boundedness", Quote: "assumes boundedness", Scope: "independent samples"}
+	if err := g.Append("2021-01-01", e); err != nil {
+		t.Fatal(err)
+	}
+	e.ID, e.Supersedes, e.Scope = "correction", "first", "martingale differences"
+	if err := g.Append("2022-01-01", e); err != nil {
+		t.Fatal(err)
+	}
+	g, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for date, want := range map[string]string{"2022-01-01": "first", "2022-01-02": "correction"} {
+		if rows := g.Query(date, "boundedness").Edges; len(rows) != 1 || rows[0].ID != want {
+			t.Fatal(date, rows)
+		}
+	}
+	e.ID = "fork"
+	if g.Verify("2023-01-01", e) {
+		t.Fatal("branched stale revision")
+	}
+	e.Supersedes, e.FromQuote = "correction", "fabricated"
+	if g.Verify("2023-01-01", e) {
+		t.Fatal("fabricated source")
+	}
+	e.ID, e.FromQuote, e.Scope = "restored", "removes boundedness", "independent samples"
+	if err := g.Append("2022-01-01", e); err != nil {
+		t.Fatal(err)
+	}
+	g, err = Open(dir)
+	if err != nil || g.Query("2022-01-02", "").Edges[0].ID != "restored" || g.Query("2022-01-01", "").Edges[0].ID != "first" {
+		t.Fatal(err)
 	}
 }

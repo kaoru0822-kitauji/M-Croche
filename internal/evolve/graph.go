@@ -51,7 +51,7 @@ func extract(ctx context.Context, c *llm.Client, n *graph.Node, u *llm.Usage) er
 		return fmt.Errorf("missing extracted evidence for %s", n.ID)
 	}
 	fact := func(v item) graph.Fact {
-		f := graph.Fact{Summary: v.Summary, Date: n.PubDate}
+		f := graph.Fact{Provisional: true, Summary: v.Summary, Date: n.PubDate}
 		if v.Line >= 1 && v.Line <= len(lines) {
 			f.Quote = lines[v.Line-1]
 		}
@@ -83,13 +83,16 @@ func extract(ctx context.Context, c *llm.Client, n *graph.Node, u *llm.Usage) er
 }
 
 func Remember(ctx context.Context, c *llm.Client, g *graph.Graph, p paper.Bundle, a review.Artifact, u *llm.Usage) error {
+	for _, n := range a.External {
+		if err := g.Remember(n); err != nil {
+			return err
+		}
+	}
 	priors, err := g.FetchPrior(p.Date, a.PriorIDs)
 	if err != nil {
 		return err
 	}
-	dates := map[string]string{}
 	for _, n := range priors {
-		dates[n.ID] = n.PubDate
 		if len(n.Mechanisms)+len(n.Baselines)+len(n.Assumptions) == 0 {
 			if err := extract(ctx, c, &n, u); err != nil {
 				return err
@@ -105,12 +108,6 @@ func Remember(ctx context.Context, c *llm.Client, g *graph.Graph, p paper.Bundle
 	}
 	if err := g.Remember(n); err != nil {
 		return err
-	}
-	for i, v := range a.Comparisons {
-		e := graph.Edge{ID: fmt.Sprintf("%s-%d", p.ID, i+1), From: p.ID, To: v.Source, Relation: v.Relation, Assumption: v.Reason, Quote: v.Quote, SourceDate: dates[v.Source]}
-		if err := g.Append(p.Date, e); err != nil {
-			return err
-		}
 	}
 	return nil
 }

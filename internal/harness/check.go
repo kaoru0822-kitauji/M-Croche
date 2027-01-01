@@ -28,6 +28,7 @@ func ClaimType(t string) bool {
 }
 
 type Finding struct {
+	Reviewer       string `json:"reviewer,omitempty"`
 	Track          string `json:"track,omitempty"`
 	Core           int    `json:"claim_id,omitempty"`
 	Counterexample bool   `json:"counterexample,omitempty"`
@@ -82,6 +83,11 @@ type Output struct {
 }
 
 type CheckManifest struct {
+	Purpose       string   `json:"purpose,omitempty"`
+	Diagnosis     string   `json:"diagnosis,omitempty"`
+	Applies       string   `json:"applies,omitempty"`
+	Withhold      string   `json:"withhold,omitempty"`
+	Exception     string   `json:"exception,omitempty"`
 	Slot          string   `json:"slot,omitempty"`
 	TargetRoles   []string `json:"target_roles,omitempty"`
 	Replaces      []string `json:"replaces,omitempty"`
@@ -110,7 +116,7 @@ type Check struct {
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 func (c Check) Validate() error {
-	if !idPattern.MatchString(c.ID) || !slices.Contains([]string{"deterministic_code", "llm_rule", "review_principle"}, c.Kind) || !slices.Contains([]string{"active", "demoted", "retired"}, c.Status) || c.Timeout < 1 || c.Timeout > 10 {
+	if !idPattern.MatchString(c.ID) || !slices.Contains([]string{"deterministic_code", "llm_rule", "review_principle"}, c.Kind) || !slices.Contains([]string{"active", "demoted", "retired"}, c.Status) || c.Kind == "deterministic_code" && (c.Timeout < 1 || c.Timeout > 10) {
 		return errors.New("invalid check metadata")
 	}
 	if c.Slot != "" && !slices.Contains([]string{"proof_assumption", "methodology_design", "code_align", "prior_work_baseline", "rebuttal_defense"}, c.Slot) {
@@ -130,8 +136,11 @@ func (c Check) Validate() error {
 			}
 		}
 		for _, role := range c.TargetRoles {
-			if !slices.Contains([]string{"methodology", "proof", "code", "literature", "rebuttal"}, role) || rebuttal != (role == "rebuttal") {
+			if !slices.Contains([]string{"methodology", "proof", "code", "literature", "rebuttal", "lead", "l3"}, role) || rebuttal != (role == "rebuttal") {
 				return errors.New("invalid target role")
+			}
+			if (role == "lead" || role == "l3") && (strings.TrimSpace(c.Applies) == "" || strings.TrimSpace(c.Withhold) == "" || strings.TrimSpace(c.Exception) == "") {
+				return errors.New("whole-paper principles require applicability, withholding conditions and an exception")
 			}
 			if c.Trigger.Venue != "" && role != "methodology" && role != "rebuttal" {
 				return errors.New("venue-specific principles require methodology or rebuttal")

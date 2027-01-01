@@ -37,3 +37,27 @@ func TestLoadBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateBudget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "budget.yaml")
+	for _, update := range []string{"  max_cost_usd: 4\n  max_wall_time_seconds: 450", "  max_cost_usd: 4", "  max_cost_usd: 0.1\n  max_wall_time_seconds: 450", "  max_cost_usd: 4\n  max_wall_time_seconds: 120"} {
+		if err := os.WriteFile(path, []byte(sampleBudget+"update:\n"+update), 0600); err != nil {
+			t.Fatal(err)
+		}
+		b, err := LoadBudget(path)
+		if update == "  max_cost_usd: 4\n  max_wall_time_seconds: 450" {
+			if err != nil || b.Update.Cost != 4 || b.Update.Seconds != 450 {
+				t.Fatal(b, err)
+			}
+			work, judge, cancel := b.UpdateContexts(t.Context())
+			first, _ := work.Deadline()
+			last, _ := judge.Deadline()
+			cancel()
+			if last.Sub(first).Seconds() != 120 {
+				t.Fatal(first, last)
+			}
+		} else if err == nil {
+			t.Fatal(update)
+		}
+	}
+}

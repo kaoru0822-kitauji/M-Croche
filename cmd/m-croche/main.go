@@ -105,7 +105,7 @@ func run(args []string) error {
 				return err
 			}
 		}
-		c := loop.Config{Review: opts, Offline: *offline, GraphOnly: graphOnly, HarnessOnly: harnessOnly, FromVersion: *fromVersion, Ungated: ungated, Root: *out, Block: block, Reviewer: client}
+		c := loop.Config{Stream: stream, Review: opts, Offline: *offline, GraphOnly: graphOnly, HarnessOnly: harnessOnly, FromVersion: *fromVersion, Ungated: ungated, Root: *out, Block: block, Reviewer: client}
 		if !stream {
 			p, err := paper.Load(input)
 			if err != nil {
@@ -113,7 +113,7 @@ func run(args []string) error {
 			}
 			return loop.Run(ctx, c, []paper.Bundle{p})
 		}
-		if !frozen && !graphOnly {
+		if !frozen {
 			c.Evolver, err = clientFor(evolver, "auto")
 			if err != nil {
 				return err
@@ -219,6 +219,7 @@ func run(args []string) error {
 	case "audit":
 		root := f.String("run", "", "run directory")
 		expert := f.String("expert", "", "expert audit JSON")
+		queue := f.Bool("defer", false, "queue a correction for the next stream boundary")
 		reviewer := f.String("reviewer-model", "minimax-m4", "paired reviewer model")
 		vision := f.String("vision", "auto", "figure inspection: auto (endpoint setting, defaults on), on or off")
 		evolver := f.String("evolver-model", "minimax-m4", "evolver model")
@@ -227,6 +228,9 @@ func run(args []string) error {
 		}
 		if *root == "" || *expert == "" {
 			return errors.New("--run and --expert required")
+		}
+		if *queue {
+			return loop.QueueAudit(*root, *expert)
 		}
 		rc, err := clientFor(*reviewer, *vision)
 		if err != nil {
@@ -238,12 +242,19 @@ func run(args []string) error {
 		}
 		return loop.Audit(ctx, loop.Config{Root: *root, Reviewer: rc, Evolver: ec}, *expert)
 	case "eval":
+		report := f.Bool("stream-report", false, "report frozen decisions, gated comparisons and elapsed costs without labels")
 		venues := f.String("venue-invariance", "", "two comma-separated run directories")
 		compare := f.String("compare", "", "comma-separated runs")
 		root := f.String("run", "", "run directory")
 		labels := f.String("labels", "", "isolated labels JSON")
 		if err := f.Parse(args[1:]); err != nil {
 			return err
+		}
+		if *report {
+			if *root == "" || *labels != "" || *compare != "" || *venues != "" {
+				return errors.New("--stream-report requires --run alone")
+			}
+			return eval.StreamReport(*root)
 		}
 		if *venues != "" {
 			return eval.VenueInvariance(os.Stdout, strings.Split(*venues, ","), *labels)
@@ -286,13 +297,11 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		var model *llm.Client
-		if p.Prompt != "" || p.Check != nil && p.Check.Kind != "deterministic_code" {
-			model, err = clientFor(*reviewer, "auto")
-			if err != nil {
-				return err
-			}
+		model, err := clientFor(*reviewer, "auto")
+		if err != nil {
+			return err
 		}
+		p.Plan.Review = s.Settings
 		result, err := gate.Evaluate(ctx, v, p, g, *date, model, s.Round, false)
 		if err != nil {
 			return err

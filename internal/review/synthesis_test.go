@@ -21,6 +21,21 @@ func judgmentWith(verdict string) string {
 var validSynthesis = judgmentWith(validVerdict)
 var majorSynthesis = judgmentWith(`{"consequences":[{"finding_id":"F1","loses_support":{"reason":"Bound fails","cited_ids":["F1"]},"remains_defensible":{"reason":"Separate evidence","cited_ids":["Claim 1"]}}],` + validVerdict[1:])
 
+func TestUnresolvedConsequenceRepair(t *testing.T) {
+	a := Artifact{Claims: ClaimMap{{}}, Findings: []harness.Finding{{ID: "F1", Status: "verified", Impact: "substantive"}, {ID: "F2", Status: "unresolved"}}}
+	extra := strings.ReplaceAll(majorSynthesis, "F1", "F2")
+	if _, err := a.parseSynthesis(extra); err == nil || !strings.Contains(err.Error(), `remove the extra consequence for "F2"`) {
+		t.Fatal(err)
+	}
+	missing := strings.Replace(majorSynthesis, `["F1"]`, `["Claim 1"]`, 1)
+	if _, err := a.parseSynthesis(missing); err == nil || !strings.Contains(err.Error(), `include "F1"`) {
+		t.Fatal(err)
+	}
+	if _, err := a.parseSynthesis(majorSynthesis); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSynthesisSchema(t *testing.T) {
 	a := Artifact{Support: []Support{{ID: "S1"}}, Claims: ClaimMap{{}, {}}, Findings: []harness.Finding{{ID: "F1", Status: "verified"}, {ID: "F2", Status: "unresolved"}}, Clarity: []harness.Finding{{ID: "Q1", Status: "clarity"}}, PriorIDs: []string{"prior-id"}}
 	grounded := strings.Replace(validSynthesis, `"Claim 1"`, `"Claim 2","F1","F2","Q1","prior-id","S1"`, 1)
