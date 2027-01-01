@@ -379,7 +379,7 @@ func TestBankRecordsOnlyLostCase(t *testing.T) {
 	cases := Contrasts()
 	cases[0].Capability = cases[1].Capability
 	var bank Bank
-	bank.Record(cases, []Trial{{Case: 0, Judgment: Judgment{Benefit: known(false), Regression: known(false)}}, {Case: 1, Judgment: Judgment{Regression: known(true)}}}, 3)
+	bank.Record(Proposal{Panel: cases}, Result{Trials: []Trial{{Case: 0, Judgment: Judgment{Benefit: known(false), Regression: known(false)}}, {Case: 1, Judgment: Judgment{Regression: known(true)}}}}, 3)
 	if len(bank) != 2 || bank[0].Serious || !bank[1].Serious {
 		t.Fatal(bank)
 	}

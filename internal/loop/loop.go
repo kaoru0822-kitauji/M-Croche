@@ -424,13 +424,7 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, block []pa
 		}
 		account.Add(r.Offline)
 		if len(p.Panel) > 0 {
-			t := p.Panel[0]
-			t.LastUsed = s.Round
-			t.Required = r.Adopted
-			s.Bank.Retain(t)
-		}
-		if p.Edge == nil {
-			s.Bank.Record(p.Panel, r.Trials, s.Round)
+			s.Bank.Record(p.Proposal, r, s.Round)
 		}
 		if r.Adopted {
 			if p.Edge != nil {
@@ -540,7 +534,7 @@ func (s *State) prepare(ctx context.Context, c Config, v harness.Version, summar
 	}
 	p.Check = &check
 	if repair != "" {
-		p.Plan, p.Panel = initial.Plan, initial.Panel
+		p.Plan, p.Panel, p.CoveredBy = initial.Plan, initial.Panel, initial.CoveredBy
 		p.Check.Diagnosis, p.Check.Purpose = initial.Check.Diagnosis, initial.Check.Purpose
 		p.Check.Tests = developmentCases(initial.Check.Tests, p.Check.Tests)
 		return nil
@@ -552,17 +546,24 @@ func (s *State) prepare(ctx context.Context, c Config, v harness.Version, summar
 	if audit != nil && len(audit.Tests.Positive.Lines) > 0 {
 		expert = &audit.Tests
 	}
+	bank := slices.Clone(s.Bank)
+	required := bank.Required()
 	var existing []evolve.Challenge
-	for _, t := range s.Bank {
-		if expert == nil && t.Required && t.Matches(p.Check) {
-			existing = append(existing, t.Challenge)
-		}
+	for _, t := range required {
+		existing = append(existing, t.Challenge)
 	}
 	pair, err := evolve.Construct(ctx, c.Evolver, evolve.Experience{Source: "diagnosis", Resolution: p.Opportunity, Observation: p.Check.Diagnosis}, expert, existing, &p.Usage)
 	if err != nil {
 		return err
 	}
-	p.Panel, err = s.Bank.Sample(p.Check, gate.Bank{{Challenge: pair, Capability: p.Check.Slot}})
+	if pair.Reuse != nil && !required[*pair.Reuse].Matches(p.Check) {
+		return fmt.Errorf("%w: pair %d does not match the proposed check", evolve.ErrChallenge, *pair.Reuse)
+	}
+	p.CoveredBy = pair.CoveredBy
+	for i := range p.CoveredBy {
+		required[i].Required = false
+	}
+	p.Panel, err = bank.Sample(p.Check, gate.Bank{{Challenge: pair.Challenge, Capability: p.Check.Slot}})
 	if err != nil {
 		return err
 	}

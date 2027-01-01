@@ -18,6 +18,7 @@ type Proposal struct {
 	Probe            *review.Artifact `json:"retrieval_probe,omitempty"`
 	Plan             Protocol         `json:"comparison"`
 	Panel            Bank             `json:"panel,omitempty"`
+	CoveredBy        map[int]int      `json:"covered_by,omitempty"`
 	Models           review.Panel     `json:"-"`
 	Prompt           string           `json:"prompt,omitempty"`
 	Tests            *harness.Pack    `json:"tests,omitempty"`

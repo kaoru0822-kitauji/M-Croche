@@ -36,6 +36,17 @@ type Test struct {
 
 type Bank []Test
 
+// Required pairs keep their order across a repair even if ordinary history rotates.
+func (b Bank) Required() []*Test {
+	var tests []*Test
+	for i := range b {
+		if b[i].Required {
+			tests = append(tests, &b[i])
+		}
+	}
+	return tests
+}
+
 func (t Test) Matches(check *harness.Check) bool {
 	switch check.Kind {
 	case "review_principle":
@@ -167,10 +178,22 @@ func (b *Bank) Retain(t Test) {
 	*b = append(*b, t)
 }
 
-// Promote only the manuscript pair on which a relative loss was observed.
-func (b *Bank) Record(panel Bank, trials []Trial, round int) {
-	for _, trial := range trials {
-		t := panel[trial.Case]
+// Only an accepted panel changes which cases are mandatory. Trial records
+// update usage and losses, never the obligations of a frozen panel.
+func (b *Bank) Record(p Proposal, r Result, round int) {
+	if r.Adopted {
+		required := b.Required()
+		for i := range p.CoveredBy {
+			required[i].Required = false
+		}
+	}
+	target := p.Panel[0]
+	target.Required = r.Adopted
+	target.LastUsed = round
+	b.Retain(target)
+	for _, trial := range r.Trials {
+		t := p.Panel[trial.Case]
+		t.Required = false
 		t.LastUsed = round
 		t.Serious = trial.Regression != nil && *trial.Regression
 		b.Retain(t)

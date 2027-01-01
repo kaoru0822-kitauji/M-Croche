@@ -745,29 +745,68 @@ func TestIndependentRetrievalQuery(t *testing.T) {
 }
 
 func TestRepresentativeHistory(t *testing.T) {
-	pairs := gate.Contrasts()
-	first := pairs[1]
+	first := gate.Contrasts()[1]
 	first.Required = true
+	pair := func(transfer, exception string) gate.Test {
+		x := first
+		x.Transfer.Input.Lines = []string{transfer}
+		x.Exception.Input.Lines = []string{exception}
+		x.Transfer.Expected = "The comparison does not isolate the method."
+		x.Exception.Expected = "The scoped comparison is supported."
+		return x
+	}
 	second := first
 	second.Exception.Input.Lines = []string{"Doubling processors explains the benefit. We report only wall time, without attributing a gain to the algorithm."}
-	loss := first
-	loss.Required = false
-	loss.Serious = true
-	loss.Transfer.Input.Lines = []string{"A cached warm start was compared with a cold baseline."}
-	s := State{Bank: gate.Bank{first, second, loss, pairs[0], pairs[2]}}
+	second.Exception.Expected = "Credit the observed system speedup without demanding a method-only comparison."
+	s := State{Bank: gate.Bank{
+		first, second,
+		pair("The new solver uses twice as many cores. We credit the solver for the speedup.", "The solver alone changed on identical cores and inputs. It ran faster."),
+		pair("Only the new method was timed with a warm cache.", "Both methods were timed after identical warmups."),
+		pair("Training time excludes preprocessing only for our method.", "Both timings include all preprocessing."),
+		pair("The new method is faster on smaller inputs.", "Both arms process the same inputs."),
+		pair("We stopped the new solver at lower accuracy.", "We compare time to the same residual tolerance."),
+		pair("Only the fastest seed of the new method is reported.", "We compare paired medians over the same seeds."),
+	}}
+	target := pair("Our lower mean runtime excludes timed-out runs only for our method.", "We report time and completion rates under the same censoring policy.")
+	selection := evolve.Selection{Challenge: target.Challenge, CoveredBy: map[int]int{2: 0}}
+	var gain atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Messages []llm.Message }
 		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
 			t.Error(err)
 			return
 		}
-		answer := `{"opportunity":"capability_gap","purpose":"improve_capability","kind":"review_principle","target_roles":["methodology"],"trigger":{"claim_types":["efficiency_claim"]},"diagnosis":"attribute speedup only at fixed resources, preserving matched comparisons"}`
-		if q.Messages[0].Content != evolve.Prompt {
+		sys := q.Messages[0].Content
+		var answer string
+		switch {
+		case sys == evolve.Prompt:
+			answer = `{"opportunity":"capability_gap","purpose":"improve_capability","kind":"review_principle","id":"timing","status":"active","slot":"methodology_design","target_roles":["methodology"],"trigger":{"claim_types":["efficiency_claim"]},"diagnosis":"unequal censoring","instruction":"Compare completion policies before interpreting runtime.","tests":{"positive":{"paper_lines":["Dropped failures"],"claim_types":["efficiency_claim"]},"hard_negative":{"paper_lines":["Same time limit"],"claim_types":["efficiency_claim"]},"clean_negative":{"paper_lines":["No timing"]}}}`
+		case strings.HasPrefix(sys, "Independently construct"):
 			var data struct{ Existing []evolve.Challenge }
-			if err := json.Unmarshal([]byte(q.Messages[1].Content), &data); err != nil || len(data.Existing) != 2 {
-				t.Error("missing withheld contrasts", err)
+			if err := json.Unmarshal([]byte(q.Messages[1].Content), &data); err != nil {
+				t.Error(err)
+				return
 			}
-			answer = `{"reuse":0}`
+			if len(data.Existing) == 2 {
+				answer = `{"reuse":0}`
+				break
+			}
+			if len(data.Existing) != 8 {
+				t.Error("missing mandatory pairs")
+			}
+			raw, _ := json.Marshal(selection)
+			answer = string(raw)
+		case strings.HasPrefix(sys, "Methodology reviewer"):
+			answer = `{"findings":[],"support":[],"coverage":[{"status":"completed","check":"runtime comparison"}]}`
+		case strings.HasPrefix(sys, "You are the L3 Reviewer"):
+			answer = `{"unassessed_claims":[1],"basis":"timing","verdict":{"summary":"Measured latency","taste":"Limited workload","scores":{"soundness":3,"presentation":3,"originality":3,"significance":2,"overall":6,"confidence":3,"recommendation":"Weak Accept"},"rationales":[{"reason":"Timing comparison","cited_ids":["Claim 1"]}]}}`
+		case strings.HasPrefix(sys, "Compare the anonymous"):
+			answer = `{"a":{"reasoning":"Both preserve timing scope","benefit":false,"regression":false,"meets_contract":true},"b":{"reasoning":"Both preserve timing scope","benefit":false,"regression":false,"meets_contract":true}}`
+			if gain.Load() && strings.Contains(q.Messages[1].Content, `"Required":false`) {
+				answer = `{"a":{"reasoning":"Misses censoring","benefit":false,"regression":true},"b":{"reasoning":"Scopes the timing comparison","benefit":true,"regression":false}}`
+			}
+		default:
+			t.Errorf("unexpected request %.30s", sys)
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	}))
@@ -775,34 +814,62 @@ func TestRepresentativeHistory(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("MCROCHE_API_BASE", server.URL)
 	t.Setenv("MCROCHE_API_KEY", "test")
-	c, err := llm.New("test")
+	c, err := llm.New("sonnet-5.5")
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepare := func(p *proposal) error {
-		return s.prepare(t.Context(), Config{Evolver: c}, harness.Version{Prompts: map[string]string{"evolver": evolve.Prompt}}, evolve.Feedback{}, nil, "", proposal{}, p)
-	}
-	seen := map[string]bool{}
-	for round := 1; round <= 40; round++ {
+	c.Effort = "medium"
+	v := harness.Version{Name: "v0", Prompts: map[string]string{"evolver": evolve.Prompt}}
+	prepare := func() proposal {
+		t.Helper()
 		var p proposal
-		if err := prepare(&p); err != nil {
+		if err := s.prepare(t.Context(), Config{Evolver: c}, v, evolve.Feedback{}, nil, "", proposal{}, &p); err != nil {
 			t.Fatal(err)
 		}
-		if len(p.Panel) != 4 || !p.Panel[0].Required || !p.Panel[1].Required || !p.Panel[2].Serious || !reflect.DeepEqual(p.Panel[1].Exception, second.Exception) {
+		return p
+	}
+	p := prepare()
+	if len(p.Panel) != 8 || !reflect.DeepEqual(p.Panel[1], first) || !reflect.DeepEqual(p.Panel[2], second) || len(s.Bank.Required()) != 8 {
+		t.Fatal("lost representative, exception or original obligation")
+	}
+	rejected, err := gate.Evaluate(t.Context(), v, p.Proposal, nil, "", c, 0, false)
+	if err != nil || rejected.Decision != "rejected" || len(rejected.Trials) != 1 || !strings.Contains(string(rejected.Trials[0].Comparison), "timed-out") {
+		t.Fatal(err, rejected.Decision, rejected.Reasoning)
+	}
+	s.Bank.Record(p.Proposal, rejected, 1)
+	if len(s.Bank.Required()) != 8 || !s.Bank[2].Required || s.Bank[8].Required {
+		t.Fatal("rejection changed obligations")
+	}
+	gain.Store(true)
+	r, err := gate.Evaluate(t.Context(), v, p.Proposal, nil, "", c, 0, false)
+	if err != nil || !r.Adopted || len(r.Trials) != 8 {
+		t.Fatal(err, r.Decision, len(r.Trials), r.Reasoning)
+	}
+	s.Bank.Record(p.Proposal, r, 2)
+	if len(s.Bank.Required()) != 8 || s.Bank[2].Required || !s.Bank[8].Required || !p.Panel[1].Required {
+		t.Fatal("adoption did not commit only the proposed substitution")
+	}
+
+	// These eight obligations are distinct. A ninth cannot silently displace one.
+	next := pair("Only the candidate uses lower precision.", "Both use the same precision.")
+	if _, err := s.Bank.Sample(p.Check, gate.Bank{next}); !errors.Is(err, evolve.ErrChallenge) || !strings.Contains(err.Error(), "methodology_design") {
+		t.Fatal(err)
+	}
+
+	// With room to rotate, the demoted pair competes as ordinary history.
+	loss := pair("Only the new implementation had a warm start.", "Both started cold.")
+	loss.Required, loss.Serious = false, true
+	s.Bank = gate.Bank{first, second, loss, s.Bank[2], gate.Contrasts()[0]}
+	seen := map[string]bool{}
+	for round := 1; round <= 40; round++ {
+		p := prepare()
+		if len(p.Panel) != 4 || !p.Panel[0].Required || !p.Panel[1].Required || !p.Panel[2].Serious || p.Panel[3].Required {
 			t.Fatal(round, p.Panel)
 		}
 		seen[p.Panel[3].Role] = true
-		s.Bank.Record(p.Panel, []gate.Trial{{Case: 0}, {Case: 1}, {Case: 2}, {Case: 3}}, round)
+		s.Bank.Record(p.Proposal, gate.Result{Adopted: true, Trials: []gate.Trial{{Case: 0}, {Case: 1}, {Case: 2}, {Case: 3}}}, round)
 	}
-	if !seen["proof"] || !seen["rebuttal"] || len(s.Bank) != 5 {
+	if !seen["proof"] || !seen["methodology"] || len(s.Bank) != 5 {
 		t.Fatal(seen, len(s.Bank))
-	}
-	for i := len(s.Bank); i <= harness.AnchorCount+3; i++ {
-		x := first
-		x.Exception.Input.Lines = []string{fmt.Sprint(i)}
-		s.Bank.Retain(x)
-	}
-	if _, err := s.Bank.Sample(&harness.Check{}, nil); !errors.Is(err, evolve.ErrChallenge) || !strings.Contains(err.Error(), "attribution") {
-		t.Fatal(err)
 	}
 }
