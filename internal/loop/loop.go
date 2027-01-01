@@ -39,7 +39,6 @@ type State struct {
 	Active      string                   `json:"active_version"`
 	Block       int                      `json:"block_size"`
 	Completed   []string                 `json:"completed_papers"`
-	Contracts   []int                    `json:"contract_rounds,omitempty"`
 	Bank        gate.Bank                `json:"test_bank,omitempty"`
 	Memory      evolve.Memory            `json:"experience_memory,omitempty"`
 	Through     int                      `json:"processed_papers"`
@@ -117,7 +116,7 @@ func freeze(ctx context.Context, c Config, p paper.Bundle, v harness.Version, g 
 	var a review.Artifact
 	err := store.Read(path, &a)
 	if err == nil {
-		if a.ID != p.ID || a.Version != v.Name {
+		if a.ID != p.ID || a.Version != v.Name || a.HarnessHash != "" && a.HarnessHash != v.Digest() {
 			return a, errors.New("frozen review mismatch")
 		}
 		if !c.Stream && a.SynthesisError == review.ErrWithheld.Error() {
@@ -157,6 +156,34 @@ func writeReview(path string, a review.Artifact, trace []review.Trace) error {
 	return store.JSON(path, a)
 }
 
+// A missing cursor predates block decisions. Zero is a valid cursor for
+// a new stream, including the checkpoint just before its first decision.
+func loadState(root string) (State, error) {
+	var saved struct {
+		State
+		Rounds []int `json:"contract_rounds"`
+	}
+	saved.Through = -1
+	if err := store.Read(filepath.Join(root, "state.json"), &saved); err != nil {
+		return State{}, err
+	}
+	pending := len(saved.Completed) - saved.Through
+	if saved.Through < 0 || pending < 0 || !saved.Frozen && (pending > saved.Block || saved.Block > 0 && saved.Through%saved.Block != 0) {
+		return State{}, errors.New("incompatible stream checkpoint: invalid or missing processed_papers")
+	}
+	// Older block checkpoints stored required cases as proposal references.
+	for _, round := range saved.Rounds {
+		var old proposal
+		if err := store.Read(filepath.Join(root, "evolve", fmt.Sprintf("round-%d", round), "proposal.json"), &old); err != nil {
+			return State{}, fmt.Errorf("cannot recover required round %d: %v", round, err)
+		}
+		t := old.Panel[0]
+		t.Required = true
+		saved.Bank.Retain(t)
+	}
+	return saved.State, nil
+}
+
 func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 	if c.Block < 1 {
 		return errors.New("block size must be positive")
@@ -181,8 +208,8 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		seed.Name, seed.Parent = "v0", ""
 	}
 	path := filepath.Join(c.Root, "state.json")
-	var s State
-	if err := store.Read(path, &s); errors.Is(err, os.ErrNotExist) {
+	s, err := loadState(c.Root)
+	if errors.Is(err, os.ErrNotExist) {
 		if c.FromVersion == "" {
 			checks, err := v0.Checks()
 			if err != nil {
@@ -329,10 +356,11 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, block []pa
 	if audit != nil {
 		summary.Expert(audit.Events, audit.Overturned, audit.Revision, s.Completed)
 	}
-	summary.History = s.Memory.Related(summary.Events)
-	s.Memory.Retain(summary.Events...)
 	work, judge, cancel := s.Budget.UpdateContexts(ctx)
 	defer cancel()
+	if err := summary.Select(&s.Memory, c.Evolver.InputBytes(work)-len(v.Prompts["evolver"])); err != nil {
+		return err
+	}
 	parents := gate.Parents{}
 	account := &s.Offline
 	if audit != nil {
@@ -398,10 +426,8 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, block []pa
 		if len(p.Panel) > 0 {
 			t := p.Panel[0]
 			t.LastUsed = s.Round
+			t.Required = r.Adopted
 			s.Bank.Retain(t)
-			if r.Adopted {
-				s.Contracts = append(s.Contracts, s.Round)
-			}
 		}
 		if p.Edge == nil {
 			s.Bank.Record(p.Panel, r.Trials, s.Round)
@@ -437,9 +463,12 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, block []pa
 		case r.Targeted == "failed":
 			outcome += " failed development or routing checks"
 		}
-		lesson := evolve.Experience{Source: "independent gate", Observation: p.Reason, Resolution: "proposal_outcome", Consequence: outcome}
+		lesson := evolve.Experience{Source: "independent gate", Category: "prior_work_novelty", Observation: p.Reason, Resolution: "proposal_outcome", Consequence: outcome}
 		if p.Check != nil {
 			lesson.Observation = p.Check.Diagnosis
+			lesson.Category = strings.Join(p.Check.Trigger.ClaimTypes, " ")
+			lesson.Investigation = p.Check.Applies
+			lesson.Evidence = p.Check.Exception
 		}
 		s.Memory.Retain(lesson)
 		if attempt == 1 || p.Edge != nil || r.Decision == "deferred" || r.Identity == "unchanged" || p.Check.Status != "active" || c.Ungated {
@@ -488,7 +517,20 @@ func (s *State) prepare(ctx context.Context, c Config, v harness.Version, summar
 		p.Edge = &edge
 		p.Plan.Purpose = gate.Revision
 		if x.Query != "" {
-			p.Probe = &review.Artifact{Title: x.Query}
+			// The Lead wrote its query before the review. Never expose it to
+			// the proposal writer or let the proposed edge choose the probe.
+			i := len(s.Completed) - 1
+			var a review.Artifact
+			if i >= 0 {
+				if err := store.Read(ReviewPath(c.Root, i, s.Completed[i]), &a); err != nil {
+					return err
+				}
+			}
+			if len(a.PriorQueries) > 0 && strings.TrimSpace(a.PriorQueries[0]) != "" {
+				p.Probe = &review.Artifact{ID: a.ID, Title: a.PriorQueries[0], Claims: a.Claims, External: a.External}
+			} else {
+				p.RetrievalUnknown = true
+			}
 		}
 		return nil
 	}
@@ -516,15 +558,6 @@ func (s *State) prepare(ctx context.Context, c Config, v harness.Version, summar
 	}
 	p.Panel = gate.Bank{{Challenge: pair, Capability: p.Check.Slot}}
 	for _, t := range s.Bank.Sample(p.Check) {
-		p.Panel.Include(t)
-	}
-	for _, round := range s.Contracts {
-		var old proposal
-		if err := store.Read(filepath.Join(c.Root, "evolve", fmt.Sprintf("round-%d", round), "proposal.json"), &old); err != nil {
-			return err
-		}
-		t := old.Panel[0]
-		t.Required = true
 		p.Panel.Include(t)
 	}
 	for _, contrast := range gate.Contrasts() {

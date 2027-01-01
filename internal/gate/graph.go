@@ -83,9 +83,13 @@ func graphComparison(ctx context.Context, g *graph.Graph, date string, p Proposa
 	if err != nil {
 		return err
 	}
+	trial.Comparison = raw
 	trial.Judgment, err = adjudicate(ctx, c, checkRelation, raw, reverse, &r.Offline)
 	if err != nil {
 		return err
+	}
+	if p.RetrievalUnknown {
+		trial.Reasoning += " Retrieval gain unknown: no independent query."
 	}
 	if p.Probe != nil && !slices.ContainsFunc(trial.Selected[1], func(id string) bool { return !slices.Contains(trial.Selected[0], id) }) {
 		trial.Benefit = known(false)

@@ -58,7 +58,9 @@ func (m Memory) Related(current Memory) Memory {
 	var out Memory
 	for i := len(m) - 1; i >= 0 && len(out) < harness.AnchorCount; i-- {
 		x := m[i]
-		if x.Resolution == "proposal_outcome" || slices.ContainsFunc(current, func(y Experience) bool { return x.Category == y.Category }) {
+		if slices.ContainsFunc(current, func(y Experience) bool {
+			return y.Category != "" && slices.Contains(strings.Fields(x.Category), y.Category)
+		}) && !slices.Contains(current, x) {
 			out = append(out, x)
 		}
 	}
@@ -67,7 +69,7 @@ func (m Memory) Related(current Memory) Memory {
 
 // Redact identifiers and metadata at their boundaries. Keep scientific prose,
 // negation, quantities, punctuation and equations intact.
-var private = regexp.MustCompile(`(?i)\b(?:authors?|affiliations?|institutions?|ground[ _-]?truth|labels?|verdict|paper[ _-]?id)\s*[:=]\s*[^.;\n]*|\b(?:arxiv:\s*)?\d{4}\.\d{4,5}(?:v\d+)?\b|\b10\.\d{4,9}/\S+|https?://\S+|(?:^|\s)/(?:[^/\s]+/)+\S+`)
+var private = regexp.MustCompile(`(?i)\b(?:authors?|affiliations?|institutions?|ground[ _-]?truth|labels?|verdict|recommendation|paper[ _-]?id)\s*[:=]\s*[^.;\n]*|\b(?:arxiv:\s*)?\d{4}\.\d{4,5}(?:v\d+)?\b|\b10\.\d{4,9}/\S+|https?://\S+|(?:^|\s)/(?:[^/\s]+/)+\S+`)
 
 func redact(p paper.Bundle, ids ...string) func(string) string {
 	names := slices.Concat(ids, []string{p.ID, p.Title}, p.Authors, p.Institutions)
@@ -104,6 +106,9 @@ func (m *Memory) add(clean func(string) string, e Experience) {
 	e.Consequence = clean(e.Consequence)
 	*m = append(*m, e)
 }
+
+// Redact the review rubric, leaving the scientific measurements intact.
+var rubric = regexp.MustCompile(`(?i)\b(?:strong|weak) (?:accept|reject)\b|\b(?:overall|soundness|presentation|originality|significance|confidence|score:)\s*[:=]?\s*\d+(?:/\d+)?\b`)
 
 func Lessons(a review.Artifact, p paper.Bundle) Memory {
 	clean := redact(p, a.PriorIDs...)
@@ -174,6 +179,28 @@ func Lessons(a review.Artifact, p paper.Bundle) Memory {
 		case "tool_failure", "panel_disagreement", "specialist_failure":
 			out.add(clean, Experience{Source: "panel", Observation: v.Summary, Resolution: v.Kind, Category: v.Category})
 		}
+	}
+	if a.Synthesis != nil || a.Basis != "" || a.SynthesisError != "" {
+		e := Experience{Source: "provisional L3", Category: "synthesis", Observation: a.Question, Resolution: "judged"}
+		switch {
+		case a.Synthesis != nil:
+			e.Evidence = a.Synthesis.Summary
+		case a.SynthesisError == review.ErrWithheld.Error() || a.SynthesisError == "":
+			e.Resolution = "withheld"
+			e.Evidence = a.Basis
+		default:
+			e.Resolution = "synthesis_failed"
+			e.Evidence = "No review judgment was returned."
+		}
+		e.Evidence = rubric.ReplaceAllString(e.Evidence, "[redacted]")
+		var missing []string
+		for _, id := range a.Unassessed {
+			missing = append(missing, fmt.Sprintf("Claim %d: %s", id, a.Claims[id-1].Statement))
+		}
+		if len(missing) > 0 {
+			e.Consequence = "Unassessed: " + strings.Join(missing, ". ")
+		}
+		out.add(clean, e)
 	}
 	return out
 }

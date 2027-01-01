@@ -78,6 +78,14 @@ func TestResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	interrupted := calls.Load()
+	v, err := harness.Load(root, before.Active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := harness.Version{Name: before.Active}
+	if _, err := freeze(t.Context(), cfg, papers[0], wrong, nil, ReviewPath(root, 0, papers[0].ID)); err == nil {
+		t.Fatal("reused same version name with different checks")
+	}
 	for _, flag := range []string{"--budget", "--l3-field-graph"} {
 		changed := cfg
 		if flag == "--budget" {
@@ -88,7 +96,7 @@ func TestResume(t *testing.T) {
 			changed.Review.FieldGraph = false
 		}
 		streamErr := Run(t.Context(), changed, papers)
-		_, frozenErr := freeze(t.Context(), changed, papers[0], harness.Version{Name: before.Active}, nil, ReviewPath(root, 0, papers[0].ID))
+		_, frozenErr := freeze(t.Context(), changed, papers[0], v, nil, ReviewPath(root, 0, papers[0].ID))
 		for _, err := range []error{streamErr, frozenErr} {
 			if err == nil || !strings.Contains(err.Error(), flag) || !strings.Contains(err.Error(), "--out") {
 				t.Fatalf("expected %s mismatch, got %v", flag, err)
@@ -469,7 +477,7 @@ func TestDelayedCorrectionAgainstActiveParent(t *testing.T) {
 			if !strings.Contains(in, "independent expert") || !strings.Contains(in, "narrower") || !strings.Contains(in, "check-scope") || strings.Contains(in, "hidden case") || strings.Contains(in, "source-id") {
 				t.Error("wrong parent, missing correction or leaked fixture", in)
 			}
-			answer = `{"kind":"field_graph","opportunity":"knowledge_gap","reference":"relation-1"}`
+			answer = `{"kind":"field_graph","opportunity":"knowledge_gap","reference":"relation-1","retrieval_query":"private proposer probe"}`
 		case 3:
 			if !strings.Contains(in, "paired samples") || !strings.Contains(in, "restricted population") {
 				t.Error("missing source passages", in)
@@ -540,7 +548,7 @@ func TestDelayedCorrectionAgainstActiveParent(t *testing.T) {
 		}
 	}
 	var r gate.Result
-	if err := store.Read(filepath.Join(root, "evolve", "round-2", "gate.json"), &r); err != nil || r.Parent != active.Name || !r.Adopted || s.Round != 2 || len(s.Audits) != 1 || s.AuditCost.Calls != 2 || calls.Load() != 3 || len(g.Query("2025-04-02", "").Edges) != 1 {
+	if err := store.Read(filepath.Join(root, "evolve", "round-2", "gate.json"), &r); err != nil || !strings.Contains(r.Reasoning, "Retrieval gain unknown") || r.Parent != active.Name || !r.Adopted || s.Round != 2 || len(s.Audits) != 1 || s.AuditCost.Calls != 2 || calls.Load() != 3 || len(g.Query("2025-04-02", "").Edges) != 1 {
 		t.Fatal(err, r, s)
 	}
 }
@@ -621,5 +629,114 @@ func TestUnusableRebuttalContrastDefers(t *testing.T) {
 	var r gate.Result
 	if err := store.Read(filepath.Join(cfg.Root, "evolve", "round-1", "gate.json"), &r); err != nil || r.Decision != "deferred" || r.Benefit != nil || r.Regression != nil || r.Offline.USD != .04 || !strings.Contains(r.Reasoning, "separate concern and response") {
 		t.Fatal(r, err)
+	}
+}
+
+func TestLegacyCheckpoint(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "state.json")
+	raw := []byte(`{"active_version":"v0","completed_papers":["a","b","c","d","e"],"pending_friction":[],"block_size":1}`)
+	if err := store.Write(path, raw); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Root: root, Block: 1, Evolver: &llm.Client{}}
+	papers := []paper.Bundle{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}, {ID: "e"}}
+	if err := Run(t.Context(), cfg, papers); err == nil || !strings.Contains(err.Error(), "processed_papers") {
+		t.Fatal(err)
+	}
+}
+
+func TestInheritedPanel(t *testing.T) {
+	root := t.TempDir()
+	if err := store.Write(filepath.Join(root, "state.json"), []byte(`{"processed_papers":0,"block_size":1,"contract_rounds":[1,2,3]}`)); err != nil {
+		t.Fatal(err)
+	}
+	test := gate.Contrasts()[1]
+	for i := 1; i <= 3; i++ {
+		if i == 2 {
+			test.Transfer.Expected = "incorrect: extra processors isolate the algorithm"
+		}
+		if i == 3 {
+			test.Exception.Input.Lines = []string{"Both arms have identical hardware and identical runtime."}
+		}
+		p := gate.Proposal{Panel: gate.Bank{test}}
+		if err := store.JSON(filepath.Join(root, "evolve", fmt.Sprintf("round-%d", i), "proposal.json"), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := loadState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range harness.AnchorCount + 1 {
+		x := test
+		x.Transfer.Input.Lines = []string{fmt.Sprint(i)}
+		s.Bank.Retain(x)
+	}
+	panel := s.Bank.Sample(&harness.Check{})
+	if len(panel) != 2 || !panel[0].Required || !panel[1].Required || reflect.DeepEqual(panel[0].Exception.Input, panel[1].Exception.Input) {
+		t.Fatal(panel)
+	}
+}
+
+func TestIndependentRetrievalQuery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		in := req.Messages[1].Content
+		answer := `{"kind":"field_graph","opportunity":"knowledge_gap","reference":"relation-1","retrieval_query":"spectrometer"}`
+		if req.Messages[0].Content == evolve.Prompt {
+			if strings.Contains(in, "noise") {
+				t.Error("held-out query disclosed")
+			}
+		} else {
+			if !strings.Contains(in, `"Probe":["noise"`) {
+				t.Error("used proposer query", in)
+			}
+			answer = `{"a":{"benefit":false,"regression":false,"reasoning":"no relation"},"b":{"benefit":true,"regression":false,"reasoning":"new comparison"}}`
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	}))
+	defer srv.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MCROCHE_API_BASE", srv.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
+	c, err := llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := []graph.Node{{ID: "a", Title: "Control", Text: "calibrate sensors", PubDate: "2020-01-01"}, {ID: "b", Title: "Reference", Text: "matched trials", PubDate: "2019-01-01"}, {ID: "c", Title: "Calibration", Text: "noise estimate", PubDate: "2018-01-01"}}
+	g, err := graph.Fixture(nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := graph.Edge{ID: "e", From: "a", To: "b", FromClaim: "calibration", ToClaim: "matching", Relation: "extends", Scope: "lab", FromQuote: nodes[0].Text, Quote: nodes[1].Text, SourceDate: nodes[1].PubDate, Assumption: "spectrometer"}
+	cfg := Config{Root: t.TempDir(), Evolver: c, Reviewer: c}
+	s := State{AsOf: "2021-01-01", Completed: []string{"study"}}
+	checks, err := v0.Checks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := harness.Version{Name: "v0", Checks: checks, Prompts: map[string]string{"evolver": evolve.Prompt}}
+	if err := v.Publish(cfg.Root, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.Active = v.Name
+	a := review.Artifact{ID: "study", PriorQueries: []string{"noise"}, Claims: review.ClaimMap{{Statement: "noise", Targets: []string{"noise"}}}}
+	if err := store.JSON(ReviewPath(cfg.Root, 0, a.ID), a); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.update(t.Context(), cfg, g, nil, &AuditInput{Revision: &e}); err != nil {
+		t.Fatal(err)
+	}
+	var result gate.Result
+	if err := store.Read(filepath.Join(cfg.Root, "evolve", "round-1", "gate.json"), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Decision != "rejected" || !reflect.DeepEqual(result.Trials[0].Selected, [][]string{{"c"}, {"c"}}) {
+		t.Fatal(result)
 	}
 }

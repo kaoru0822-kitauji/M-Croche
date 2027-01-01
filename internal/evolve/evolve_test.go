@@ -121,3 +121,50 @@ func TestMemoryPreservesExceptions(t *testing.T) {
 		t.Fatal(memory, related)
 	}
 }
+
+func TestProvisionalDecision(t *testing.T) {
+	p := paper.Bundle{ID: "case-id", Authors: []string{"Ada Wong"}}
+	a := review.Artifact{Claims: review.ClaimMap{{Statement: "inference requires the bound"}, {Statement: "extra timing result"}}, Verification: []review.Decision{{Claim: "missing data", Outcome: "unresolved"}}, Basis: "Ada Wong case-id. No bound on variance. Overall: 4. labels: negative", Unassessed: []int{1}, SynthesisError: review.ErrWithheld.Error()}
+	central := Lessons(a, p)
+	a.Basis = "No timing data for the appendix."
+	a.Unassessed = []int{2}
+	side := Lessons(a, p)
+	a.Basis = ""
+	a.Unassessed = nil
+	a.SynthesisError = "private transport diagnostic"
+	failed := Lessons(a, p)
+	if central[0] != side[0] || central[0] != failed[0] || central[1].Resolution != "withheld" || !strings.Contains(central[1].Evidence, "No bound") || !strings.Contains(central[1].Consequence, "requires the bound") || !strings.Contains(side[1].Evidence, "timing") || !strings.Contains(side[1].Consequence, "extra timing") || failed[1].Resolution != "synthesis_failed" {
+		t.Fatal(central, side, failed)
+	}
+	raw := fmt.Sprint(central, failed)
+	for _, s := range []string{"case-id", "Ada Wong", "negative", "4", "private transport"} {
+		if strings.Contains(raw, s) {
+			t.Fatal(raw)
+		}
+	}
+}
+
+func TestProposalSelection(t *testing.T) {
+	refuted := Experience{Category: "data_protocol", Observation: "overlap", Resolution: "disproved", Evidence: "within-subject target"}
+	m := Memory{refuted}
+	for i := range harness.AnchorCount {
+		m.Retain(Experience{Category: "math", Observation: fmt.Sprint(i), Resolution: "proposal_outcome"})
+	}
+	check := Experience{Category: "data_protocol", Observation: "linked visits", Investigation: "check time order", Resolution: "specialist_check", Evidence: "held out later visits"}
+	f := Feedback{Events: slices.Repeat(Memory{check}, 1000)}
+	expert := check
+	expert.Source = "independent expert"
+	expert.Resolution = "expert_correction"
+	expert.Evidence = "some follow-up dates overlap"
+	f.Events = append(f.Events, expert)
+	if err := f.Select(&m, 2048); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.Events, Memory{check, expert}) || !slices.Equal(f.History, Memory{refuted}) {
+		t.Fatal(f)
+	}
+	tiny := Feedback{Events: Memory{check, expert}}
+	if err := tiny.Select(&m, 300); err != nil || len(tiny.Events) != 0 {
+		t.Fatal(err, tiny)
+	}
+}

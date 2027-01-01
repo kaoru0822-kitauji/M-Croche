@@ -42,8 +42,8 @@ func QueueAudit(root, path string) error {
 
 // Audit applies pending corrections to a stopped stream.
 func Audit(ctx context.Context, c Config, path string) error {
-	var s State
-	if err := store.Read(filepath.Join(c.Root, "state.json"), &s); err != nil {
+	s, err := loadState(c.Root)
+	if err != nil {
 		return err
 	}
 	if err := QueueAudit(c.Root, path); err != nil {

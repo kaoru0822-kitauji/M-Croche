@@ -25,7 +25,8 @@ type Judgment struct {
 
 type Trial struct {
 	unobserved     bool
-	CandidateFirst bool `json:"candidate_first"`
+	Comparison     json.RawMessage `json:"comparison,omitempty"`
+	CandidateFirst bool            `json:"candidate_first"`
 	Judgment
 	Case                  int    `json:"case"`
 	Capability            string `json:"capability"`
@@ -49,6 +50,7 @@ type paperResult struct {
 	Coverage              []review.Coverage
 	Findings              []harness.Finding
 	Support, Observations []review.Support
+	Unassessed            []int
 	Basis                 string
 	Verdict               *review.Synthesis
 	Response              []review.Ruling
@@ -101,7 +103,7 @@ func runCase(ctx context.Context, model *llm.Client, v harness.Version, opts rev
 	if err == nil && len(a.Incomplete) > 0 {
 		err = fmt.Errorf("%w: %s", llm.ErrBudget, a.Incomplete[0].Check)
 	}
-	return paperResult{Question: a.Question, Contributions: a.Contributions, Claims: a.Claims, Plan: a.Plan, Comparisons: a.Comparisons, Coverage: a.Coverage, Findings: a.Findings, Support: a.Support, Observations: a.Observations, Basis: a.Basis, Verdict: a.Synthesis, artifact: a, traces: traces}, err
+	return paperResult{Question: a.Question, Contributions: a.Contributions, Claims: a.Claims, Plan: a.Plan, Comparisons: a.Comparisons, Coverage: a.Coverage, Findings: a.Findings, Support: a.Support, Observations: a.Observations, Basis: a.Basis, Unassessed: a.Unassessed, Verdict: a.Synthesis, artifact: a, traces: traces}, err
 }
 
 // Scoped to a single update. Each independent draw has its own parent.
@@ -212,12 +214,9 @@ func (p Proposal) compare(ctx, judge context.Context, c *llm.Client, v harness.V
 	if reverse {
 		arms[0], arms[1] = arms[1], arms[0]
 	}
-	// A constructor's solution is a hypothesis to audit, not a source.
-	// Keep it in the sealed fixture. Only explicit contracts prescribe an
-	// outcome to the comparison judge.
-	if !t.Required {
-		t.Transfer.Expected, t.Exception.Expected = "", ""
-	}
+	// Required determines which behavior must be assessed. Adoption
+	// confers no authority on a constructor's proposed solution.
+	t.Transfer.Expected, t.Exception.Expected = "", ""
 	raw, err := json.Marshal(struct {
 		Goal  string
 		Cases evolve.Challenge
@@ -226,6 +225,7 @@ func (p Proposal) compare(ctx, judge context.Context, c *llm.Client, v harness.V
 	if err != nil {
 		return trial, err
 	}
+	trial.Comparison = raw
 	trial.Judgment, err = adjudicate(judge, c, assess, raw, reverse, &r.Offline)
 	return trial, err
 }
@@ -269,6 +269,12 @@ func Compare(ctx, judge context.Context, v harness.Version, p Proposal, g *graph
 			r.Decision = "deferred"
 			r.Regression = nil
 			r.Reasoning = err.Error()
+			for i, t := range p.Panel {
+				if t.Required && !slices.ContainsFunc(r.Trials, func(x Trial) bool { return x.Case == i && x.Benefit != nil && x.Regression != nil }) {
+					r.Contracts = "inconclusive"
+					r.Reasoning += fmt.Sprintf(". Missing required comparison %d (%s)", i, t.Capability)
+				}
+			}
 			err = nil
 		case err != nil:
 			r.Decision = "deferred"

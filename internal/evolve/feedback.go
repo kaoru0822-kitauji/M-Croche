@@ -1,6 +1,7 @@
 package evolve
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -90,4 +91,53 @@ func (f *Feedback) Expert(events []review.Friction, overturned []string, revisio
 	for _, id := range overturned {
 		f.Events = append(f.Events, Experience{Source: "independent expert", Observation: id, Resolution: "overturned"})
 	}
+}
+
+// Select whole checks. Different outcomes for the same check travel
+// together, even when only one of them brought the check into scope.
+func (f *Feedback) Select(memory *Memory, limit int) error {
+	current := f.Events
+	history := slices.Clone(*memory)
+	memory.Retain(current...)
+	f.Events = nil
+	header, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	limit -= len(header)
+	type check struct{ observation, investigation string }
+	groups := map[check]Memory{}
+	var keys []check
+	for _, e := range current {
+		key := check{e.Observation, e.Investigation}
+		if _, ok := groups[key]; !ok {
+			keys = append(keys, key)
+		}
+		if !slices.Contains(groups[key], e) {
+			groups[key] = append(groups[key], e)
+		}
+	}
+	// A relevant counterexample is part of the evidence for the current check.
+	counts := map[string]int{}
+	for i := len(keys) - 1; i >= 0; i-- {
+		group := groups[keys[i]]
+		kind := group[0].Resolution
+		if counts[kind] >= harness.AnchorCount {
+			continue
+		}
+		related := history.Related(group)
+		related = slices.DeleteFunc(related, func(e Experience) bool { return slices.Contains(f.History, e) })
+		raw, err := json.Marshal(slices.Concat(group, related))
+		if err != nil {
+			return err
+		}
+		if len(raw) > limit {
+			continue
+		}
+		f.Events = append(f.Events, group...)
+		f.History = append(f.History, related...)
+		limit -= len(raw)
+		counts[kind]++
+	}
+	return nil
 }

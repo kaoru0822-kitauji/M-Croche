@@ -68,7 +68,18 @@ func (b *Bank) Include(t Test) {
 // Prefer a related loss and rotate a second, least-recently-used case.
 // Usage advances only when the case actually reaches replay.
 func (b Bank) Sample(check *harness.Check) []Test {
-	candidates := slices.Clone(b)
+	var required, candidates Bank
+	for _, t := range b {
+		if t.Required {
+			required = append(required, t)
+		} else {
+			candidates = append(candidates, t)
+		}
+	}
+	// A distinct obligation takes priority over rotating another sample.
+	if len(required) >= 2 {
+		return required
+	}
 	slices.SortStableFunc(candidates, func(a, b Test) int {
 		if a.Matches(check) != b.Matches(check) {
 			if a.Matches(check) {
@@ -85,13 +96,16 @@ func (b Bank) Sample(check *harness.Check) []Test {
 		return cmp.Compare(a.LastUsed, b.LastUsed)
 	})
 	if len(candidates) < 2 {
-		return candidates
+		return append(required, candidates...)
+	}
+	if len(required) > 0 {
+		return append(required, candidates[0])
 	}
 	i := slices.MinFunc(candidates[1:], func(a, b Test) int { return cmp.Compare(a.LastUsed, b.LastUsed) })
 	return []Test{candidates[0], i}
 }
 
-// These are gate manuscripts. Only the independent comparison sees Expected.
+// These are gate manuscripts. Expected stays in the test bank.
 func Contrasts() Bank {
 	example := func(kind, expected string, lines ...string) evolve.Case {
 		return evolve.Case{Input: harness.Input{Lines: lines, ClaimTypes: []string{kind}}, Expected: expected}
@@ -127,11 +141,12 @@ func (b *Bank) Retain(t Test) {
 	}
 	for i, x := range *b {
 		if x.same(t) {
+			(*b)[i].Required = x.Required || t.Required
 			(*b)[i].Serious = x.Serious || t.Serious
 			(*b)[i].LastUsed = max(x.LastUsed, t.LastUsed)
 			return
 		}
-		if x.Capability == t.Capability {
+		if !x.Required && x.Capability == t.Capability {
 			count++
 			if x.Serious {
 				continue
@@ -141,7 +156,7 @@ func (b *Bank) Retain(t Test) {
 			}
 		}
 	}
-	if count >= harness.AnchorCount {
+	if !t.Required && count >= harness.AnchorCount {
 		if drop < 0 {
 			return
 		}

@@ -16,6 +16,16 @@ func (c *Client) estimate(bytes int) float64 {
 	return (float64(bytes)/3*c.pin.InputRate + float64(c.maxTokens())*c.pin.OutputRate) / 1e6
 }
 
+// InputBytes bounds the next prompt using the same prices and completion
+// reservation as dispatch. The actual encoded request is charged at dispatch.
+func (c *Client) InputBytes(ctx context.Context) int {
+	size := c.ContextChars()
+	if l, ok := ctx.Value(limitKey{}).(limit); ok && c.Priced() {
+		size = min(size, int((l.ceiling-c.estimate(0))*3e6/c.pin.InputRate))
+	}
+	return size
+}
+
 type allowance struct {
 	outer          limit
 	mu             sync.Mutex

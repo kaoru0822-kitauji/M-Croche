@@ -14,14 +14,15 @@ import (
 )
 
 type Proposal struct {
-	Probe  *review.Artifact `json:"retrieval_probe,omitempty"`
-	Plan   Protocol         `json:"comparison"`
-	Panel  Bank             `json:"panel,omitempty"`
-	Models review.Panel     `json:"-"`
-	Prompt string           `json:"prompt,omitempty"`
-	Tests  *harness.Pack    `json:"tests,omitempty"`
-	Check  *harness.Check   `json:"check,omitempty"`
-	Edge   *graph.Edge      `json:"edge,omitempty"`
+	RetrievalUnknown bool             `json:"retrieval_unknown,omitempty"`
+	Probe            *review.Artifact `json:"retrieval_probe,omitempty"`
+	Plan             Protocol         `json:"comparison"`
+	Panel            Bank             `json:"panel,omitempty"`
+	Models           review.Panel     `json:"-"`
+	Prompt           string           `json:"prompt,omitempty"`
+	Tests            *harness.Pack    `json:"tests,omitempty"`
+	Check            *harness.Check   `json:"check,omitempty"`
+	Edge             *graph.Edge      `json:"edge,omitempty"`
 }
 
 type Result struct {

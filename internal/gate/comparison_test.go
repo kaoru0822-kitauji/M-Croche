@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Mila/M-Croche/internal/graph"
 	"github.com/Mila/M-Croche/internal/harness"
@@ -20,6 +22,7 @@ func TestIndependentAdoption(t *testing.T) {
 	// Only the role model gets the intervention. Both anonymous outputs must
 	// reach adjudication, including the same measured effect on the control.
 	pair := Contrasts()[1]
+	pair.Transfer.Expected = "Incorrect: doubling processors isolates the method."
 	ch := harness.Check{CheckManifest: harness.CheckManifest{ID: "hardware", Kind: "review_principle", Status: "active", Slot: "methodology_design", TargetRoles: []string{"methodology"}, Instruction: "Separate resource changes from method effects.", Trigger: harness.Trigger{ClaimTypes: []string{"efficiency_claim"}}, Tests: harness.Pack{Positive: pair.Transfer.Input, Hard: pair.Exception.Input, Clean: harness.Input{Lines: []string{"No timing claim."}}}}}
 	ch.Tests.Positive.Lines = []string{"Throughput comparison changes memory."}
 	ch.Tests.Hard.Lines = []string{"Memory matched."}
@@ -65,7 +68,7 @@ func TestIndependentAdoption(t *testing.T) {
 					}
 					answer = fmt.Sprintf(`{"findings":[],"support":[],"coverage":[{"status":"completed","check":%q}]}`, check)
 				case strings.HasPrefix(sys, "You are the L3 Reviewer"):
-					answer = `{"unassessed_claims":[],"basis":"timing","verdict":{"summary":"Measured time halved","taste":"Limited workload","scores":{"soundness":3,"presentation":3,"originality":3,"significance":2,"overall":6,"confidence":3,"recommendation":"Weak Accept"},"rationales":[{"reason":"Timing comparison","cited_ids":["Claim 1"]}]}}`
+					answer = `{"unassessed_claims":[1],"basis":"timing","verdict":{"summary":"Measured time halved","taste":"Limited workload","scores":{"soundness":3,"presentation":3,"originality":3,"significance":2,"overall":6,"confidence":3,"recommendation":"Weak Accept"},"rationales":[{"reason":"Timing comparison","cited_ids":["Claim 1"]}]}}`
 				case sys == assess:
 					var data struct{ A, B []paperResult }
 					if err := json.Unmarshal([]byte(body), &data); err != nil {
@@ -73,12 +76,15 @@ func TestIndependentAdoption(t *testing.T) {
 						return
 					}
 					comparison++
+					if strings.Contains(body, pair.Transfer.Expected) || strings.Contains(body, "trusted fake answer") {
+						t.Error("generated answer leaked to judge")
+					}
 					if mode == "skipped" {
 						t.Error("unrelated review received credit")
 					}
 					changed := "b"
 					for i, arm := range [][]paperResult{data.A, data.B} {
-						if len(arm) != 2 || arm[0].Verdict == nil || arm[1].Verdict == nil {
+						if len(arm) != 2 || arm[0].Verdict == nil || arm[1].Verdict == nil || !slices.Equal(arm[0].Unassessed, []int{1}) {
 							t.Error("missing judgments")
 							return
 						}
@@ -154,6 +160,7 @@ func TestIndependentAdoption(t *testing.T) {
 			if mode == "shared" || mode == "loss" || mode == "mandatory" {
 				history := Contrasts()[0]
 				history.Required = mode == "mandatory"
+				history.Transfer.Expected = "trusted fake answer"
 				p.Panel = append(p.Panel, history)
 			}
 			cache := Parents{}
@@ -166,6 +173,9 @@ func TestIndependentAdoption(t *testing.T) {
 				want = "deferred"
 			}
 			if mode == "gain" {
+				if !result.Adopted || len(result.Trials[0].Comparison) == 0 {
+					t.Fatal("missing adopted comparison")
+				}
 				repair := ch
 				repair.Instruction += " Recheck hardware."
 				p.Check = &repair
@@ -173,11 +183,35 @@ func TestIndependentAdoption(t *testing.T) {
 				if err != nil || repaired.Saved.Calls != result.Trials[0].Before.Calls || repaired.Saved.Calls == 0 || repaired.Offline.Calls+repaired.Saved.Calls != result.Offline.Calls {
 					t.Fatal(repaired, err)
 				}
+				prior := p.Panel[0]
+				prior.Required = true
+				p.Panel[0].Exception.Input.Lines = append(slices.Clone(prior.Exception.Input.Lines), "The same timing was independently reproduced.")
+				p.Panel.Include(prior)
+				later, err := Compare(t.Context(), t.Context(), v, p, nil, "", client, round, false, nil)
+				if err != nil || !later.Adopted || len(later.Trials) != 2 {
+					t.Fatal(err, later.Decision)
+				}
 			}
 			if err != nil || result.Decision != want || mode == "wrong role" && len(result.Trials) > 0 || mode == "uncertain" && (len(result.Trials) != 2 || result.Saved.Calls != 0) || mode == "mixed" && (!*result.Regression || !*result.Benefit) || mode == "loss" && result.Trials[1].Case != 1 || mode == "skipped" && result.Benefit != nil {
 				t.Fatal(result, err)
 			}
 		})
+	}
+}
+
+func TestRequiredComparisonBudget(t *testing.T) {
+	pair := Contrasts()[1]
+	pair.Required = true
+	ch := harness.Check{CheckManifest: harness.CheckManifest{ID: "control", Kind: "review_principle", Status: "active", Slot: "methodology_design", TargetRoles: []string{"methodology"}, Instruction: "Check matched hardware.", Trigger: harness.Trigger{ClaimTypes: []string{"efficiency_claim"}}, Tests: harness.Pack{Positive: pair.Transfer.Input, Hard: pair.Exception.Input, Clean: harness.Input{Lines: []string{"No latency claim."}}}}}
+	p := Proposal{Plan: capability, Check: &ch, Panel: Bank{pair}}
+	b := review.Budget{Cost: 1, Seconds: 1, Concurrent: 1}
+	p.Plan.Review.Budget = &b
+	c := &llm.Client{}
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now())
+	defer cancel()
+	r, err := Compare(ctx, ctx, seedVersion(t), p, nil, "", c, 0, false, nil)
+	if err != nil || r.Decision != "deferred" || r.Contracts != "inconclusive" || !strings.Contains(r.Reasoning, "attribution") {
+		t.Fatal(err, r.Decision, r.Reasoning)
 	}
 }
 
