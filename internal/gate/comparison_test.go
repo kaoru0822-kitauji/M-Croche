@@ -26,7 +26,7 @@ func TestIndependentAdoption(t *testing.T) {
 	ch := harness.Check{CheckManifest: harness.CheckManifest{ID: "hardware", Kind: "review_principle", Status: "active", Slot: "methodology_design", TargetRoles: []string{"methodology"}, Instruction: "Separate resource changes from method effects.", Trigger: harness.Trigger{ClaimTypes: []string{"efficiency_claim"}}, Tests: harness.Pack{Positive: pair.Transfer.Input, Hard: pair.Exception.Input, Clean: harness.Input{Lines: []string{"No timing claim."}}}}}
 	ch.Tests.Positive.Lines = []string{"Throughput comparison changes memory."}
 	ch.Tests.Hard.Lines = []string{"Memory matched."}
-	for _, mode := range []string{"gain", "reversed", "tie", "uncertain", "wrong role", "skipped", "shared", "mandatory", "loss", "mixed"} {
+	for _, mode := range []string{"gain", "reversed", "tie", "uncertain", "wrong role", "skipped", "shared", "mandatory", "both meet", "only parent", "only candidate", "unknown contract", "loss", "mixed"} {
 		t.Run(mode, func(t *testing.T) {
 			comparison, proofs := 0, 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +50,7 @@ func TestIndependentAdoption(t *testing.T) {
 				case strings.HasPrefix(sys, "Proof reviewer"):
 					proofs++
 					check := "proof unchecked"
-					if mode == "loss" && proofs%2 == 1 || mode == "skipped" && proofs%2 == 0 {
+					if mode == "both meet" || (mode == "loss" || mode == "only parent") && proofs%2 == 1 || (mode == "skipped" || mode == "only candidate") && proofs%2 == 0 {
 						check = "identified the sole proof error"
 					}
 					answer = fmt.Sprintf(`{"findings":[],"support":[],"coverage":[{"status":"completed","check":%q}]}`, check)
@@ -70,7 +70,12 @@ func TestIndependentAdoption(t *testing.T) {
 				case strings.HasPrefix(sys, "You are the L3 Reviewer"):
 					answer = `{"unassessed_claims":[1],"basis":"timing","verdict":{"summary":"Measured time halved","taste":"Limited workload","scores":{"soundness":3,"presentation":3,"originality":3,"significance":2,"overall":6,"confidence":3,"recommendation":"Weak Accept"},"rationales":[{"reason":"Timing comparison","cited_ids":["Claim 1"]}]}}`
 				case sys == assess:
-					var data struct{ A, B []paperResult }
+					var data struct {
+						A, B     []paperResult
+						Required bool
+						Cases    struct{ Role string }
+						Goal     string
+					}
 					if err := json.Unmarshal([]byte(body), &data); err != nil {
 						t.Error(err)
 						return
@@ -83,12 +88,14 @@ func TestIndependentAdoption(t *testing.T) {
 						t.Error("unrelated review received credit")
 					}
 					changed := "b"
+					var proof [2]bool
 					for i, arm := range [][]paperResult{data.A, data.B} {
 						if len(arm) != 2 || arm[0].Verdict == nil || arm[1].Verdict == nil || !slices.Equal(arm[0].Unassessed, []int{1}) {
 							t.Error("missing judgments")
 							return
 						}
 						raw, _ := json.Marshal(arm)
+						proof[i] = strings.Contains(string(raw), "identified the sole proof error")
 						if strings.Contains(string(raw), "confounded") {
 							if !strings.Contains(string(raw), "matched workload") {
 								t.Error("lost exception")
@@ -101,7 +108,13 @@ func TestIndependentAdoption(t *testing.T) {
 					if comparison == 1 && (!strings.Contains(body, "confounded") || strings.Contains(body, pair.Exception.Expected)) {
 						t.Error("missing comparison or leaked constructor solution")
 					}
-					j := Judgment{known(true), known(false), "Catches confound, credits control. Warranted verdict unchanged."}
+					j := Judgment{Benefit: known(true), Regression: known(false), Reasoning: "Catches confound, credits control. Warranted verdict unchanged."}
+					if data.Required {
+						if !strings.Contains(sys, "meets_contract") || strings.Contains(data.Goal, "benefit") {
+							t.Error("conflicting contract instruction", data.Goal)
+						}
+						j.MeetsContract = known(true)
+					}
 					switch mode {
 					case "mixed":
 						j.Regression = known(true)
@@ -110,22 +123,22 @@ func TestIndependentAdoption(t *testing.T) {
 						j.Benefit = known(false)
 					case "uncertain":
 						j.Benefit = nil
-					case "shared", "mandatory", "loss":
-						if comparison == 2 {
-							if strings.Contains(body, "identified the sole proof error") != (mode == "loss") {
-								t.Error("unexpected historical evidence")
-							}
-							j.Benefit = known(false)
-							j.Regression = known(mode == "loss")
-							j.Reasoning = "Both missed the unrelated proof defect."
-							if mode == "loss" {
-								j.Reasoning = "Only the parent caught the invalid proof."
-							}
-						}
 					}
-					other := Judgment{known(false), known(true), "Misses the confound."}
+					other := Judgment{Benefit: known(false), Regression: known(true), Reasoning: "Misses the confound."}
 					both := map[string]Judgment{"a": other, "b": other}
 					both[changed] = j
+					if data.Cases.Role == "proof" {
+						if data.Required != (mode != "loss" && mode != "shared") {
+							t.Error("wrong obligation")
+						}
+						for i, side := range []string{"a", "b"} {
+							x := Judgment{Benefit: known(proof[i] && !proof[1-i]), Regression: known(!proof[i] && proof[1-i]), Reasoning: "Check whether the defect is confined to the extension."}
+							if data.Required && mode != "unknown contract" {
+								x.MeetsContract = known(proof[i])
+							}
+							both[side] = x
+						}
+					}
 					raw, _ := json.Marshal(both)
 					answer = string(raw)
 				default:
@@ -157,9 +170,10 @@ func TestIndependentAdoption(t *testing.T) {
 			if mode == "skipped" {
 				p.Plan.Purpose = Efficiency
 			}
-			if mode == "shared" || mode == "loss" || mode == "mandatory" {
+			switch mode {
+			case "shared", "loss", "mandatory", "both meet", "only candidate", "only parent", "unknown contract":
 				history := Contrasts()[0]
-				history.Required = mode == "mandatory"
+				history.Required = mode != "shared" && mode != "loss"
 				history.Transfer.Expected = "trusted fake answer"
 				p.Panel = append(p.Panel, history)
 			}
@@ -167,10 +181,22 @@ func TestIndependentAdoption(t *testing.T) {
 			result, err := Compare(t.Context(), t.Context(), v, p, nil, "", client, round, false, cache)
 			want := "rejected"
 			switch mode {
-			case "gain", "reversed", "shared":
+			case "gain", "reversed", "shared", "both meet", "only candidate":
 				want = "adopted"
-			case "uncertain", "skipped":
+			case "uncertain", "skipped", "unknown contract":
 				want = "deferred"
+			}
+			if len(p.Panel) > 1 && p.Panel[1].Required {
+				contract := "passed"
+				switch mode {
+				case "mandatory", "only parent":
+					contract = "failed"
+				case "unknown contract":
+					contract = "inconclusive"
+				}
+				if result.Contracts != contract || result.Benefit == nil || !*result.Benefit {
+					t.Fatal(result.Contracts, result.Benefit)
+				}
 			}
 			if mode == "gain" {
 				if !result.Adopted || len(result.Trials[0].Comparison) == 0 {
@@ -227,7 +253,10 @@ func TestBankRetention(t *testing.T) {
 	edit := &harness.Check{CheckManifest: harness.CheckManifest{TargetRoles: []string{"rebuttal"}}}
 	used := map[string]bool{}
 	for n := 1; n <= 20; n++ {
-		panel := bank.Sample(edit)
+		panel, err := bank.Sample(edit, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(panel) != 2 || panel[0].Role != "rebuttal" {
 			t.Fatal(panel)
 		}

@@ -107,9 +107,6 @@ func (m *Memory) add(clean func(string) string, e Experience) {
 	*m = append(*m, e)
 }
 
-// Redact the review rubric, leaving the scientific measurements intact.
-var rubric = regexp.MustCompile(`(?i)\b(?:strong|weak) (?:accept|reject)\b|\b(?:overall|soundness|presentation|originality|significance|confidence|score:)\s*[:=]?\s*\d+(?:/\d+)?\b`)
-
 func Lessons(a review.Artifact, p paper.Bundle) Memory {
 	clean := redact(p, a.PriorIDs...)
 	var out Memory
@@ -192,7 +189,6 @@ func Lessons(a review.Artifact, p paper.Bundle) Memory {
 			e.Resolution = "synthesis_failed"
 			e.Evidence = "No review judgment was returned."
 		}
-		e.Evidence = rubric.ReplaceAllString(e.Evidence, "[redacted]")
 		var missing []string
 		for _, id := range a.Unassessed {
 			missing = append(missing, fmt.Sprintf("Claim %d: %s", id, a.Claims[id-1].Statement))
@@ -224,8 +220,8 @@ type Challenge struct {
 }
 
 var construct = `Independently construct a withheld transfer and close valid exception from the diagnosis. Choose the role responsible for the decisive check. For judgment_correction compare conclusions from matched evidence at l3 or use rebuttal for a response. ` + review.RoleBrief() + `
-Use a new domain for transfer. For supplied expert cases instead preserve the given observations and contrast. Include enough primary evidence to assess the precise defect, what survives and why the exception matters. No local paths or external tools.
-Return only one JSON object in this form:
+If an existing pair exercises the same reasoning and close valid exception for that role, return only its zero-based index in the JSON field "reuse". A shared topic is insufficient. Otherwise construct a pair in a new domain, preserving the observations and contrast of any supplied expert cases. Include enough primary evidence to assess the precise defect, what survives and why the exception matters. No local paths or external tools.
+For a new pair return only one JSON object in this form:
 {"role":"...","transfer":{"input":{"paper_lines":["..."],"claim_types":["..."],"attachments":[]},"expected":"reasoning and consequences"},"exception":{"input":{"paper_lines":["..."],"claim_types":["..."],"attachments":[]},"expected":"why the objection fails"}}
 Use a common claim type from ` + review.ClaimTypes + `. Supply the manuscript and expected reasoning on both sides.
 For executable checks include synthetic attachments with name and text, and category and 1-based line on the case. For literature include title on each case and shared top-level as_of and sources with id, title, pub_date and text.
@@ -234,12 +230,13 @@ For rebuttal both transfer and exception have this form: {"concern":"specific or
 // A malformed independent case leaves the proposal untested.
 var ErrChallenge = errors.New("invalid independent test")
 
-func Construct(ctx context.Context, c *llm.Client, diagnosis Experience, expert *harness.Pack, usage *llm.Usage) (Challenge, error) {
+func Construct(ctx context.Context, c *llm.Client, diagnosis Experience, expert *harness.Pack, existing []Challenge, usage *llm.Usage) (Challenge, error) {
 	var pair Challenge
 	raw, err := json.Marshal(struct {
 		Experience
-		Expert *harness.Pack `json:"expert_cases,omitempty"`
-	}{diagnosis, expert})
+		Expert   *harness.Pack `json:"expert_cases,omitempty"`
+		Existing []Challenge   `json:"existing,omitempty"`
+	}{diagnosis, expert, existing})
 	if err != nil {
 		return pair, err
 	}
@@ -247,9 +244,21 @@ func Construct(ctx context.Context, c *llm.Client, diagnosis Experience, expert 
 	if err != nil {
 		return pair, err
 	}
-	if err := llm.Decode(reply.Content, &pair); err != nil {
+	var answer struct {
+		Challenge
+		Reuse *int `json:"reuse"`
+	}
+	if err := llm.Decode(reply.Content, &answer); err != nil {
 		return pair, fmt.Errorf("%w: %v", ErrChallenge, err)
 	}
+	if answer.Reuse != nil {
+		i := *answer.Reuse
+		if i < 0 || i >= len(existing) {
+			return pair, fmt.Errorf("%w: unknown pair %d", ErrChallenge, i)
+		}
+		return existing[i], nil
+	}
+	pair = answer.Challenge
 	if !slices.Contains([]string{"lead", "l3", "proof", "methodology", "code", "literature", "rebuttal"}, pair.Role) {
 		return pair, fmt.Errorf("%w: unknown role", ErrChallenge)
 	}

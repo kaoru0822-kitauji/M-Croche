@@ -673,8 +673,11 @@ func TestInheritedPanel(t *testing.T) {
 		x.Transfer.Input.Lines = []string{fmt.Sprint(i)}
 		s.Bank.Retain(x)
 	}
-	panel := s.Bank.Sample(&harness.Check{})
-	if len(panel) != 2 || !panel[0].Required || !panel[1].Required || reflect.DeepEqual(panel[0].Exception.Input, panel[1].Exception.Input) {
+	panel, err := s.Bank.Sample(&harness.Check{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(panel) != 4 || !panel[0].Required || !panel[1].Required || reflect.DeepEqual(panel[0].Exception.Input, panel[1].Exception.Input) {
 		t.Fatal(panel)
 	}
 }
@@ -738,5 +741,68 @@ func TestIndependentRetrievalQuery(t *testing.T) {
 	}
 	if result.Decision != "rejected" || !reflect.DeepEqual(result.Trials[0].Selected, [][]string{{"c"}, {"c"}}) {
 		t.Fatal(result)
+	}
+}
+
+func TestRepresentativeHistory(t *testing.T) {
+	pairs := gate.Contrasts()
+	first := pairs[1]
+	first.Required = true
+	second := first
+	second.Exception.Input.Lines = []string{"Doubling processors explains the benefit. We report only wall time, without attributing a gain to the algorithm."}
+	loss := first
+	loss.Required = false
+	loss.Serious = true
+	loss.Transfer.Input.Lines = []string{"A cached warm start was compared with a cold baseline."}
+	s := State{Bank: gate.Bank{first, second, loss, pairs[0], pairs[2]}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+			t.Error(err)
+			return
+		}
+		answer := `{"opportunity":"capability_gap","purpose":"improve_capability","kind":"review_principle","target_roles":["methodology"],"trigger":{"claim_types":["efficiency_claim"]},"diagnosis":"attribute speedup only at fixed resources, preserving matched comparisons"}`
+		if q.Messages[0].Content != evolve.Prompt {
+			var data struct{ Existing []evolve.Challenge }
+			if err := json.Unmarshal([]byte(q.Messages[1].Content), &data); err != nil || len(data.Existing) != 2 {
+				t.Error("missing withheld contrasts", err)
+			}
+			answer = `{"reuse":0}`
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	}))
+	defer server.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MCROCHE_API_BASE", server.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
+	c, err := llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepare := func(p *proposal) error {
+		return s.prepare(t.Context(), Config{Evolver: c}, harness.Version{Prompts: map[string]string{"evolver": evolve.Prompt}}, evolve.Feedback{}, nil, "", proposal{}, p)
+	}
+	seen := map[string]bool{}
+	for round := 1; round <= 40; round++ {
+		var p proposal
+		if err := prepare(&p); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Panel) != 4 || !p.Panel[0].Required || !p.Panel[1].Required || !p.Panel[2].Serious || !reflect.DeepEqual(p.Panel[1].Exception, second.Exception) {
+			t.Fatal(round, p.Panel)
+		}
+		seen[p.Panel[3].Role] = true
+		s.Bank.Record(p.Panel, []gate.Trial{{Case: 0}, {Case: 1}, {Case: 2}, {Case: 3}}, round)
+	}
+	if !seen["proof"] || !seen["rebuttal"] || len(s.Bank) != 5 {
+		t.Fatal(seen, len(s.Bank))
+	}
+	for i := len(s.Bank); i <= harness.AnchorCount+3; i++ {
+		x := first
+		x.Exception.Input.Lines = []string{fmt.Sprint(i)}
+		s.Bank.Retain(x)
+	}
+	if _, err := s.Bank.Sample(&harness.Check{}, nil); !errors.Is(err, evolve.ErrChallenge) || !strings.Contains(err.Error(), "attribution") {
+		t.Fatal(err)
 	}
 }

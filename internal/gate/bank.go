@@ -2,6 +2,7 @@ package gate
 
 import (
 	"cmp"
+	"fmt"
 	"reflect"
 	"slices"
 
@@ -65,20 +66,23 @@ func (b *Bank) Include(t Test) {
 	*b = append(*b, t)
 }
 
+// Count the target against the same capacity it would need after adoption.
 // Prefer a related loss and rotate a second, least-recently-used case.
 // Usage advances only when the case actually reaches replay.
-func (b Bank) Sample(check *harness.Check) []Test {
-	var required, candidates Bank
-	for _, t := range b {
+func (b Bank) Sample(check *harness.Check, panel Bank) (Bank, error) {
+	var candidates Bank
+	for i, t := range b {
 		if t.Required {
-			required = append(required, t)
-		} else {
+			panel.Include(t)
+			if len(panel) > harness.AnchorCount {
+				return nil, fmt.Errorf("%w: no room for mandatory bank entry %d (%s, %s)", evolve.ErrChallenge, i, t.Role, t.Capability)
+			}
+		} else if !slices.ContainsFunc(panel, t.same) {
 			candidates = append(candidates, t)
 		}
 	}
-	// A distinct obligation takes priority over rotating another sample.
-	if len(required) >= 2 {
-		return required
+	if len(panel) == harness.AnchorCount || len(candidates) == 0 {
+		return panel, nil
 	}
 	slices.SortStableFunc(candidates, func(a, b Test) int {
 		if a.Matches(check) != b.Matches(check) {
@@ -95,14 +99,12 @@ func (b Bank) Sample(check *harness.Check) []Test {
 		}
 		return cmp.Compare(a.LastUsed, b.LastUsed)
 	})
-	if len(candidates) < 2 {
-		return append(required, candidates...)
-	}
-	if len(required) > 0 {
-		return append(required, candidates[0])
+	panel = append(panel, candidates[0])
+	if len(candidates) == 1 || len(panel) == harness.AnchorCount {
+		return panel, nil
 	}
 	i := slices.MinFunc(candidates[1:], func(a, b Test) int { return cmp.Compare(a.LastUsed, b.LastUsed) })
-	return []Test{candidates[0], i}
+	return append(panel, i), nil
 }
 
 // These are gate manuscripts. Expected stays in the test bank.

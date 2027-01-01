@@ -82,7 +82,7 @@ func TestIndependentTransferDiagnosis(t *testing.T) {
 		t.Fatal(err)
 	}
 	var usage llm.Usage
-	bank, err := Construct(t.Context(), c, lessons[0], nil, &usage)
+	bank, err := Construct(t.Context(), c, lessons[0], nil, nil, &usage)
 	if err != nil || bank.Exception.Expected != "valid longitudinal design" {
 		t.Fatal(bank, err)
 	}
@@ -124,7 +124,7 @@ func TestMemoryPreservesExceptions(t *testing.T) {
 
 func TestProvisionalDecision(t *testing.T) {
 	p := paper.Bundle{ID: "case-id", Authors: []string{"Ada Wong"}}
-	a := review.Artifact{Claims: review.ClaimMap{{Statement: "inference requires the bound"}, {Statement: "extra timing result"}}, Verification: []review.Decision{{Claim: "missing data", Outcome: "unresolved"}}, Basis: "Ada Wong case-id. No bound on variance. Overall: 4. labels: negative", Unassessed: []int{1}, SynthesisError: review.ErrWithheld.Error()}
+	a := review.Artifact{Claims: review.ClaimMap{{Statement: "inference requires the bound"}, {Statement: "extra timing result"}}, Verification: []review.Decision{{Claim: "missing data", Outcome: "unresolved"}}, Basis: "Ada Wong case-id. No bound on variance. labels: negative", Unassessed: []int{1}, SynthesisError: review.ErrWithheld.Error()}
 	central := Lessons(a, p)
 	a.Basis = "No timing data for the appendix."
 	a.Unassessed = []int{2}
@@ -136,8 +136,15 @@ func TestProvisionalDecision(t *testing.T) {
 	if central[0] != side[0] || central[0] != failed[0] || central[1].Resolution != "withheld" || !strings.Contains(central[1].Evidence, "No bound") || !strings.Contains(central[1].Consequence, "requires the bound") || !strings.Contains(side[1].Evidence, "timing") || !strings.Contains(side[1].Consequence, "extra timing") || failed[1].Resolution != "synthesis_failed" {
 		t.Fatal(central, side, failed)
 	}
-	raw := fmt.Sprint(central, failed)
-	for _, s := range []string{"case-id", "Ada Wong", "negative", "4", "private transport"} {
+	const measurement = "overall 95.2% accuracy (95% CI 91.4–97.8) did not replicate in 3/5 cohorts."
+	a.Synthesis = &review.Synthesis{Summary: measurement, Scores: review.Scores{Overall: 4, Recommendation: "Weak Reject"}}
+	a.SynthesisError = ""
+	payload, err := json.Marshal(Feedback{Events: slices.Concat(central, failed, Lessons(a, p))})
+	raw := string(payload)
+	if err != nil || !strings.Contains(raw, measurement) {
+		t.Fatal(err, raw)
+	}
+	for _, s := range []string{"case-id", "Ada Wong", "negative", "Weak Reject", `"overall"`, "private transport"} {
 		if strings.Contains(raw, s) {
 			t.Fatal(raw)
 		}

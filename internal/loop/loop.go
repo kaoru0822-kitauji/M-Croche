@@ -552,13 +552,19 @@ func (s *State) prepare(ctx context.Context, c Config, v harness.Version, summar
 	if audit != nil && len(audit.Tests.Positive.Lines) > 0 {
 		expert = &audit.Tests
 	}
-	pair, err := evolve.Construct(ctx, c.Evolver, evolve.Experience{Source: "diagnosis", Resolution: p.Opportunity, Observation: p.Check.Diagnosis}, expert, &p.Usage)
+	var existing []evolve.Challenge
+	for _, t := range s.Bank {
+		if expert == nil && t.Required && t.Matches(p.Check) {
+			existing = append(existing, t.Challenge)
+		}
+	}
+	pair, err := evolve.Construct(ctx, c.Evolver, evolve.Experience{Source: "diagnosis", Resolution: p.Opportunity, Observation: p.Check.Diagnosis}, expert, existing, &p.Usage)
 	if err != nil {
 		return err
 	}
-	p.Panel = gate.Bank{{Challenge: pair, Capability: p.Check.Slot}}
-	for _, t := range s.Bank.Sample(p.Check) {
-		p.Panel.Include(t)
+	p.Panel, err = s.Bank.Sample(p.Check, gate.Bank{{Challenge: pair, Capability: p.Check.Slot}})
+	if err != nil {
+		return err
 	}
 	for _, contrast := range gate.Contrasts() {
 		if contrast.Role == pair.Role || pair.Role == "lead" || pair.Role == "l3" {
