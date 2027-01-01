@@ -538,3 +538,38 @@ func TestDelayedCorrectionAgainstActiveParent(t *testing.T) {
 		t.Fatal(err, r, s)
 	}
 }
+
+func TestMaintenancePanelRoleAlignmentAndEmptyBank(t *testing.T) {
+	contrasts := gate.Contrasts()
+	proofCase, methCase := contrasts[0], contrasts[1]
+	proofCase.Serious = true
+	s := State{Bank: gate.Bank{proofCase, methCase}}
+
+	// Active maintenance on a methodology principle must lead with a matching
+	// methodology test even when a serious proof case comes first in the bank.
+	activeEdit := &harness.Check{CheckManifest: harness.CheckManifest{
+		ID:          "speedup-control",
+		Kind:        "review_principle",
+		Status:      "active",
+		Slot:        "methodology_design",
+		TargetRoles: []string{"methodology"},
+		Trigger:     harness.Trigger{ClaimTypes: []string{"efficiency_claim"}},
+	}}
+	panel, err := s.maintenancePanel(t.Context(), Config{}, activeEdit, nil, &llm.Usage{})
+	if err != nil || len(panel) != 2 || panel[0].Role != "methodology" || panel[1].Role != "proof" {
+		t.Fatalf("unexpected active maintenance panel: %+v err=%v", panel, err)
+	}
+
+	// Retiring a rule with an empty bank still gets matching contrast cases.
+	empty := State{}
+	retired := &harness.Check{CheckManifest: harness.CheckManifest{
+		ID:          "old-rule",
+		Kind:        "review_principle",
+		Status:      "retired",
+		TargetRoles: []string{"methodology"},
+	}}
+	panel, err = empty.maintenancePanel(t.Context(), Config{}, retired, nil, &llm.Usage{})
+	if err != nil || len(panel) != 1 || panel[0].Role != "methodology" {
+		t.Fatalf("unexpected retired maintenance panel: %+v err=%v", panel, err)
+	}
+}

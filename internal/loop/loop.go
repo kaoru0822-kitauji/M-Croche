@@ -440,12 +440,20 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 								return err
 							}
 							p.Panel = []gate.Test{{Challenge: pair, Capability: p.Check.Slot}}
+							p.Panel = append(p.Panel, s.Bank.Sample(s.Round)...)
+						} else {
+							var err error
+							p.Panel, err = s.maintenancePanel(ctx, c, edit, diagnosis, &p.Usage)
+							if err != nil {
+								return err
+							}
 						}
-						p.Panel = append(p.Panel, s.Bank.Sample(s.Round)...)
 						if len(p.Panel) > 0 {
 							for _, contrast := range gate.Contrasts() {
 								if contrast.Role == p.Panel[0].Role || p.Panel[0].Role == "lead" || p.Panel[0].Role == "l3" {
-									p.Panel = append(p.Panel, contrast)
+									if !slices.ContainsFunc(p.Panel, func(x gate.Test) bool { return reflect.DeepEqual(x.Challenge, contrast.Challenge) }) {
+										p.Panel = append(p.Panel, contrast)
+									}
 								}
 							}
 						}
@@ -559,4 +567,54 @@ func developmentCases(original, repair harness.Pack) harness.Pack {
 		return next
 	}
 	return harness.Pack{Positive: keep(original.Positive, repair.Positive), Hard: keep(original.Hard, repair.Hard), Clean: keep(original.Clean, repair.Clean)}
+}
+
+func matchesEdit(edit *harness.Check, t gate.Test) bool {
+	switch edit.Kind {
+	case "review_principle":
+		return slices.Contains(edit.TargetRoles, t.Role) && (t.Role == "lead" || edit.Trigger.Matches(t.Transfer.Input))
+	case "deterministic_code":
+		return t.Capability == edit.Slot && t.Transfer.Line > 0 && t.Transfer.Category != ""
+	default:
+		return true
+	}
+}
+
+func (s *State) maintenancePanel(ctx context.Context, c Config, edit *harness.Check, diagnosis []review.Friction, usage *llm.Usage) ([]gate.Test, error) {
+	sampled := s.Bank.Sample(s.Round)
+	var panel []gate.Test
+	addUnique := func(t gate.Test) {
+		if !slices.ContainsFunc(panel, func(x gate.Test) bool { return reflect.DeepEqual(x.Challenge, t.Challenge) }) {
+			panel = append(panel, t)
+		}
+	}
+	if edit.Status == "active" {
+		for _, t := range s.Bank {
+			if matchesEdit(edit, t) {
+				addUnique(t)
+				break
+			}
+		}
+		if len(panel) == 0 && c.Evolver != nil {
+			if len(diagnosis) == 0 {
+				diagnosis = evolve.Sanitize([]review.Friction{{Kind: "maintenance", Summary: edit.ID + " " + edit.Instruction}})
+			}
+			pair, err := evolve.Construct(ctx, c.Evolver, diagnosis, usage)
+			if err != nil {
+				return nil, err
+			}
+			addUnique(gate.Test{Challenge: pair, Capability: edit.Slot})
+		}
+	}
+	for _, t := range sampled {
+		addUnique(t)
+	}
+	if edit.Status != "active" && len(panel) == 0 {
+		for _, contrast := range gate.Contrasts() {
+			if len(edit.TargetRoles) == 0 || slices.Contains(edit.TargetRoles, contrast.Role) || slices.Contains(edit.TargetRoles, "lead") || slices.Contains(edit.TargetRoles, "l3") {
+				addUnique(contrast)
+			}
+		}
+	}
+	return panel, nil
 }
