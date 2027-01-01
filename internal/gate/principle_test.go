@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Mila/M-Croche/internal/evolve"
 	"github.com/Mila/M-Croche/internal/harness"
 )
 
@@ -48,10 +47,5 @@ func TestPrincipleLifecycle(t *testing.T) {
 	other.Replaces = []string{c.ID}
 	if err := full.Next(other).CheckSlots(); err != nil {
 		t.Fatal(err)
-	}
-	for _, s := range []harness.Stats{{Skipped: harness.AnchorCount}, {Triggers: 1, FalseAlarms: 1}} {
-		if retired := evolve.Maintenance(next, map[string]harness.Stats{c.ID: s}, nil); retired == nil || retired.Status != "retired" {
-			t.Fatal(retired)
-		}
 	}
 }

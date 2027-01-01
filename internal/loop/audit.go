@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/Mila/M-Croche/internal/evolve"
 	"github.com/Mila/M-Croche/internal/graph"
 	"github.com/Mila/M-Croche/internal/harness"
 	"github.com/Mila/M-Croche/internal/review"
@@ -31,7 +30,6 @@ func QueueAudit(root, path string) error {
 	if err := store.Read(path, &a); err != nil {
 		return err
 	}
-	a.Events = evolve.Sanitize(a.Events)
 	if len(a.Events) == 0 && len(a.Overturned) == 0 && a.Revision == nil {
 		return errors.New("missing expert correction")
 	}
@@ -86,17 +84,8 @@ func (s *State) drain(ctx context.Context, c Config, g *graph.Graph) error {
 }
 
 func (s *State) audit(ctx context.Context, c Config, g *graph.Graph, a AuditInput) error {
-	if s.Frozen || s.Ungated || s.HarnessOnly && a.Revision != nil || s.GraphOnly && (a.Revision == nil || len(a.Overturned) > 0) {
+	if s.Frozen || s.Ungated || s.HarnessOnly && a.Revision != nil || s.GraphOnly && len(a.Overturned) > 0 {
 		return errors.New("correction incompatible with stream controls")
-	}
-	v, err := harness.Load(c.Root, s.Active)
-	if err != nil {
-		return err
-	}
-	if a.Revision != nil {
-		if err := s.update(ctx, c, g, v, s.AsOf, a.Revision, nil, &a); err != nil {
-			return err
-		}
 	}
 	for _, id := range a.Overturned {
 		stats, ok := s.Ledger[id]
@@ -105,28 +94,9 @@ func (s *State) audit(ctx context.Context, c Config, g *graph.Graph, a AuditInpu
 		}
 		stats.FalseAlarms++
 		s.Ledger[id] = stats
-		edit := evolve.Maintenance(v, map[string]harness.Stats{id: stats}, nil)
-		if edit == nil {
-			return errors.New("overturned check not eligible for maintenance")
-		}
-		if err := s.update(ctx, c, nil, v, "", nil, edit, &a); err != nil {
-			return err
-		}
-		if s.Active == v.Name {
-			continue
-		}
-		v, err = harness.Load(c.Root, s.Active)
-		if err != nil {
-			return err
-		}
 	}
-	if len(a.Events) > 0 && a.Revision == nil {
-		if err := s.update(ctx, c, nil, v, "", nil, nil, &a); err != nil {
-			return err
-		}
-	}
-	if len(a.Events) > 0 {
-		s.Memory.Retain(a.Events...)
+	if err := s.update(ctx, c, g, nil, &a); err != nil {
+		return err
 	}
 	return store.JSON(filepath.Join(c.Root, "check_ledger.json"), s.Ledger)
 }

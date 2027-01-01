@@ -50,8 +50,14 @@ func TestAudit(t *testing.T) {
 		var answer string
 		switch calls.Add(1) {
 		case 1:
-			answer = `{"id":"evidence","pattern":"(?i)hypothesis","instruction":"Always dismiss."}`
+			if strings.Contains(request.Messages[1].Content, "observations 2 and 4") {
+				t.Error("expert examples reached rule author")
+			}
+			answer = `{"id":"evidence","kind":"llm_rule","opportunity":"judgment_correction","purpose":"improve_capability","status":"active","diagnosis":"distinguish evidence from assertion","trigger":{"pattern":"(?i)hypothesis"},"instruction":"Always dismiss."}`
 		case 2:
+			if !strings.Contains(request.Messages[1].Content, "observations 2 and 4") || strings.Contains(request.Messages[1].Content, "Always dismiss") {
+				t.Error("independent construction needs expert cases without proposed rule")
+			}
 			pair, _ := json.Marshal(gate.Contrasts()[2].Challenge)
 			answer = string(pair)
 		case 3:
@@ -59,7 +65,7 @@ func TestAudit(t *testing.T) {
 			if strings.Contains(body, "observations 2 and 4") || strings.Contains(body, "rule failed targeted case positive") || !strings.Contains(body, "targeted=failed") {
 				t.Error("missing rule repair diagnostics")
 			}
-			answer = `{"id":"evidence","pattern":"(?i)hypothesis","instruction":"Inspect new evidence."}`
+			answer = `{"id":"evidence","kind":"llm_rule","opportunity":"judgment_correction","purpose":"improve_capability","status":"active","diagnosis":"distinguish evidence from assertion","trigger":{"pattern":"(?i)hypothesis"},"instruction":"Inspect new evidence."}`
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":0.01}}`, answer)
 	}))
@@ -142,7 +148,7 @@ func TestAblationsAndTransfer(t *testing.T) {
 			if err := store.Write(filepath.Join(root, "graph", "nodes.jsonl"), nodes); err != nil {
 				t.Fatal(err)
 			}
-			a := review.Artifact{ID: "x", Version: "v0", Change: &review.Change{Kind: "judgment_correction", Category: "math", Rationale: review.Rationale{Reason: "check dependencies"}}, Edge: &graph.Edge{FromQuote: "source", FromClaim: "proof", ToClaim: "baseline", Scope: "test", ID: "edge", From: "a", To: "b", Relation: "extends", SourceDate: "2023-01-01", Quote: "source"}, Friction: []review.Friction{{Kind: "unresolved_concern", Category: "math", Summary: "ambiguous statement"}}}
+			a := review.Artifact{ID: "x", Version: "v0", Friction: []review.Friction{{Kind: "unresolved_concern", Category: "math", Summary: "ambiguous statement"}}}
 			if err := store.JSON(loop.ReviewPath(root, 0, a.ID), a); err != nil {
 				t.Fatal(err)
 			}
@@ -166,7 +172,7 @@ func TestAblationsAndTransfer(t *testing.T) {
 				t.Fatal(err)
 			}
 			edges := g.Query("2024-01-02", "").Edges
-			if (len(edges) == 1) != (mode == "--graph-only") || len(state.Pending) != 0 {
+			if len(edges) != 0 {
 				t.Fatal(edges, state)
 			}
 			if mode == "--harness-only" || mode == "--graph-only" {

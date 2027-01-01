@@ -40,7 +40,6 @@ type Options struct {
 }
 
 type Artifact struct {
-	Change        *Change             `json:"change,omitempty"`
 	Uses          map[string][]string `json:"evidence_uses,omitempty"`
 	Plan          []Assignment        `json:"plan,omitempty"`
 	auditors      []specialty

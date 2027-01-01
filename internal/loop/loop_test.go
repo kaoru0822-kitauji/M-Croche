@@ -109,7 +109,7 @@ func TestResume(t *testing.T) {
 	if err := store.Read(path, &after); err != nil {
 		t.Fatal(err)
 	}
-	if len(after.Memory) != 2 || len(after.Pending) != 0 || after.Offline.Calls != 0 || calls.Load() != interrupted+6 || after.Online.Prompt != 132 || len(after.Completed) != 2 {
+	if len(after.Memory) == 0 || after.Through != 2 || after.Offline.Calls != 1 || calls.Load() != interrupted+7 || after.Online.Prompt != 132 || len(after.Completed) != 2 {
 		t.Fatalf("replayed work: %d calls %+v", calls.Load(), after)
 	}
 }
@@ -124,7 +124,7 @@ func TestEvaluatorIsolation(t *testing.T) {
 	}
 }
 
-func TestResumeBetweenUpdates(t *testing.T) {
+func TestResumeBeforeBlockDecision(t *testing.T) {
 	root := t.TempDir()
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +133,7 @@ func TestResumeBetweenUpdates(t *testing.T) {
 			w.WriteHeader(403)
 			return
 		}
-		if n >= 5 {
+		if n == 5 {
 			body, err := io.ReadAll(r.Body)
 			if err != nil || strings.Contains(string(body), "TypeError: invalid argument") || !strings.Contains(string(body), "targeted=failed") {
 				t.Errorf("unexpected disclosure or missing summary in repair request %d: %v", n, err)
@@ -145,7 +145,8 @@ func TestResumeBetweenUpdates(t *testing.T) {
 			return
 		}
 		seed := checks[0]
-		body, err := json.Marshal(seed.CheckManifest)
+		seed.Purpose = gate.Capability
+		body, err := json.Marshal(evolve.Choice{CheckManifest: seed.CheckManifest, Opportunity: "capability_gap"})
 		if err != nil {
 			t.Error(err)
 			return
@@ -176,87 +177,32 @@ func TestResumeBetweenUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := Config{Root: root, Block: 1, Reviewer: client, Evolver: client}
-	a := review.Artifact{ID: "x", Version: "v0", Online: llm.Usage{Calls: 1}, Edge: &graph.Edge{ID: "unknown"}, Change: &review.Change{Kind: "capability_gap", Category: "math", Rationale: review.Rationale{Reason: "check omitted proof assumptions"}}, Friction: []review.Friction{{Kind: "tool_failure", Category: "verification", Summary: "missing evidence"}, {Kind: "unresolved_concern", Category: "math", Summary: "missing proof"}}}
+	a := review.Artifact{ID: "x", Version: "v0", Online: llm.Usage{Calls: 1}, Friction: []review.Friction{{Kind: "tool_failure", Category: "verification", Summary: "missing evidence"}, {Kind: "unresolved_concern", Category: "math", Summary: "missing proof"}}}
 	if err := store.JSON(ReviewPath(root, 0, "x"), a); err != nil {
 		t.Fatal(err)
 	}
 	papers := []paper.Bundle{{ID: "x", Date: "2025-02-01"}}
 	if err := Run(t.Context(), cfg, papers); err == nil {
-		t.Fatal("expected interruption in second update")
+		t.Fatal("expected interruption in block decision")
 	}
 	var state State
 	path := filepath.Join(root, "state.json")
-	if err := store.Read(path, &state); err != nil || state.Round != 1 || len(state.Pending) != 1 {
+	if err := store.Read(path, &state); err != nil || state.Round != 0 || !state.ready() {
 		t.Fatalf("lost checkpoint %+v %v", state, err)
 	}
 	var feedback evolve.Feedback
-	if err := store.Read(filepath.Join(root, "evolve", "round-1", "sanitized_input.json"), &feedback); err != nil || len(feedback.Events) != 0 {
-		t.Fatal("unrelated friction in edge round", err)
+	if err := store.Read(filepath.Join(root, "evolve", "round-1", "sanitized_input.json"), &feedback); err != nil || len(feedback.Events) != 1 {
+		t.Fatal("lost block experience", err)
 	}
 	if err := Run(t.Context(), cfg, papers); err != nil {
 		t.Fatal(err)
 	}
 	var generated proposal
-	if err := store.Read(filepath.Join(root, "evolve", "round-2", "proposal.json"), &generated); err != nil || generated.Check == nil || generated.Check.Kind != "deterministic_code" || !strings.Contains(generated.Check.Files["run.py"], "TypeError") {
+	if err := store.Read(filepath.Join(root, "evolve", "round-1", "proposal.json"), &generated); err != nil || generated.Check == nil || generated.Check.Kind != "deterministic_code" || !strings.Contains(generated.Check.Files["run.py"], "TypeError") {
 		t.Fatal("expected executable plugin", err)
 	}
-	if err := store.Read(path, &state); err != nil || len(state.Memory) < 2 || state.Round != 2 || len(state.Pending) != 0 || state.Offline.USD != 1.25 || state.Online.Calls != 1 {
+	if err := store.Read(path, &state); err != nil || len(state.Memory) < 2 || state.Round != 1 || state.Through != 1 || state.Offline.USD != 1.25 || state.Online.Calls != 1 {
 		t.Fatalf("resumed %+v %v", state, err)
-	}
-}
-
-func TestRejectedMaintenanceSurvivesResume(t *testing.T) {
-	root := t.TempDir()
-	checks, err := v0.Checks()
-	if err != nil {
-		t.Fatal(err)
-	}
-	v := harness.Version{Name: "v0"}
-	s := State{Active: v.Name, Block: 1, Ledger: map[string]harness.Stats{}}
-	for _, c := range checks {
-		if c.ID == "paperconan" || c.ID == "rngdetect" {
-			c.RequiredLines = 1000 // Narrowing would now skip the positive case.
-			v.Checks = append(v.Checks, c)
-			s.Ledger[c.ID] = harness.Stats{Triggers: 2}
-		}
-	}
-	if err := v.Publish(root, s.Ledger); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []int{1, 2, 2} {
-		if err := s.flush(t.Context(), Config{Root: root}, nil, ""); err != nil {
-			t.Fatal(err)
-		}
-		s = State{}
-		if err := store.Read(filepath.Join(root, "state.json"), &s); err != nil {
-			t.Fatal(err)
-		}
-		if s.Active != "v0" || s.Round != want || len(s.RejectedMaintenance) != want {
-			t.Fatalf("expected %d distinct rejections, got %+v", want, s)
-		}
-	}
-}
-
-func TestToolFailureWaitsForScientificDiagnostic(t *testing.T) {
-	root := t.TempDir()
-	cfg := Config{Root: root, Block: 1, Evolver: &llm.Client{}}
-	a := review.Artifact{ID: "x", Version: "v0", Friction: []review.Friction{{Kind: "tool_failure", Category: "verification", Summary: "unavailable attachment"}}}
-	if err := store.JSON(ReviewPath(root, 0, a.ID), a); err != nil {
-		t.Fatal(err)
-	}
-	if err := Run(t.Context(), cfg, []paper.Bundle{{ID: a.ID}}); err != nil {
-		t.Fatal(err)
-	}
-	var s State
-	if err := store.Read(filepath.Join(root, "state.json"), &s); err != nil {
-		t.Fatal(err)
-	}
-	if s.Round != 0 || len(s.Pending) != 0 || len(s.Memory) != 1 || s.Memory[0] != a.Friction[0] {
-		t.Fatal(s)
-	}
-	s.Pending = append(s.Pending, review.Friction{Kind: "judgment_correction", Category: "citation"})
-	if !s.ready() {
-		t.Fatal("mixed block never becomes actionable")
 	}
 }
 
@@ -285,10 +231,16 @@ func TestFastRuleRepair(t *testing.T) {
 			pair, _ := json.Marshal(gate.Contrasts()[0].Challenge)
 			answer = string(pair)
 		case 1, 3:
+			if !strings.Contains(string(raw), "proof uses unstated assumption") {
+				t.Error("missing verified experience")
+			}
 			if n == 3 && (!strings.Contains(string(raw), "targeted=failed") || !strings.Contains(string(raw), "proof-scope") || strings.Contains(string(raw), "calibration experiment")) {
 				t.Error("missing repair detail")
 			}
-			answer = `{"id":"proof-scope","kind":"llm_rule","status":"active","instruction":"Compare proof assumptions with the statement.","trigger":{"pattern":"other"},"timeout_sec":5,"tests":{"positive":{"paper_lines":["proof assumes an unstated bound"]},"hard_negative":{"paper_lines":["proof uses an explicit bound"]},"clean_negative":{"paper_lines":["descriptive study"]}}}`
+			answer = `{"opportunity":"capability_gap","purpose":"improve_capability","diagnosis":"proof scope","id":"proof-scope","kind":"llm_rule","status":"active","instruction":"Compare proof assumptions with the statement.","trigger":{"pattern":"other"},"timeout_sec":5,"tests":{"positive":{"paper_lines":["proof assumes an unstated bound"]},"hard_negative":{"paper_lines":["proof uses an explicit bound"]},"clean_negative":{"paper_lines":["descriptive study"]}}}`
+			if n == 3 {
+				answer = strings.Replace(answer, "proof scope", "different goal", 1)
+			}
 		default:
 			t.Errorf("extra call %d", n)
 		}
@@ -303,7 +255,7 @@ func TestFastRuleRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	a := review.Artifact{ID: "x", Version: "v0", Change: &review.Change{Kind: "capability_gap", Category: "math", Rationale: review.Rationale{Reason: "check the proof scope"}}, Friction: []review.Friction{{Kind: "expensive_discovery", Category: "math", Summary: "proof uses unstated assumption"}}}
+	a := review.Artifact{ID: "x", Version: "v0", Verification: []review.Decision{{Claim: "proof uses unstated assumption", Outcome: "verified", Reason: "step divides by a quantity that can vanish"}}}
 	if err := store.JSON(ReviewPath(root, 0, a.ID), a); err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +278,7 @@ func TestFastRuleRepair(t *testing.T) {
 		}
 		if retry == 0 {
 			original = p
-		} else if !reflect.DeepEqual(original.Panel, p.Panel) || !reflect.DeepEqual(original.Plan, p.Plan) || !reflect.DeepEqual(original.Check.Tests, p.Check.Tests) {
+		} else if original.Check.Diagnosis != p.Check.Diagnosis || !reflect.DeepEqual(original.Panel, p.Panel) || !reflect.DeepEqual(original.Plan, p.Plan) || !reflect.DeepEqual(original.Check.Tests, p.Check.Tests) {
 			t.Fatal("repair changed panel")
 		}
 	}
@@ -346,6 +298,9 @@ func TestGraphRepairCheckpoint(t *testing.T) {
 		}
 		n := calls.Add(1)
 		malformed := `{"mechanisms":[{"line":1,"summary":"contrast"}]`
+		if n == 5 {
+			malformed = `{"kind":"none"}`
+		}
 		if n%2 == 0 && req.Messages[1].Content != malformed {
 			t.Error("repair must receive only the malformed response")
 		}
@@ -362,7 +317,7 @@ func TestGraphRepairCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{Reviewer: c, Root: t.TempDir(), Block: 1, GraphOnly: true, Offline: true}
+	cfg := Config{Reviewer: c, Evolver: c, Root: t.TempDir(), Block: 1, GraphOnly: true, Offline: true}
 	papers := []paper.Bundle{{ID: "example", Date: "2024-06-01", Lines: []string{"paired contrast"}}}
 	frozen := review.Artifact{ID: "example", Version: "v0", Online: llm.Usage{Calls: 1}}
 	if err := store.JSON(ReviewPath(cfg.Root, 0, frozen.ID), frozen); err != nil {
@@ -377,7 +332,7 @@ func TestGraphRepairCheckpoint(t *testing.T) {
 		if err := store.Read(filepath.Join(cfg.Root, "state.json"), &s); err != nil {
 			t.Fatal(err)
 		}
-		if s.Offline.Calls != 2*attempt || s.Offline.USD != float64(attempt)*0.5 || len(s.Completed) != attempt-1 || s.Online.Calls != attempt-1 {
+		if s.Offline.Calls != 3*attempt-1 || s.Offline.USD != float64(3*attempt-1)*0.25 || len(s.Completed) != attempt-1 || s.Online.Calls != attempt-1 {
 			t.Fatal(s)
 		}
 	}
@@ -495,77 +450,98 @@ func TestFreezeRequiresVerdict(t *testing.T) {
 }
 
 func TestDelayedCorrectionAgainstActiveParent(t *testing.T) {
-	root := t.TempDir()
-	checks, err := v0.Checks()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		in := req.Messages[1].Content
+		var answer string
+		switch calls.Add(1) {
+		case 1:
+			if !strings.Contains(in, "No independent") {
+				t.Error("missing provisional decision")
+			}
+			answer = `{"kind":"none","reason":"no reusable evidence"}`
+		case 2:
+			if !strings.Contains(in, "independent expert") || !strings.Contains(in, "narrower") || !strings.Contains(in, "check-scope") || strings.Contains(in, "hidden case") || strings.Contains(in, "source-id") {
+				t.Error("wrong parent, missing correction or leaked fixture", in)
+			}
+			answer = `{"kind":"field_graph","opportunity":"knowledge_gap","reference":"relation-1"}`
+		case 3:
+			if !strings.Contains(in, "paired samples") || !strings.Contains(in, "restricted population") {
+				t.Error("missing source passages", in)
+			}
+			answer = `{"a":{"reasoning":"prior edition lacks the scoped comparison","benefit":false,"regression":false},"b":{"reasoning":"restricts the comparison to paired observations","benefit":true,"regression":false}}`
+		default:
+			t.Error("unexpected call")
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
+	}))
+	defer srv.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MCROCHE_API_BASE", srv.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
+	client, err := llm.New("test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := harness.Version{Name: "v0", Checks: checks}
-	if err := v.Publish(root, nil); err != nil {
+	root := t.TempDir()
+	cfg := Config{Root: root, Block: 1, Evolver: client, Reviewer: client}
+	papers := []paper.Bundle{{ID: "study", Date: "2025-04-01"}}
+	a := review.Artifact{ID: "study", Version: "v0", Verification: []review.Decision{{Outcome: "unresolved", Reason: "No independent primary evidence check."}}}
+	if err := store.JSON(ReviewPath(root, 0, a.ID), a); err != nil {
 		t.Fatal(err)
 	}
+	if err := Run(t.Context(), cfg, papers); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "evolve", "round-1", "gate.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("none ran the gate")
+	}
 	path := filepath.Join(root, "correction.json")
-	edge := graph.Edge{ID: "unknown"}
-	if err := store.JSON(path, AuditInput{Revision: &edge, Events: []review.Friction{{Kind: "expert_correction", Summary: "scope narrower than claimed"}}}); err != nil {
+	edge := graph.Edge{From: "study", To: "source-id", ID: "pair", Relation: "extends", FromClaim: "restricted sample", ToClaim: "pairs", Scope: "matched", FromQuote: "restricted population", Quote: "paired samples", SourceDate: "2024-02-01"}
+	if err := store.JSON(path, AuditInput{Revision: &edge, Events: []review.Friction{{Kind: "expert_correction", Summary: "study has narrower scope than source-id"}}, Tests: harness.Pack{Positive: harness.Input{Lines: []string{"hidden case"}}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := QueueAudit(root, path); err != nil {
 		t.Fatal(err)
 	}
 	// An intervening adoption changes the parent before the delayed audit.
-	active := v.Advance()
-	active.Prompts = map[string]string{"reviewer": "Inspect shared assumptions."}
+	v, err := harness.Load(root, "v0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newCheck := v.Checks[0]
+	newCheck.ID = "check-scope"
+	active := v.Next(newCheck)
 	if err := active.Publish(root, nil); err != nil {
 		t.Fatal(err)
 	}
-	s := State{Active: active.Name, AsOf: "2025-04-01"}
+	var s State
+	if err := store.Read(filepath.Join(root, "state.json"), &s); err != nil {
+		t.Fatal(err)
+	}
+	s.Active = active.Name
 	g, err := graph.Open(filepath.Join(root, "graph"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, n := range []graph.Node{{ID: "study", Text: edge.FromQuote, PubDate: s.AsOf}, {ID: edge.To, Text: edge.Quote, PubDate: edge.SourceDate}} {
+		if err := g.Remember(n); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for range 2 {
-		if err := s.drain(t.Context(), Config{Root: root}, g); err != nil {
+		if err := s.drain(t.Context(), cfg, g); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var r gate.Result
-	if err := store.Read(filepath.Join(root, "evolve", "round-1", "gate.json"), &r); err != nil || r.Parent != active.Name || r.Adopted || s.Round != 1 || len(s.Memory) != 1 || len(s.Audits) != 1 {
+	if err := store.Read(filepath.Join(root, "evolve", "round-2", "gate.json"), &r); err != nil || r.Parent != active.Name || !r.Adopted || s.Round != 2 || len(s.Audits) != 1 || s.AuditCost.Calls != 2 || calls.Load() != 3 || len(g.Query("2025-04-02", "").Edges) != 1 {
 		t.Fatal(err, r, s)
-	}
-}
-
-func TestMaintenancePanelRoleAlignmentAndEmptyBank(t *testing.T) {
-	contrasts := gate.Contrasts()
-	proofCase, methCase := contrasts[0], contrasts[1]
-	proofCase.Serious = true
-	s := State{Bank: gate.Bank{proofCase, methCase}}
-
-	// Active maintenance on a methodology principle must lead with a matching
-	// methodology test even when a serious proof case comes first in the bank.
-	activeEdit := &harness.Check{CheckManifest: harness.CheckManifest{
-		ID:          "speedup-control",
-		Kind:        "review_principle",
-		Status:      "active",
-		Slot:        "methodology_design",
-		TargetRoles: []string{"methodology"},
-		Trigger:     harness.Trigger{ClaimTypes: []string{"efficiency_claim"}},
-	}}
-	panel, err := s.maintenancePanel(t.Context(), Config{}, activeEdit, nil, &llm.Usage{})
-	if err != nil || len(panel) != 2 || panel[0].Role != "methodology" || panel[1].Role != "proof" {
-		t.Fatalf("unexpected active maintenance panel: %+v err=%v", panel, err)
-	}
-
-	// Retiring a rule with an empty bank still gets matching contrast cases.
-	empty := State{}
-	retired := &harness.Check{CheckManifest: harness.CheckManifest{
-		ID:          "old-rule",
-		Kind:        "review_principle",
-		Status:      "retired",
-		TargetRoles: []string{"methodology"},
-	}}
-	panel, err = empty.maintenancePanel(t.Context(), Config{}, retired, nil, &llm.Usage{})
-	if err != nil || len(panel) != 1 || panel[0].Role != "methodology" {
-		t.Fatalf("unexpected retired maintenance panel: %+v err=%v", panel, err)
 	}
 }
 
@@ -573,7 +549,7 @@ func TestConstructionSharesProposalBudget(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":0.24}}`, `{"kind":"llm_rule","id":"scope","instruction":"Compare domains."}`)
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":0.24}}`, `{"opportunity":"capability_gap","purpose":"improve_capability","kind":"llm_rule","id":"scope","instruction":"Compare domains."}`)
 	}))
 	defer srv.Close()
 	t.Setenv("HOME", t.TempDir())
@@ -589,13 +565,61 @@ func TestConstructionSharesProposalBudget(t *testing.T) {
 	b := review.Budget{Concurrent: 1, Cost: 8, Seconds: 120}
 	b.Update.Cost, b.Update.Seconds = .5, 90
 	b.Reserve.Cost, b.Reserve.Seconds = .2, 15
-	s := State{Settings: review.Settings{Budget: &b}, Pending: []review.Friction{{Kind: "capability_gap", Category: "math", Summary: "verify theorem scope"}}}
+	s := State{Active: "v0", Settings: review.Settings{Budget: &b}}
 	cfg := Config{Root: t.TempDir(), Reviewer: c, Evolver: c}
-	if err := s.update(t.Context(), cfg, nil, harness.Version{Name: "v0", Prompts: map[string]string{"evolver": evolve.Prompt}}, "", nil, nil, nil); err != nil {
+	checks, err := v0.Checks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := harness.Version{Name: "v0", Checks: checks, Prompts: map[string]string{"evolver": evolve.Prompt}}
+	if err := v.Publish(cfg.Root, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.update(t.Context(), cfg, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	var r gate.Result
 	if err := store.Read(filepath.Join(cfg.Root, "evolve", "round-1", "gate.json"), &r); err != nil || r.Decision != "deferred" || r.Regression != nil || s.Offline.USD != .24 || calls.Load() != 1 {
 		t.Fatal(err, r, s.Offline, calls.Load())
+	}
+}
+
+func TestUnusableRebuttalContrastDefers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+			t.Error(err)
+			return
+		}
+		answer := `{"kind":"review_principle","id":"scope","opportunity":"judgment_correction","purpose":"improve_capability","diagnosis":"recognize a verified correction"}`
+		if q.Messages[0].Content != evolve.Prompt {
+			pair := gate.Contrasts()[2].Challenge
+			// Folding the reply into manuscript text bypasses evidence extraction.
+			pair.Exception.Input.Lines = append(pair.Exception.Input.Lines, pair.Exception.Response)
+			pair.Exception.Response = ""
+			b, _ := json.Marshal(pair)
+			answer = string(b)
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":0.02}}`, answer)
+	}))
+	defer srv.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MCROCHE_API_BASE", srv.URL)
+	t.Setenv("MCROCHE_API_KEY", "test")
+	c, err := llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Root: t.TempDir(), Block: 1, Reviewer: c, Evolver: c}
+	a := review.Artifact{Version: "v0", ID: "study", Support: []review.Support{{Kind: "counterevidence", Result: "an earlier objection is resolved"}}}
+	if err := store.JSON(ReviewPath(cfg.Root, 0, a.ID), a); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(t.Context(), cfg, []paper.Bundle{{ID: a.ID, Date: "2026-01-01"}}); err != nil {
+		t.Fatal(err)
+	}
+	var r gate.Result
+	if err := store.Read(filepath.Join(cfg.Root, "evolve", "round-1", "gate.json"), &r); err != nil || r.Decision != "deferred" || r.Benefit != nil || r.Regression != nil || r.Offline.USD != .04 || !strings.Contains(r.Reasoning, "separate concern and response") {
+		t.Fatal(r, err)
 	}
 }

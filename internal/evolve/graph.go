@@ -82,42 +82,32 @@ func extract(ctx context.Context, c *llm.Client, n *graph.Node, u *llm.Usage) er
 	return nil
 }
 
-func Remember(ctx context.Context, c *llm.Client, g *graph.Graph, p paper.Bundle, a review.Artifact, u *llm.Usage) ([]graph.Edge, error) {
+func Remember(ctx context.Context, c *llm.Client, g *graph.Graph, p paper.Bundle, a review.Artifact, u *llm.Usage) error {
 	for _, n := range a.External {
 		if err := g.Remember(n); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	priors, err := g.FetchPrior(p.Date, a.PriorIDs)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	dates := map[string]string{}
 	for _, n := range priors {
-		dates[n.ID] = n.PubDate
 		if len(n.Mechanisms)+len(n.Baselines)+len(n.Assumptions) == 0 {
 			if err := extract(ctx, c, &n, u); err != nil {
-				return nil, err
+				return err
 			}
 			if err := g.Remember(n); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
 	n := graph.Node{ID: p.ID, Provider: "local", Title: p.Title, PubDate: p.Date, Text: strings.Join(p.Lines, "\n")}
 	if err := extract(ctx, c, &n, u); err != nil {
-		return nil, err
+		return err
 	}
 	if err := g.Remember(n); err != nil {
-		return nil, err
+		return err
 	}
-	var edges []graph.Edge
-	for i, v := range a.Comparisons {
-		if !v.KnowledgeGap {
-			continue
-		}
-		e := graph.Edge{FromClaim: a.Claims[v.Claim-1].Statement, ToClaim: v.PriorClaim, Scope: v.Scope, FromQuote: v.SubmissionQuote, ID: fmt.Sprintf("%s-%d", p.ID, i+1), From: p.ID, To: v.Source, Relation: v.Relation, Assumption: v.Reason, Quote: v.Quote, SourceDate: dates[v.Source]}
-		edges = append(edges, e)
-	}
-	return edges, nil
+	return nil
 }

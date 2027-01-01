@@ -2,6 +2,7 @@ package evolve
 
 import (
 	"fmt"
+	"github.com/Mila/M-Croche/internal/harness"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -38,11 +39,19 @@ func TestPostReviewMemory(t *testing.T) {
 	routine.KnowledgeGap = false
 	a.Comparisons = append(a.Comparisons, routine)
 	var u llm.Usage
-	edges, err := Remember(t.Context(), c, g, p, a, &u)
-	if err != nil || len(edges) != 1 || len(g.Query("2024-02-02", "").Edges) != 0 {
-		t.Fatal(edges, err)
+	if err := Remember(t.Context(), c, g, p, a, &u); err != nil {
+		t.Fatal(err)
 	}
-	if err := g.Append(p.Date, edges[0]); err != nil {
+	f := NewFeedback(harness.Version{}, nil)
+	f.Review(a, p, g)
+	if len(f.Events) != 2 || len(g.Query("2024-02-02", "").Edges) != 0 {
+		t.Fatal(f, err)
+	}
+	edge, err := f.Edge(Choice{Reference: "relation-2"}, 1)
+	if err != nil || edge.ID != "new-2" || edge.Quote != "uses paired measurements" {
+		t.Fatal(edge, err)
+	}
+	if err := g.Append(p.Date, edge); err != nil {
 		t.Fatal(err)
 	}
 	g, err = graph.Open(dir)

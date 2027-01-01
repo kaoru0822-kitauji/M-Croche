@@ -113,7 +113,7 @@ func run(args []string) error {
 			}
 			return loop.Run(ctx, c, []paper.Bundle{p})
 		}
-		if !frozen && !graphOnly {
+		if !frozen {
 			c.Evolver, err = clientFor(evolver, "auto")
 			if err != nil {
 				return err

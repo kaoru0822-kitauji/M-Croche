@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	v0 "github.com/Mila/M-Croche/checks/v0"
-	"github.com/Mila/M-Croche/internal/evolve"
 	"github.com/Mila/M-Croche/internal/graph"
 	"github.com/Mila/M-Croche/internal/harness"
 
@@ -81,24 +80,11 @@ func TestForensicSuites(t *testing.T) {
 	}
 }
 
-func TestMaintenance(t *testing.T) {
+func TestRetirementPreservesRemainingContracts(t *testing.T) {
 	v := seedVersion(t)
-	ledger := map[string]harness.Stats{"rngdetect": {Triggers: 5}}
-	c := evolve.Maintenance(v, ledger, nil)
-	if c == nil || c.Trigger.MinLines == 0 {
-		t.Fatal("did not narrow")
-	}
-	p := Proposal{Plan: capability, Check: c}
-	if r := Verify(t.Context(), v, p, nil, ""); r.Adopted || r.Decision != "deferred" {
-		t.Fatal(r)
-	}
-	v = p.Next(v)
-	ledger[c.ID] = harness.Stats{Hits: 2, FalseAlarms: 2}
-	retired := evolve.Maintenance(v, ledger, nil)
-	if retired == nil || retired.Status != "retired" {
-		t.Fatal("did not retire")
-	}
-	p = Proposal{Plan: capability, Check: retired}
+	retired := v.Checks[len(v.Checks)-1]
+	retired.Status = "retired"
+	p := Proposal{Plan: capability, Check: &retired}
 	if r := Verify(t.Context(), v, p, nil, ""); r.Adopted || r.Decision != "deferred" {
 		t.Fatal(r)
 	}

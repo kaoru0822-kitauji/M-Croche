@@ -2,8 +2,11 @@ package evolve
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -14,123 +17,165 @@ import (
 	"github.com/Mila/M-Croche/internal/review"
 )
 
-// The reports retain the full record. Keep a small working set by subject,
-// evicting repeated kinds before the only example of a different outcome.
-type Memory []review.Friction
+// Source is a local reference, never a paper ID. The full record stays frozen.
+type Experience struct {
+	Reference     string `json:"reference,omitempty"`
+	Source        string `json:"source"`
+	Category      string `json:"category,omitempty"`
+	Observation   string `json:"observation"`
+	Investigation string `json:"investigation,omitempty"`
+	Resolution    string `json:"resolution"`
+	Consequence   string `json:"consequence,omitempty"`
+	Evidence      string `json:"evidence,omitempty"`
+}
 
-func (m *Memory) Retain(events ...review.Friction) {
+type Memory []Experience
+
+// Bound each outcome separately so repeated successes cannot evict refutations.
+func (m *Memory) Retain(events ...Experience) {
 	for _, e := range events {
+		e.Reference = "" // References are valid only in the originating block.
 		if slices.Contains(*m, e) {
 			continue
 		}
-		counts := map[string]int{}
-		total := 0
-		for _, old := range *m {
-			if old.Category == e.Category {
-				counts[old.Kind]++
-				total++
+		first, count := -1, 0
+		for i, x := range *m {
+			if x.Resolution == e.Resolution {
+				if first < 0 {
+					first = i
+				}
+				count++
 			}
 		}
-		if total >= harness.AnchorCount {
-			counts[e.Kind]++
-			drop := -1
-			for i, old := range *m {
-				if old.Category == e.Category && (drop < 0 || counts[old.Kind] > counts[(*m)[drop].Kind]) {
-					drop = i
-				}
-			}
-			*m = slices.Delete(*m, drop, drop+1)
+		if count == harness.AnchorCount {
+			*m = slices.Delete(*m, first, first+1)
 		}
 		*m = append(*m, e)
 	}
 }
 
-func (m Memory) Related(events []review.Friction) []review.Friction {
-	var history []review.Friction
-	seen := map[string]bool{}
-	for i := len(m) - 1; i >= 0 && len(history) < harness.AnchorCount; i-- {
-		e := m[i]
-		if seen[e.Kind] || slices.Contains(events, e) {
-			continue
-		}
-		if slices.ContainsFunc(events, func(d review.Friction) bool {
-			return d.Category == e.Category || e.Category == "verification" && e.Kind != "proposal_outcome"
-		}) {
-			history = append(history, e)
-			seen[e.Kind] = true
+func (m Memory) Related(current Memory) Memory {
+	var out Memory
+	for i := len(m) - 1; i >= 0 && len(out) < harness.AnchorCount; i-- {
+		x := m[i]
+		if x.Resolution == "proposal_outcome" || slices.ContainsFunc(current, func(y Experience) bool { return x.Category == y.Category }) {
+			out = append(out, x)
 		}
 	}
-	return history
+	return out
 }
 
-// Keep a short extract from each part of the inference. The full account
-// remains in the frozen review, including the exact citation paths.
-func opening(text string) string {
-	first, _, _ := strings.Cut(text, ". ")
-	first, _, _ = strings.Cut(first, "\n")
-	return first
+// Redact identifiers and metadata at their boundaries. Keep scientific prose,
+// negation, quantities, punctuation and equations intact.
+var private = regexp.MustCompile(`(?i)\b(?:authors?|affiliations?|institutions?|ground[ _-]?truth|labels?|verdict|paper[ _-]?id)\s*[:=]\s*[^.;\n]*|\b(?:arxiv:\s*)?\d{4}\.\d{4,5}(?:v\d+)?\b|\b10\.\d{4,9}/\S+|https?://\S+|(?:^|\s)/(?:[^/\s]+/)+\S+`)
+
+func redact(p paper.Bundle, ids ...string) func(string) string {
+	names := slices.Concat(ids, []string{p.ID, p.Title}, p.Authors, p.Institutions)
+	for _, a := range p.Attachments {
+		names = append(names, a.Name)
+		r := csv.NewReader(strings.NewReader(a.Text))
+		header, _ := r.Read()
+		names = append(names, header...)
+	}
+	var literals []string
+	for _, s := range names {
+		if s != "" {
+			literals = append(literals, regexp.QuoteMeta(s))
+		}
+	}
+	var confidential *regexp.Regexp
+	if len(literals) > 0 {
+		confidential = regexp.MustCompile(`(?i)\b(?:` + strings.Join(literals, "|") + `)\b`)
+	}
+	return func(text string) string {
+		text = private.ReplaceAllString(text, " [redacted]")
+		if confidential != nil {
+			text = confidential.ReplaceAllString(text, "[redacted]")
+		}
+		return strings.TrimSpace(text)
+	}
 }
 
-func Lessons(a review.Artifact, p paper.Bundle) []review.Friction {
-	events := slices.Clone(a.Friction)
-	evidence := map[string]string{}
-	for i, v := range a.Claims {
-		evidence[fmt.Sprintf("Claim %d", i+1)] = opening(v.Statement)
-	}
-	claim := func(id int) string { return evidence[fmt.Sprintf("Claim %d", id)] }
-	add := func(kind, category string, parts ...string) {
-		events = append(events, review.Friction{Kind: kind, Category: category, Summary: strings.Join(parts, " ")})
-	}
-	for _, v := range slices.Concat(a.Support, a.Observations) {
-		source := strings.Join([]string{strings.ToLower(v.Reviewer), claim(v.Claim), v.Check, v.Result, v.Scope, opening(v.Assessment)}, " ")
-		evidence[v.ID] = strings.ReplaceAll(v.Kind, "_", " ") + " " + source
-		add(v.Kind, "", source)
-	}
-	for _, v := range a.Coverage {
-		add("coverage_"+v.Status, "", v.Check)
-	}
-	for _, v := range a.Verification {
-		switch v.Outcome {
-		case "disproved", "failed", "unresolved":
-			add(v.Outcome, "", opening(v.Claim), opening(v.Reason))
-		}
-	}
-	for _, v := range a.Findings {
-		source := strings.Join([]string{strings.ToLower(v.Reviewer), v.Status, opening(v.Claim), opening(v.Evidence), "concerning", claim(v.Core)}, " ")
-		evidence[v.ID] = source
-		if v.Counterexample && v.Status == "verified" {
-			add("counterexample", v.Category, source)
-		}
-		if a.Synthesis == nil {
-			continue
-		}
-		for _, c := range a.Synthesis.Consequences {
-			if c.Finding == v.ID {
-				evidence[v.ID] += " provisional synthesis loses support " + c.Lost.Reason + " survives " + c.Survives.Reason
-				add("l3_inference", v.Category, evidence[v.ID])
-			}
-		}
-	}
+func (m *Memory) add(clean func(string) string, e Experience) {
+	e.Observation = clean(e.Observation)
+	e.Investigation = clean(e.Investigation)
+	e.Evidence = clean(e.Evidence)
+	e.Source = clean(e.Source)
+	e.Consequence = clean(e.Consequence)
+	*m = append(*m, e)
+}
+
+func Lessons(a review.Artifact, p paper.Bundle) Memory {
+	clean := redact(p, a.PriorIDs...)
+	var out Memory
+	consequences := map[string]string{}
 	if a.Synthesis != nil {
-		for _, r := range a.Synthesis.Rationales {
+		for _, c := range a.Synthesis.Consequences {
+			consequences[c.Finding] = "Provisional synthesis. Loses support: " + c.Lost.Reason + " Survives: " + c.Survives.Reason
+		}
+		for _, r := range slices.Concat(a.Synthesis.Unresolved, a.Synthesis.Rationales) {
 			for _, id := range r.CitedIDs {
-				if len(a.Uses[id]) > 0 && evidence[id] != "" {
-					add("l3_inference", "", "provisional synthesis cited", evidence[id], "inferred", opening(r.Reason), "basis", opening(a.Basis))
-					break
+				if consequences[id] == "" {
+					consequences[id] = "Provisional synthesis. " + r.Reason
 				}
 			}
 		}
 	}
-	if x := a.Change; x != nil {
-		parts := []string{"provisional synthesis suggests", x.Reason}
-		for _, id := range x.CitedIDs {
-			parts = append(parts, evidence[id])
+	claim := func(id int) string {
+		if id == 0 {
+			return a.Question
 		}
-		add(x.Kind, x.Category, parts...)
+		return a.Claims[id-1].Statement
 	}
-	var memory Memory
-	memory.Retain(Sanitize(events, p)...)
-	return memory
+	// The decision carries the original claim, question and counterevidence
+	// even when the objection was withdrawn and never became a finding.
+	findings := slices.Concat(a.Findings, a.Clarity)
+	for _, d := range a.Verification {
+		if d.Outcome == "dropped" {
+			continue
+		}
+		e := Experience{Source: "verifier", Category: d.Track, Observation: d.Claim, Investigation: d.Question, Resolution: d.Outcome, Evidence: d.Reason}
+		if d.Core > 0 && d.Core <= len(a.Claims) {
+			e.Category = a.Claims[d.Core-1].Type
+			e.Observation = claim(d.Core) + " — " + d.Claim
+		}
+		for i, f := range findings {
+			if f.Claim == d.Claim && f.Evidence == d.Reason {
+				e.Consequence = consequences[f.ID]
+				if e.Investigation == "" {
+					e.Investigation = f.Question
+				}
+				findings = slices.Delete(findings, i, i+1)
+				break
+			}
+		}
+		out.add(clean, e)
+	}
+	for _, f := range findings {
+		out.add(clean, Experience{Source: f.Reviewer, Category: f.Category, Observation: f.Claim, Investigation: f.Question, Resolution: f.Status, Evidence: f.Evidence, Consequence: consequences[f.ID]})
+	}
+	for _, v := range slices.Concat(a.Support, a.Observations) {
+		e := Experience{Source: v.Reviewer, Observation: claim(v.Claim), Investigation: v.Check, Resolution: v.Kind, Evidence: strings.Join([]string{v.Result, v.Scope, v.Assessment}, " "), Consequence: consequences[v.ID]}
+		if v.Claim > 0 {
+			e.Category = a.Claims[v.Claim-1].Type
+		}
+		out.add(clean, e)
+	}
+	for _, v := range a.Coverage {
+		e := Experience{Source: v.Reviewer, Observation: claim(v.Claim), Investigation: v.Check, Resolution: "coverage_" + v.Status}
+		if v.Claim > 0 {
+			e.Category = a.Claims[v.Claim-1].Type
+		}
+		out.add(clean, e)
+	}
+	for _, v := range a.Friction {
+		// Unlinked objection summaries can contradict their final adjudication.
+		switch v.Kind {
+		case "tool_failure", "panel_disagreement", "specialist_failure":
+			out.add(clean, Experience{Source: "panel", Observation: v.Summary, Resolution: v.Kind, Category: v.Category})
+		}
+	}
+	return out
 }
 
 // A case belongs to the evaluator of proposals. The reviewer sees only Input.
@@ -151,11 +196,23 @@ type Challenge struct {
 	Exception Case         `json:"exception"`
 }
 
-var construct = `Independently construct a withheld scientific test from this sanitized diagnosis. Do not infer what a particular reviewer would say. Choose the role whose actual duties include the decisive check. Test judgment_correction on matched evidence at l3, or rebuttal when the judgment depends on an author response. ` + review.RoleBrief() + ` Use a new field and experimental vocabulary. Pair a real defect with a close valid exception. Supply enough evidence for an independent reader. Specify the expected reasoning, precise defect and supporting observations, what survives and how the interpretation should change. For both use the same relevant claim type from: ` + review.ClaimTypes + `. For executable checks include the synthetic data as attachments and identify the defect's category and 1-based line. Return only JSON {"role":"...","transfer":{"input":{"paper_lines":["..."],"claim_types":["..."],"attachments":[{"name":"...","text":"..."}]},"expected":"...","category":"...","line":1},"exception":{"input":{...},"expected":"..."}}. For literature include a synthetic as_of date (YYYY-MM-DD) and sources array of dated records with id, title, pub_date and text shared by the two manuscripts. Include the common search topic in the manuscript titles. For rebuttal include concern and response alongside input on each side. No local paths or external tools.`
+var construct = `Independently construct a withheld transfer and close valid exception from the diagnosis. Choose the role responsible for the decisive check. For judgment_correction compare conclusions from matched evidence at l3 or use rebuttal for a response. ` + review.RoleBrief() + `
+Use a new domain for transfer. For supplied expert cases instead preserve the given observations and contrast. Include enough primary evidence to assess the precise defect, what survives and why the exception matters. No local paths or external tools.
+Return only one JSON object in this form:
+{"role":"...","transfer":{"input":{"paper_lines":["..."],"claim_types":["..."],"attachments":[]},"expected":"reasoning and consequences"},"exception":{"input":{"paper_lines":["..."],"claim_types":["..."],"attachments":[]},"expected":"why the objection fails"}}
+Use a common claim type from ` + review.ClaimTypes + `. Supply the manuscript and expected reasoning on both sides.
+For executable checks include synthetic attachments with name and text, and category and 1-based line on the case. For literature include title on each case and shared top-level as_of and sources with id, title, pub_date and text.
+For rebuttal both transfer and exception have this form: {"concern":"specific original objection","response":"author reply","input":{"paper_lines":["revised manuscript only"],"attachments":[]},"expected":"what should be retained or withdrawn and why"}. Keep the objection and reply separate from manuscript text.`
 
-func Construct(ctx context.Context, c *llm.Client, diagnosis []review.Friction, usage *llm.Usage) (Challenge, error) {
+// A malformed independent case leaves the proposal untested.
+var ErrChallenge = errors.New("invalid independent test")
+
+func Construct(ctx context.Context, c *llm.Client, diagnosis Experience, expert *harness.Pack, usage *llm.Usage) (Challenge, error) {
 	var pair Challenge
-	raw, err := json.Marshal(diagnosis)
+	raw, err := json.Marshal(struct {
+		Experience
+		Expert *harness.Pack `json:"expert_cases,omitempty"`
+	}{diagnosis, expert})
 	if err != nil {
 		return pair, err
 	}
@@ -164,17 +221,21 @@ func Construct(ctx context.Context, c *llm.Client, diagnosis []review.Friction, 
 		return pair, err
 	}
 	if err := llm.Decode(reply.Content, &pair); err != nil {
-		return pair, err
+		return pair, fmt.Errorf("%w: %v", ErrChallenge, err)
 	}
 	if !slices.Contains([]string{"lead", "l3", "proof", "methodology", "code", "literature", "rebuttal"}, pair.Role) {
-		return pair, fmt.Errorf("invalid test role")
+		return pair, fmt.Errorf("%w: unknown role", ErrChallenge)
 	}
 	for _, item := range []Case{pair.Transfer, pair.Exception} {
-		if pair.Role != "rebuttal" && (len(item.Input.ClaimTypes) == 0 || !harness.ClaimType(item.Input.ClaimTypes[0])) {
-			return pair, fmt.Errorf("missing or invalid test claim type")
+		if pair.Role == "rebuttal" {
+			if strings.TrimSpace(item.Concern) == "" || strings.TrimSpace(item.Response) == "" {
+				return pair, fmt.Errorf("%w: rebuttal needs a separate concern and response", ErrChallenge)
+			}
+		} else if len(item.Input.ClaimTypes) == 0 || !harness.ClaimType(item.Input.ClaimTypes[0]) {
+			return pair, fmt.Errorf("%w: missing or invalid claim type", ErrChallenge)
 		}
 		if strings.TrimSpace(item.Expected) == "" || len(item.Input.Lines) == 0 || item.Input.CodeDir != "" {
-			return pair, fmt.Errorf("incomplete independent case")
+			return pair, fmt.Errorf("%w: incomplete %s case", ErrChallenge, pair.Role)
 		}
 	}
 	return pair, nil

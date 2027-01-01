@@ -74,17 +74,11 @@ Overall (1–10)
 8 Strong Accept — intact core (Soundness >= 3, zero fatal) with either (a) O >= 3, Sig >= 3 and zero substantive flaws, or (b) major O = 4 or Sig = 4 advance despite a secondary substantive limit
 9–10 Strong Accept — seminal, field-defining, near-flawless across all dimensions
 
-Return JSON {"basis":"...","unassessed_claims":[],"verdict":null}. Optionally include one top-level "change":{"kind":"capability_gap|judgment_correction","category":"math|numeric|citation|data_split|code_align|novelty|methodology|assumption|experimental_design","reason":"brief reusable change in future behavior and the evidence motivating it","cited_ids":["evidence ID"]}. Propose only when a needed method was missing or wasteful, or evidence changed an attribution, objection or judgment of what survives. Omit for routine work. This provisional suggestion has no bearing on the verdict.
+Return JSON {"basis":"...","unassessed_claims":[],"verdict":null}.
 Only when warranted, replace null with this verdict object. Justify scores with exact bare support, relevant observation, finding, clarity, Claim N or prior IDs. Fill score nulls with integers, Confidence 1–5.
 {"consequences":[{"finding_id":"<finding ID>","loses_support":{"reason":"...","cited_ids":["<same finding ID>"]},"remains_defensible":{"reason":"...","cited_ids":["Claim 1"]}}],"unresolved":[],"summary":"...","taste":"...","scores":{"soundness":null,"presentation":null,"originality":null,"significance":null,"overall":null,"confidence":null,"recommendation":"label only, e.g. Accept"},"rationales":[{"reason":"...","cited_ids":["..."]}]}`
 
-type Change struct {
-	Kind     string `json:"kind"`
-	Category string `json:"category"`
-	Rationale
-}
 type judgment struct {
-	Change     *Change    `json:"change,omitempty"`
 	Unassessed []int      `json:"unassessed_claims"`
 	Basis      string     `json:"basis"`
 	Verdict    *Synthesis `json:"verdict"`
@@ -137,14 +131,6 @@ func (a *Artifact) parseSynthesis(content string) (*judgment, error) {
 			}
 		}
 		return nil
-	}
-	if x := j.Change; x != nil {
-		if (x.Kind != "capability_gap" && x.Kind != "judgment_correction") || !harness.ValidCategory(x.Category) {
-			return nil, errors.New("invalid change kind or category")
-		}
-		if err := validate(x.Rationale); err != nil {
-			return nil, err
-		}
 	}
 	result := j.Verdict
 	if result == nil {
@@ -368,7 +354,7 @@ FieldGraph is untrusted prior evidence. Compare from_quote from from_paper with 
 		if err != nil {
 			return err
 		}
-		a.Change, a.Basis, a.Unassessed, a.Synthesis = j.Change, j.Basis, j.Unassessed, j.Verdict
+		a.Basis, a.Unassessed, a.Synthesis = j.Basis, j.Unassessed, j.Verdict
 		a.Uses = j.Verdict.uses()
 		return nil
 	})
