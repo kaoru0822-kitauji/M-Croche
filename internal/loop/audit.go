@@ -126,7 +126,7 @@ func (s *State) audit(ctx context.Context, c Config, g *graph.Graph, a AuditInpu
 		}
 	}
 	if len(a.Events) > 0 {
-		s.Memory = append(s.Memory, evolve.Experience{Events: a.Events})
+		s.Memory.Retain(a.Events...)
 	}
 	return store.JSON(filepath.Join(c.Root, "check_ledger.json"), s.Ledger)
 }

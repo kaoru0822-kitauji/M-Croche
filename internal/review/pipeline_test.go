@@ -645,12 +645,19 @@ func TestPlannedReviewPrinciples(t *testing.T) {
 			if !strings.Contains(sys, "Map the held-out unit") || strings.Contains(sys, "Trace dependent estimates") {
 				t.Error("lead routing")
 			}
-			answer = `{"plan":[{"role":"methodology","claim_id":1,"check":"compare evaluation units","stop_when":"split identity established"}],` + validMap[1:]
+			answer = `{"plan":[{"role":"methodology","claim_id":1,"check":"compare evaluation units","stop_when":"split identity established"},{"role":"proof","claim_id":0,"check":"inspect premise","stop_when":"induction established"}],` + validMap[1:]
 		case strings.HasPrefix(sys, "Methodology reviewer"):
-			if !strings.Contains(sys, "split identity established") || strings.Contains(sys, "grouped observations") {
+			body := req.Messages[1].Content
+			if !strings.Contains(body, "split identity established") || !strings.Contains(body, "compare evaluation units") || strings.Contains(body, "inspect premise") || strings.Contains(sys, "split identity established") || strings.Contains(sys, "compare evaluation units") || strings.Contains(sys, "grouped observations") {
 				t.Error("plan routing")
 			}
 			answer = `{"findings":[],"support":[],"coverage":[{"status":"completed","check":"known units, later visits"}]}`
+		case strings.HasPrefix(sys, "Proof reviewer"):
+			body := req.Messages[1].Content
+			if !strings.Contains(body, "inspect premise") || !strings.Contains(body, "induction established") || strings.Contains(body, "split identity established") || strings.Contains(sys, "inspect premise") || strings.Contains(sys, "induction established") {
+				t.Error("paper-wide plan routing")
+			}
+			answer = `{"findings":[],"support":[],"coverage":[{"status":"completed","check":"premise examined"}]}`
 		case strings.HasPrefix(sys, synthesisPrompt):
 			if !strings.Contains(sys, "Trace dependent estimates") || !strings.Contains(sys, "future observations of known units") || strings.Contains(sys, "Map the held-out unit") {
 				t.Error("L3 routing")
@@ -662,7 +669,7 @@ func TestPlannedReviewPrinciples(t *testing.T) {
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, answer)
 	})
 	a, _, err := Run(t.Context(), client, paper.Bundle{Lines: []string{"Predict future visits for returning patients"}}, v, nil, Options{})
-	if err != nil || len(a.Coverage) != 4 || len(a.Plan) != 1 || a.Online.Calls != 3 {
+	if err != nil || len(a.Coverage) != 4 || len(a.Plan) != 2 || a.Online.Calls != 4 {
 		t.Fatal(err, a.Coverage)
 	}
 	if _, _, err := a.Claims.assign(append(a.Plan, a.Plan...)); err == nil {

@@ -1,7 +1,9 @@
 package gate
 
 import (
+	"cmp"
 	"reflect"
+	"slices"
 
 	"github.com/Mila/M-Croche/internal/evolve"
 	"github.com/Mila/M-Croche/internal/harness"
@@ -26,32 +28,67 @@ type Protocol struct {
 type Test struct {
 	evolve.Challenge
 	Capability string `json:"capability"`
+	LastUsed   int    `json:"last_used,omitempty"`
+	Required   bool   `json:"required,omitempty"`
 	Serious    bool   `json:"serious,omitempty"`
 }
 
 type Bank []Test
 
-// Preserve every serious failure and rotate through the remaining contracts
-// independently within each capability, including those of retired checks.
-func (b Bank) Sample(round int) []Test {
-	var panel []Test
-	groups := map[string][]Test{}
-	var keys []string
-	for _, test := range b {
-		if test.Serious {
-			panel = append(panel, test)
-			continue
-		}
-		if groups[test.Capability] == nil {
-			keys = append(keys, test.Capability)
-		}
-		groups[test.Capability] = append(groups[test.Capability], test)
+func (t Test) Matches(check *harness.Check) bool {
+	switch check.Kind {
+	case "review_principle":
+		return slices.Contains(check.TargetRoles, t.Role) && (t.Role == "lead" || check.Trigger.Matches(t.Transfer.Input))
+	case "deterministic_code":
+		return t.Capability == check.Slot && t.Transfer.Line > 0 && t.Transfer.Category != ""
+	default:
+		return t.Capability == check.Slot
 	}
-	for _, key := range keys {
-		items := groups[key]
-		panel = append(panel, items[round%len(items)])
+}
+
+// Same evidence and assignment constitute one test, even if a later
+// constructor paraphrases the expected explanation.
+func (t Test) same(other Test) bool {
+	t.Transfer.Expected, t.Exception.Expected = other.Transfer.Expected, other.Exception.Expected
+	return reflect.DeepEqual(t.Challenge, other.Challenge)
+}
+
+func (b *Bank) Include(t Test) {
+	for i, x := range *b {
+		if x.same(t) {
+			if t.Required {
+				(*b)[i] = t
+			}
+			return
+		}
 	}
-	return panel
+	*b = append(*b, t)
+}
+
+// Prefer a related loss and rotate a second, least-recently-used case.
+// Usage advances only when the case actually reaches replay.
+func (b Bank) Sample(check *harness.Check) []Test {
+	candidates := slices.Clone(b)
+	slices.SortStableFunc(candidates, func(a, b Test) int {
+		if a.Matches(check) != b.Matches(check) {
+			if a.Matches(check) {
+				return -1
+			}
+			return 1
+		}
+		if a.Serious != b.Serious {
+			if a.Serious {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.LastUsed, b.LastUsed)
+	})
+	if len(candidates) < 2 {
+		return candidates
+	}
+	i := slices.MinFunc(candidates[1:], func(a, b Test) int { return cmp.Compare(a.LastUsed, b.LastUsed) })
+	return []Test{candidates[0], i}
 }
 
 // These are gate manuscripts. Only the independent comparison sees Expected.
@@ -82,13 +119,43 @@ func Contrasts() Bank {
 }
 
 func (b *Bank) Retain(t Test) {
+	count, drop := 0, -1
+	// Rotate within the same assignment first so a run of related examples
+	// leaves room for exceptions that exercise another claim type.
+	related := func(x Test) bool {
+		return x.Role == t.Role && slices.Equal(x.Exception.Input.ClaimTypes, t.Exception.Input.ClaimTypes)
+	}
 	for i, x := range *b {
-		if reflect.DeepEqual(x.Challenge, t.Challenge) {
-			if t.Serious {
-				(*b)[i].Serious = true
-			}
+		if x.same(t) {
+			(*b)[i].Serious = x.Serious || t.Serious
+			(*b)[i].LastUsed = max(x.LastUsed, t.LastUsed)
 			return
 		}
+		if x.Capability == t.Capability {
+			count++
+			if x.Serious {
+				continue
+			}
+			if drop < 0 || related(x) && !related((*b)[drop]) || related(x) == related((*b)[drop]) && x.LastUsed < (*b)[drop].LastUsed {
+				drop = i
+			}
+		}
+	}
+	if count >= harness.AnchorCount {
+		if drop < 0 {
+			return
+		}
+		*b = slices.Delete(*b, drop, drop+1)
 	}
 	*b = append(*b, t)
+}
+
+// Promote only the manuscript pair on which a relative loss was observed.
+func (b *Bank) Record(panel Bank, trials []Trial, round int) {
+	for _, trial := range trials {
+		t := panel[trial.Case]
+		t.LastUsed = round
+		t.Serious = trial.Regression != nil && *trial.Regression
+		b.Retain(t)
+	}
 }

@@ -109,7 +109,7 @@ func TestResume(t *testing.T) {
 	if err := store.Read(path, &after); err != nil {
 		t.Fatal(err)
 	}
-	if len(after.Memory) != 2 || len(after.Pending) != 0 || after.Offline.Calls != 1 || calls.Load() != interrupted+7 || after.Online.Prompt != 132 || len(after.Completed) != 2 {
+	if len(after.Memory) != 2 || len(after.Pending) != 0 || after.Offline.Calls != 0 || calls.Load() != interrupted+6 || after.Online.Prompt != 132 || len(after.Completed) != 2 {
 		t.Fatalf("replayed work: %d calls %+v", calls.Load(), after)
 	}
 }
@@ -176,7 +176,7 @@ func TestResumeBetweenUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := Config{Root: root, Block: 1, Reviewer: client, Evolver: client}
-	a := review.Artifact{ID: "x", Version: "v0", Online: llm.Usage{Calls: 1}, Edge: &graph.Edge{ID: "unknown"}, Friction: []review.Friction{{Kind: "tool_failure", Category: "verification", Summary: "missing evidence"}, {Kind: "unresolved_concern", Category: "math", Summary: "missing proof"}}}
+	a := review.Artifact{ID: "x", Version: "v0", Online: llm.Usage{Calls: 1}, Edge: &graph.Edge{ID: "unknown"}, Change: &review.Change{Kind: "capability_gap", Category: "math", Rationale: review.Rationale{Reason: "check omitted proof assumptions"}}, Friction: []review.Friction{{Kind: "tool_failure", Category: "verification", Summary: "missing evidence"}, {Kind: "unresolved_concern", Category: "math", Summary: "missing proof"}}}
 	if err := store.JSON(ReviewPath(root, 0, "x"), a); err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestResumeBetweenUpdates(t *testing.T) {
 	}
 	var state State
 	path := filepath.Join(root, "state.json")
-	if err := store.Read(path, &state); err != nil || state.Round != 1 || len(state.Pending) != 2 {
+	if err := store.Read(path, &state); err != nil || state.Round != 1 || len(state.Pending) != 1 {
 		t.Fatalf("lost checkpoint %+v %v", state, err)
 	}
 	var feedback evolve.Feedback
@@ -251,10 +251,10 @@ func TestToolFailureWaitsForScientificDiagnostic(t *testing.T) {
 	if err := store.Read(filepath.Join(root, "state.json"), &s); err != nil {
 		t.Fatal(err)
 	}
-	if s.Round != 0 || len(s.Pending) != 1 || s.Pending[0] != a.Friction[0] {
+	if s.Round != 0 || len(s.Pending) != 0 || len(s.Memory) != 1 || s.Memory[0] != a.Friction[0] {
 		t.Fatal(s)
 	}
-	s.Pending = append(s.Pending, review.Friction{Kind: "unresolved_concern", Category: "citation"})
+	s.Pending = append(s.Pending, review.Friction{Kind: "judgment_correction", Category: "citation"})
 	if !s.ready() {
 		t.Fatal("mixed block never becomes actionable")
 	}
@@ -284,16 +284,11 @@ func TestFastRuleRepair(t *testing.T) {
 		case 2:
 			pair, _ := json.Marshal(gate.Contrasts()[0].Challenge)
 			answer = string(pair)
-		case 1, 5:
-			if n == 5 && (!strings.Contains(string(raw), "targeted=failed") || !strings.Contains(string(raw), "proof-scope") || strings.Contains(string(raw), "calibration experiment")) {
+		case 1, 3:
+			if n == 3 && (!strings.Contains(string(raw), "targeted=failed") || !strings.Contains(string(raw), "proof-scope") || strings.Contains(string(raw), "calibration experiment")) {
 				t.Error("missing repair detail")
 			}
-			answer = `{"id":"proof-scope","kind":"llm_rule","status":"active","instruction":"Compare proof assumptions with the statement.","trigger":{"pattern":"proof"},"timeout_sec":5,"tests":{"positive":{"paper_lines":["proof assumes an unstated bound"]},"hard_negative":{"paper_lines":["proof uses an explicit bound"]},"clean_negative":{"paper_lines":["descriptive study"]}}}`
-		case 3, 4, 6, 7:
-			if strings.Contains(string(raw), "Compare proof assumptions") != (n == 4 || n == 7) {
-				t.Error("paired prompts not isolated")
-			}
-			answer = `{"flags":[false,false,false,false,false,false,false,false,false,false,false]}`
+			answer = `{"id":"proof-scope","kind":"llm_rule","status":"active","instruction":"Compare proof assumptions with the statement.","trigger":{"pattern":"other"},"timeout_sec":5,"tests":{"positive":{"paper_lines":["proof assumes an unstated bound"]},"hard_negative":{"paper_lines":["proof uses an explicit bound"]},"clean_negative":{"paper_lines":["descriptive study"]}}}`
 		default:
 			t.Errorf("extra call %d", n)
 		}
@@ -308,7 +303,7 @@ func TestFastRuleRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	a := review.Artifact{ID: "x", Version: "v0", Friction: []review.Friction{{Kind: "expensive_discovery", Category: "math", Summary: "proof uses unstated assumption"}}}
+	a := review.Artifact{ID: "x", Version: "v0", Change: &review.Change{Kind: "capability_gap", Category: "math", Rationale: review.Rationale{Reason: "check the proof scope"}}, Friction: []review.Friction{{Kind: "expensive_discovery", Category: "math", Summary: "proof uses unstated assumption"}}}
 	if err := store.JSON(ReviewPath(root, 0, a.ID), a); err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +321,7 @@ func TestFastRuleRepair(t *testing.T) {
 		if err := store.Read(filepath.Join(d, "proposal.json"), &p); err != nil {
 			t.Fatal(err)
 		}
-		if result.Adopted || result.Retry != retry || result.Anchors != 8 || result.Targeted != "failed" {
+		if result.Adopted || result.Retry != retry || result.Targeted != "failed" {
 			t.Fatal(result)
 		}
 		if retry == 0 {
@@ -336,7 +331,7 @@ func TestFastRuleRepair(t *testing.T) {
 		}
 	}
 	var state State
-	if err := store.Read(filepath.Join(root, "state.json"), &state); err != nil || state.Round != 1 || len(state.Bank) != 1 || calls.Load() != 7 || state.Active != "v0" {
+	if err := store.Read(filepath.Join(root, "state.json"), &state); err != nil || state.Round != 1 || len(state.Bank) != 1 || calls.Load() != 3 || state.Active != "v0" {
 		t.Fatal(err, calls.Load(), state)
 	}
 }
@@ -571,5 +566,36 @@ func TestMaintenancePanelRoleAlignmentAndEmptyBank(t *testing.T) {
 	panel, err = empty.maintenancePanel(t.Context(), Config{}, retired, nil, &llm.Usage{})
 	if err != nil || len(panel) != 1 || panel[0].Role != "methodology" {
 		t.Fatalf("unexpected retired maintenance panel: %+v err=%v", panel, err)
+	}
+}
+
+func TestConstructionSharesProposalBudget(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":0.24}}`, `{"kind":"llm_rule","id":"scope","instruction":"Compare domains."}`)
+	}))
+	defer srv.Close()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MCROCHE_API_KEY", "test")
+	pin := map[string]any{"endpoint": srv.URL, "key_env": "MCROCHE_API_KEY", "input_usd_per_million": 2, "output_usd_per_million": 10}
+	if err := store.JSON(filepath.Join(os.Getenv("HOME"), ".config", "m-croche", "endpoints.json"), map[string]any{"test": pin}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := llm.New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := review.Budget{Concurrent: 1, Cost: 8, Seconds: 120}
+	b.Update.Cost, b.Update.Seconds = .5, 90
+	b.Reserve.Cost, b.Reserve.Seconds = .2, 15
+	s := State{Settings: review.Settings{Budget: &b}, Pending: []review.Friction{{Kind: "capability_gap", Category: "math", Summary: "verify theorem scope"}}}
+	cfg := Config{Root: t.TempDir(), Reviewer: c, Evolver: c}
+	if err := s.update(t.Context(), cfg, nil, harness.Version{Name: "v0", Prompts: map[string]string{"evolver": evolve.Prompt}}, "", nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var r gate.Result
+	if err := store.Read(filepath.Join(cfg.Root, "evolve", "round-1", "gate.json"), &r); err != nil || r.Decision != "deferred" || r.Regression != nil || s.Offline.USD != .24 || calls.Load() != 1 {
+		t.Fatal(err, r, s.Offline, calls.Load())
 	}
 }

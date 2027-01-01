@@ -25,7 +25,7 @@ func TestThreeAxes(t *testing.T) {
 	run := func(c harness.Check) Result {
 		return Verify(t.Context(), v, Proposal{Plan: capability, Check: &c}, nil, "")
 	}
-	if r := run(seed); r.Adopted || r.Identity != "unchanged" || r.Targeted != "passed" || r.Regression != "passed" {
+	if r := run(seed); r.Adopted || r.Identity != "unchanged" || r.Targeted != "passed" || r.Contracts != "passed" {
 		t.Fatal(r)
 	}
 	// The new plugin sorts before the seed. Regression must match the old ID.
@@ -41,7 +41,7 @@ if "negative" in line:
     hits=[dict(category="numeric",severity="major",line_refs=[1],claim=line,evidence="negative total",status="verified")]
 json.dump(dict(triggered=True,findings=hits,error=""),sys.stdout)`}
 	t.Setenv("PRIVATE_TEST", "hidden")
-	if r := run(c); r.Adopted || r.Regression != "inconclusive" || r.Candidate != "v1" {
+	if r := run(c); r.Adopted || r.Decision != "deferred" || r.Candidate != "v1" {
 		t.Fatal(r)
 	}
 	pair := Test{}
@@ -72,12 +72,12 @@ json.dump(dict(triggered=True,findings=hits,error=""),sys.stdout)`}
 		case 2:
 			bad.Tests.Clean = c.Tests.Positive
 		}
-		if r := run(bad); r.Adopted || r.Targeted != "failed" || r.Regression != "passed" {
+		if r := run(bad); r.Adopted || r.Targeted != "failed" || r.Contracts != "passed" {
 			t.Fatal(r)
 		}
 	}
 	c.ID = seed.ID
-	if r := run(c); r.Adopted || r.Targeted != "passed" || r.Regression != "regressed" {
+	if r := run(c); r.Adopted || r.Targeted != "passed" || r.Contracts != "failed" {
 		t.Fatal(r)
 	}
 }
@@ -119,7 +119,7 @@ func TestEdgeGate(t *testing.T) {
 	if r := run(g, bad); r.Adopted || r.Targeted != "failed" {
 		t.Fatal(r)
 	}
-	if r := run(g, edge); r.Adopted || r.Regression != "inconclusive" {
+	if r := run(g, edge); r.Adopted || r.Decision != "deferred" {
 		t.Fatal(r)
 	}
 	if err := g.Append(date, edge); err != nil {
@@ -139,7 +139,7 @@ func TestInvalidRulePackIsRepairable(t *testing.T) {
 		},
 	}}
 	r, err := Evaluate(t.Context(), harness.Version{Name: "v0"}, Proposal{Plan: capability, Check: &rule}, nil, "", nil, 1, false)
-	if err != nil || r.Adopted || r.Targeted != "failed" || r.Regression != "inconclusive" || len(r.Details) == 0 {
+	if err != nil || r.Adopted || r.Targeted != "failed" || r.Decision != "rejected" || len(r.Details) == 0 {
 		t.Fatal(r, err)
 	}
 }

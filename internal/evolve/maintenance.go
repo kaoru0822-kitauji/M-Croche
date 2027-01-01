@@ -47,12 +47,6 @@ type Contract struct {
 	Instruction string `json:"instruction"`
 }
 
-type Experience struct {
-	Paper    string            `json:"paper_id,omitempty"`
-	Events   []review.Friction `json:"events,omitempty"`
-	Rejected string            `json:"rejected,omitempty"`
-}
-
 type Feedback struct {
 	History  []review.Friction        `json:"earlier_experience,omitempty"`
 	Active   []Contract               `json:"active_checks"`

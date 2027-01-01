@@ -3,13 +3,14 @@ package evolve
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/Mila/M-Croche/internal/llm"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Mila/M-Croche/internal/harness"
+	"github.com/Mila/M-Croche/internal/llm"
 	"github.com/Mila/M-Croche/internal/paper"
 	"github.com/Mila/M-Croche/internal/review"
 )
@@ -93,5 +94,43 @@ func TestIndependentTransferDiagnosis(t *testing.T) {
 	}
 	if _, _, err := Propose(t.Context(), c, map[string]string{"evolver": Prompt}, Feedback{Events: lessons}, "repair the scope"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDependencyLessons(t *testing.T) {
+	p := paper.Bundle{ID: "blindstudy", Title: "a private manuscript"}
+	a := review.Artifact{Claims: review.ClaimMap{{Statement: "recovery requires an inverse"}}, Findings: []harness.Finding{{ID: "F1", Reviewer: "Proof", Status: "verified", Claim: "lemma assumes invertibility", Core: 1, Evidence: "the operator is singular", Category: "math"}}, Basis: "blindstudy a private manuscript labels: reject. score: 2.", Uses: map[string][]string{"F1": {"rationales/0"}}, Synthesis: &review.Synthesis{Consequences: []review.Consequence{{Finding: "F1", Lost: review.Rationale{Reason: "sole recovery proof fails"}, Survives: review.Rationale{Reason: "only the measurement"}}}, Rationales: []review.Rationale{{Reason: "a necessary premise fails", CitedIDs: []string{"F1"}}}}}
+	core := Lessons(a, p)
+	a.Synthesis.Consequences[0].Lost.Reason = "only auxiliary extension"
+	a.Synthesis.Consequences[0].Survives.Reason = "independent proof of recovery"
+	aux := Lessons(a, p)
+	if !strings.Contains(core[0].Summary, "sole recovery proof fails") || !strings.Contains(aux[0].Summary, "independent proof of recovery") {
+		t.Fatal(core, aux)
+	}
+	for _, lesson := range append(core, aux...) {
+		for _, term := range []string{"blindstudy", "private", "reject", "score", "labels"} {
+			if strings.Contains(lesson.Summary, term) {
+				t.Fatal(lesson)
+			}
+		}
+		for _, term := range []string{"proof verified", "operator is singular", "provisional synthesis"} {
+			if !strings.Contains(lesson.Summary, term) {
+				t.Fatal(lesson)
+			}
+		}
+	}
+}
+func TestMemoryPreservesExceptions(t *testing.T) {
+	var memory Memory
+	valid := review.Friction{Kind: "disproved", Category: "data_split", Summary: "returning users are the intended population"}
+	failed := review.Friction{Kind: "proposal_outcome", Category: "data_split", Summary: "requiring disjoint users changes the question"}
+	memory.Retain(valid, failed)
+	for i := range 50 {
+		e := review.Friction{Kind: "unresolved", Category: "data_split", Summary: fmt.Sprintf("overlap in cohort %d", i)}
+		memory.Retain(e, e)
+	}
+	related := memory.Related([]review.Friction{{Kind: "capability_gap", Category: "data_split"}})
+	if len(memory) > harness.AnchorCount || len(related) != 3 || !slices.Contains(related, valid) || !slices.Contains(related, failed) {
+		t.Fatal(memory, related)
 	}
 }

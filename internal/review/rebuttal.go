@@ -22,6 +22,7 @@ type Ruling struct {
 	Reason      string `json:"reason"`
 }
 type Adjudication struct {
+	Applied   []string  `json:"applied,omitempty"`
 	Decisions []Ruling  `json:"decisions"`
 	Usage     llm.Usage `json:"usage"`
 }
@@ -69,6 +70,7 @@ func Rebuttal(ctx context.Context, c *llm.Client, a Artifact, p paper.Bundle, re
 	in := harness.Input{Lines: spans.Evidence, Venue: p.Venue, ClaimTypes: []string{"rebuttal_claim"}}
 	for _, check := range v.Checks {
 		if check.Status == "active" && check.Slot == "rebuttal_defense" && check.Trigger.Matches(in) {
+			result.Applied = append(result.Applied, check.ID)
 			criteria += "\n" + check.Instruction
 		}
 	}

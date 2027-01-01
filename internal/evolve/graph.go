@@ -51,7 +51,7 @@ func extract(ctx context.Context, c *llm.Client, n *graph.Node, u *llm.Usage) er
 		return fmt.Errorf("missing extracted evidence for %s", n.ID)
 	}
 	fact := func(v item) graph.Fact {
-		f := graph.Fact{Summary: v.Summary, Date: n.PubDate}
+		f := graph.Fact{Provisional: true, Summary: v.Summary, Date: n.PubDate}
 		if v.Line >= 1 && v.Line <= len(lines) {
 			f.Quote = lines[v.Line-1]
 		}
@@ -113,6 +113,9 @@ func Remember(ctx context.Context, c *llm.Client, g *graph.Graph, p paper.Bundle
 	}
 	var edges []graph.Edge
 	for i, v := range a.Comparisons {
+		if !v.KnowledgeGap {
+			continue
+		}
 		e := graph.Edge{FromClaim: a.Claims[v.Claim-1].Statement, ToClaim: v.PriorClaim, Scope: v.Scope, FromQuote: v.SubmissionQuote, ID: fmt.Sprintf("%s-%d", p.ID, i+1), From: p.ID, To: v.Source, Relation: v.Relation, Assumption: v.Reason, Quote: v.Quote, SourceDate: dates[v.Source]}
 		edges = append(edges, e)
 	}

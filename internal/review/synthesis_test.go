@@ -373,3 +373,14 @@ func TestLeadReadingAndDependencies(t *testing.T) {
 		}
 	}
 }
+
+func TestCitedJudgmentCorrection(t *testing.T) {
+	a := Artifact{Claims: ClaimMap{{}}, Support: []Support{{ID: "S1", Kind: "specialist_check"}}}
+	response := `{"basis":"The independent proof has not been checked.","unassessed_claims":[1],"change":{"kind":"judgment_correction","category":"math","reason":"Inspect the independent proof before rejecting the theorem.","cited_ids":["S1"]},"verdict":null}`
+	if j, err := a.parseSynthesis(response); err != nil || j.Change == nil {
+		t.Fatal(j, err)
+	}
+	if _, err := a.parseSynthesis(strings.Replace(response, "S1", "S2", 1)); err == nil {
+		t.Fatal("accepted nonexistent evidence")
+	}
+}

@@ -65,7 +65,7 @@ func Sanitize(events []review.Friction, papers ...paper.Bundle) []review.Frictio
 			if !harness.ValidCategory(f.Category) {
 				continue
 			}
-		case "diagnosis", "tool_failure", "expert_correction", "failed", "disproved", "unresolved", "counterexample", "author_statement", "specialist_check", "independent_confirmation", "counterevidence", "not_comparable", "observation", "coverage_completed", "coverage_partial", "coverage_skipped", "coverage_failed":
+		case "l3_inference", "judgment_correction", "capability_gap", "proposal_outcome", "diagnosis", "tool_failure", "expert_correction", "failed", "disproved", "unresolved", "counterexample", "author_statement", "specialist_check", "independent_confirmation", "counterevidence", "not_comparable", "observation", "coverage_completed", "coverage_partial", "coverage_skipped", "coverage_failed":
 			if !harness.ValidCategory(f.Category) {
 				f.Category = "verification"
 			}
@@ -73,6 +73,11 @@ func Sanitize(events []review.Friction, papers ...paper.Bundle) []review.Frictio
 			continue
 		}
 		text := stripLiterals(f.Summary)
+		for _, p := range papers {
+			if p.Title != "" {
+				text = strings.ReplaceAll(text, p.Title, " ")
+			}
+		}
 		var words []string
 		for _, token := range strings.Fields(text) {
 			token = strings.Trim(token, ".,;:()[]!?")

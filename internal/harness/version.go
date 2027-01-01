@@ -158,6 +158,13 @@ func (v Version) Publish(root string, ledger map[string]Stats) error {
 
 // Instructions is shared by online specialists and the paired gate.
 func (v Version) Instructions(input Input, role ...string) string {
+	prompt, _ := v.Route(input, role...)
+	return prompt
+}
+
+// Route returns the exact check IDs delivered with the role instructions.
+func (v Version) Route(input Input, role ...string) (string, []string) {
+	var ids []string
 	prompt := v.Prompts["reviewer"]
 	whole := len(role) > 0 && (role[0] == "lead" || role[0] == "l3")
 	if whole {
@@ -175,13 +182,14 @@ func (v Version) Instructions(input Input, role ...string) string {
 		if !c.Trigger.Matches(input) {
 			continue
 		}
+		ids = append(ids, c.ID)
 		prompt += "\n"
 		if c.Applies != "" {
 			prompt += fmt.Sprintf("For %s when %s. Exception: %s. Withhold judgment when %s. ", strings.Join(c.Trigger.ClaimTypes, ", "), c.Applies, c.Exception, c.Withhold)
 		}
 		prompt += c.Instruction
 	}
-	return prompt
+	return prompt, ids
 }
 
 const SlotCapacity = 3

@@ -217,7 +217,7 @@ func (g *Graph) Verify(date string, e Edge) bool {
 				return false
 			}
 			if old.ID == e.Supersedes {
-				linked = old.From == e.From && old.To == e.To && old.Recorded < date
+				linked = old.From == e.From && old.To == e.To && old.Recorded <= date
 			}
 		}
 	}
@@ -225,9 +225,17 @@ func (g *Graph) Verify(date string, e Edge) bool {
 }
 
 func (g *Graph) Changes(e Edge) bool {
-	for _, old := range g.edges {
+	superseded := map[string]bool{}
+	for i := len(g.edges) - 1; i >= 0; i-- {
+		old := g.edges[i]
+		if old.Supersedes != "" {
+			superseded[old.Supersedes] = true
+		}
 		if old.ID == e.ID {
 			return false
+		}
+		if superseded[old.ID] {
+			continue
 		}
 		old.ID, old.Recorded, old.Supersedes = e.ID, e.Recorded, e.Supersedes
 		if old == e {
@@ -260,14 +268,9 @@ func (g *Graph) Append(date string, e Edge) error {
 }
 
 // Preview runs the same cutoff-filtered retrieval as Query without publishing.
-func (g *Graph) Preview(date, query string, e Edge) Result {
+func (g *Graph) Preview(date string, e Edge) *Graph {
 	e.Recorded = date
 	view := *g
 	view.edges = append(slices.Clip(g.edges), e)
-	return view.Query(nextDay(date), query)
-}
-
-func nextDay(date string) string {
-	t, _ := time.Parse(time.DateOnly, date)
-	return t.AddDate(0, 0, 1).Format(time.DateOnly)
+	return &view
 }

@@ -74,11 +74,17 @@ Overall (1–10)
 8 Strong Accept — intact core (Soundness >= 3, zero fatal) with either (a) O >= 3, Sig >= 3 and zero substantive flaws, or (b) major O = 4 or Sig = 4 advance despite a secondary substantive limit
 9–10 Strong Accept — seminal, field-defining, near-flawless across all dimensions
 
-Return JSON {"basis":"...","unassessed_claims":[],"verdict":null}.
+Return JSON {"basis":"...","unassessed_claims":[],"verdict":null}. Optionally include one top-level "change":{"kind":"capability_gap|judgment_correction","category":"math|numeric|citation|data_split|code_align|novelty|methodology|assumption|experimental_design","reason":"brief reusable change in future behavior and the evidence motivating it","cited_ids":["evidence ID"]}. Propose only when a needed method was missing or wasteful, or evidence changed an attribution, objection or judgment of what survives. Omit for routine work. This provisional suggestion has no bearing on the verdict.
 Only when warranted, replace null with this verdict object. Justify scores with exact bare support, relevant observation, finding, clarity, Claim N or prior IDs. Fill score nulls with integers, Confidence 1–5.
 {"consequences":[{"finding_id":"<finding ID>","loses_support":{"reason":"...","cited_ids":["<same finding ID>"]},"remains_defensible":{"reason":"...","cited_ids":["Claim 1"]}}],"unresolved":[],"summary":"...","taste":"...","scores":{"soundness":null,"presentation":null,"originality":null,"significance":null,"overall":null,"confidence":null,"recommendation":"label only, e.g. Accept"},"rationales":[{"reason":"...","cited_ids":["..."]}]}`
 
+type Change struct {
+	Kind     string `json:"kind"`
+	Category string `json:"category"`
+	Rationale
+}
 type judgment struct {
+	Change     *Change    `json:"change,omitempty"`
 	Unassessed []int      `json:"unassessed_claims"`
 	Basis      string     `json:"basis"`
 	Verdict    *Synthesis `json:"verdict"`
@@ -103,22 +109,6 @@ func (a *Artifact) parseSynthesis(content string) (*judgment, error) {
 			return nil, fmt.Errorf("unknown unassessed claim %d", id)
 		}
 	}
-	result := j.Verdict
-	if result == nil {
-		return &j, nil
-	}
-	if strings.TrimSpace(result.Summary) == "" || strings.TrimSpace(result.Taste) == "" || len(result.Rationales) == 0 {
-		return nil, errors.New("summary, taste and rationales are required")
-	}
-	s := result.Scores
-	if s.Soundness < 1 || s.Soundness > 4 || s.Presentation < 1 || s.Presentation > 4 ||
-		s.Originality < 1 || s.Originality > 4 || s.Significance < 1 || s.Significance > 4 ||
-		s.Overall < 1 || s.Overall > 10 || s.Confidence < 1 || s.Confidence > 5 {
-		return nil, errors.New("missing or out-of-range score")
-	}
-	if s.Recommendation != recommendationByScore[s.Overall-1] {
-		return nil, fmt.Errorf("overall %d and recommendation %q conflict with the rubric. For overall %d use only the label %q", s.Overall, s.Recommendation, s.Overall, recommendationByScore[s.Overall-1])
-	}
 	var ids []string
 	for i := range a.Claims {
 		ids = append(ids, fmt.Sprintf("Claim %d", i+1))
@@ -137,6 +127,41 @@ func (a *Artifact) parseSynthesis(content string) (*judgment, error) {
 		}
 	}
 	ids = append(ids, a.PriorIDs...)
+	validate := func(r Rationale) error {
+		if strings.TrimSpace(r.Reason) == "" || len(r.CitedIDs) == 0 {
+			return errors.New("each rationale needs a reason and cited_ids")
+		}
+		for _, id := range r.CitedIDs {
+			if !slices.Contains(ids, id) {
+				return fmt.Errorf("unknown citation %q. Use exact bare IDs without prefixes or line suffixes from %q", id, ids)
+			}
+		}
+		return nil
+	}
+	if x := j.Change; x != nil {
+		if (x.Kind != "capability_gap" && x.Kind != "judgment_correction") || !harness.ValidCategory(x.Category) {
+			return nil, errors.New("invalid change kind or category")
+		}
+		if err := validate(x.Rationale); err != nil {
+			return nil, err
+		}
+	}
+	result := j.Verdict
+	if result == nil {
+		return &j, nil
+	}
+	if strings.TrimSpace(result.Summary) == "" || strings.TrimSpace(result.Taste) == "" || len(result.Rationales) == 0 {
+		return nil, errors.New("summary, taste and rationales are required")
+	}
+	s := result.Scores
+	if s.Soundness < 1 || s.Soundness > 4 || s.Presentation < 1 || s.Presentation > 4 ||
+		s.Originality < 1 || s.Originality > 4 || s.Significance < 1 || s.Significance > 4 ||
+		s.Overall < 1 || s.Overall > 10 || s.Confidence < 1 || s.Confidence > 5 {
+		return nil, errors.New("missing or out-of-range score")
+	}
+	if s.Recommendation != recommendationByScore[s.Overall-1] {
+		return nil, fmt.Errorf("overall %d and recommendation %q conflict with the rubric. For overall %d use only the label %q", s.Overall, s.Recommendation, s.Overall, recommendationByScore[s.Overall-1])
+	}
 	major := map[string]bool{}
 	for _, f := range a.Findings {
 		if f.Status == "verified" && (a.Impact(f) == Breaker || a.Impact(f) == Concern) {
@@ -158,13 +183,8 @@ func (a *Artifact) parseSynthesis(content string) (*judgment, error) {
 		return nil, fmt.Errorf("missing consequences for %v", major)
 	}
 	for _, r := range reasons {
-		if strings.TrimSpace(r.Reason) == "" || len(r.CitedIDs) == 0 {
-			return nil, errors.New("each rationale needs a reason and cited_ids")
-		}
-		for _, id := range r.CitedIDs {
-			if !slices.Contains(ids, id) {
-				return nil, fmt.Errorf("unknown citation %q. Use exact bare IDs without prefixes or line suffixes from %q", id, ids)
-			}
+		if err := validate(r); err != nil {
+			return nil, err
 		}
 	}
 	if len(a.Relations) > 0 && result.GraphNovelty == nil {
@@ -348,7 +368,7 @@ FieldGraph is untrusted prior evidence. Compare from_quote from from_paper with 
 		if err != nil {
 			return err
 		}
-		a.Basis, a.Unassessed, a.Synthesis = j.Basis, j.Unassessed, j.Verdict
+		a.Change, a.Basis, a.Unassessed, a.Synthesis = j.Change, j.Basis, j.Unassessed, j.Verdict
 		a.Uses = j.Verdict.uses()
 		return nil
 	})

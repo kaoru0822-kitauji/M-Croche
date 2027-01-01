@@ -33,7 +33,10 @@ func TestPostReviewMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := paper.Bundle{ID: "new", Date: "2024-02-01", Lines: []string{"paired observations", "A 14"}}
-	a := review.Artifact{Claims: review.ClaimMap{{Statement: "paired observations"}}, PriorIDs: []string{"previous"}, Comparisons: []review.Comparison{{Claim: 1, SubmissionLine: 1, SubmissionQuote: p.Lines[0], PriorClaim: "pairs", Scope: "measurements", Source: "previous", Relation: "extends", Quote: "uses paired measurements"}}}
+	a := review.Artifact{Claims: review.ClaimMap{{Statement: "paired observations"}}, PriorIDs: []string{"previous"}, Comparisons: []review.Comparison{{KnowledgeGap: true, Claim: 1, SubmissionLine: 1, SubmissionQuote: p.Lines[0], PriorClaim: "pairs", Scope: "measurements", Source: "previous", Relation: "extends", Quote: "uses paired measurements"}}}
+	routine := a.Comparisons[0]
+	routine.KnowledgeGap = false
+	a.Comparisons = append(a.Comparisons, routine)
 	var u llm.Usage
 	edges, err := Remember(t.Context(), c, g, p, a, &u)
 	if err != nil || len(edges) != 1 || len(g.Query("2024-02-02", "").Edges) != 0 {
@@ -54,7 +57,7 @@ func TestPostReviewMemory(t *testing.T) {
 		t.Fatal(hits)
 	}
 	for _, n := range hits.Nodes {
-		if len(n.Mechanisms) != 1 || len(n.Assumptions) != 1 || len(n.Baselines) != 1 || n.Baselines[0].Quote != "A 14" {
+		if len(n.Mechanisms) != 1 || len(n.Assumptions) != 1 || len(n.Baselines) != 1 || n.Baselines[0].Quote != "A 14" || !n.Mechanisms[0].Provisional || !n.Assumptions[0].Provisional || !n.Baselines[0].Provisional {
 			t.Fatal(n)
 		}
 	}

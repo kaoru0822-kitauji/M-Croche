@@ -43,8 +43,8 @@ Every proposed update must pass an independent **gate** before it is promoted to
 - **Multi-Agent L1/L2/L3 Review & Verification (`internal/review/`)**: Maps core claims (`ClaimMap`), discovers dated external abstracts (`OpenAlex`, `Crossref`, `arXiv` under `pub_date < sub_date`), runs `Historian & Baseline Scout`, dispatches three L1 forensic specialists (`Proof`, `Code-Forensics`, `Literature`) plus $K$ claim-sharded L2 `Methodology` auditors with sandboxed `run_python`/`run_lean`, PDF vector/page tools, and git-history inspection, streams candidates into a 12-way `Skeptical Verifier` + `Anti-Nitpick Critic` pool with three-tier impact (`fatal` / `substantive` / `localized_fixable`), and renders a whitelist-checked `L3 Synthesis` verdict.
 - **Gated Evolution & Maintenance (`internal/evolve/`, `internal/gate/`)**:
   - Strips paper-specific identifiers and literals before evolution (`evolve.Sanitize`).
-  - Routes Fast Loop proposals by failure mechanism to `deterministic_code`, `llm_rule`, or `none`.
-  - Evaluates candidates on three axes: **identity** (rejects no-op edits), **targeted** (self-contained positive / hard-negative / clean-negative cases), and **regression** (full deterministic suites for code checks; paired `v_t` vs. `v_t+1` checks on a rotating anchor set for LLM rules).
+  - Literature can propose a new grounded comparison. L3 can cite a reusable capability gap or judgment correction. Routine reviews need no Evolver call. Independent expert audits and maintenance can still trigger changes.
+  - Compares the active and proposed reviewers anonymously on an independent target and close exception. A change needs demonstrated benefit, preserved contracts and no material loss. The gate defers incomplete comparisons. Repairs reuse identical parent work on the frozen panel.
   - Tracks per-check triggers, skips, hits, errors, runtime, and expert-overturned false alarms in `check_ledger.json`, allowing maintenance edits to narrow, demote, or retire checks and rules.
 - **Isolated Evaluation (`internal/eval/`)**: Static one-way dependency isolation—no package outside `cmd/m-croche` imports `internal/eval`. Computes precision, recall, false-alarm rate, forgetting rate, 95% bootstrap intervals, and separate online / offline / audit token and USD costs.
 
@@ -132,7 +132,7 @@ L3 explains which conclusions the panel tested and whether unfinished work could
 
 Use `--l3-field-graph` with `review` or `stream` to include up to three relevant, verified relations from the run’s graph. Both papers, the quote source and the edge recording must predate submission. Each graph-based novelty judgment cites a dated relation. Without eligible edges the ordinary historian comparisons are unchanged.
 
-## Per-paper review budgets
+## Review and update budgets
 
 Pass `--budget budget.yaml` to `review` or `stream`. Each new paper starts a fresh account. Without the flag, the existing role and process limits apply with no shared dollar or wall-time cap. The accepted YAML subset requires all fields below, two-space nesting and plain nonnegative decimal numbers. Only costs accept fractions.
 
@@ -150,11 +150,21 @@ max_tool_rounds:
   synthesis: 3
 ```
 
-All review endpoints need positive input and output prices when budgeting. Each request, including retries, reserves an estimate based on serialized bytes divided by three and the full completion cap. The account settles at the provider's reported cost or reported tokens times configured prices. HTTP 200 responses without usable usage retain their estimate. Rejected requests without reported usage release it. Actual charges can exceed an estimate. The limit governs dispatch and cannot cap a provider's invoice.
+All budgeted endpoints need positive input and output prices when budgeting. Each request, including retries, reserves an estimate based on serialized bytes divided by three and the full completion cap. The account settles at the provider's reported cost or reported tokens times configured prices. HTTP 200 responses without usable usage retain their estimate. Rejected requests without reported usage release it. Actual charges can exceed an estimate. The limit governs dispatch and cannot cap a provider's invoice.
 
-Only L3 can use the reserved time and money. Before inspecting the manuscript, L3 budgets for the next response including the expanded conversation. It keeps at least half the remaining time and the configured reserve window for the final response.
+Within a review, only L3 can use the reserved time and money. Before inspecting the manuscript, L3 budgets for the next response including the expanded conversation. It keeps at least half the remaining time and the configured reserve window for the final response.
 
-A review without a verdict stays under `partial/` and cannot serve as a checkpoint. The review records the budget and graph setting. Changing either requires a new `--out` directory. Offline evolution is outside the review budget.
+Each offline update has a separate account covering proposal generation, independent test construction, replay, judgment and one possible repair. It defaults to the paper limits. To set different update limits, append this optional block to the same file.
+
+```yaml
+update:
+  max_cost_usd: 5.00
+  max_wall_time_seconds: 900
+```
+
+Both update limits must exceed the corresponding `synthesis_reserve`, which protects comparison judgment in the update account. Each replay also observes the same per-paper limits. Gate artifacts record actual usage, parent usage saved by reuse and the original duration of that reused work.
+
+A stream records an explicit withheld verdict as an outcome. Failed syntheses stay under `partial/`. Changing the budget or graph setting requires a new `--out` directory.
 
 ---
 
@@ -170,7 +180,7 @@ internal/
   harness/           Versioned check/rule manifests, digests, publishing, instruction routing
   review/            Concurrent specialist panel, tools, bibliography grounding, skeptical verifier
   evolve/            Diagnostic sanitization, Fast Loop proposal routing, ledger maintenance
-  gate/              Three-axis adoption gate (deterministic suites + paired LLM-rule regression)
+  gate/              Contract checks and anonymous comparison of benefit and regression
   loop/              Resumable chronological stream orchestrator and Slow Loop audit runner
   llm/               OpenAI-compatible client, multimodal payloads, retries, cost accounting
   eval/              Isolated offline evaluator and multi-arm comparison tables

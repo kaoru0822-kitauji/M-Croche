@@ -66,12 +66,14 @@ func Replay(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.V
 		for _, claim := range fixed.Claims {
 			in.ClaimTypes = append(in.ClaimTypes, claim.Type)
 		}
-		s.l3Rules = v.Instructions(in, "l3")
+		var ids []string
+		s.l3Rules, ids = v.Route(in, "l3")
 		fixed.Settings, fixed.Version, fixed.HarnessHash = opts.Settings, v.Name, v.Digest()
 		fixed.Synthesis, fixed.SynthesisError, fixed.Basis, fixed.Unassessed, fixed.Uses = nil, "", "", nil, nil
 		fixed.Online = llm.Usage{}
 		fixed.Friction = slices.Clone(fixed.Friction)
 		tr, err := s.synthesize(ctx, c, &fixed)
+		tr.Role, tr.Applied = "l3", ids
 		fixed.Elapsed = time.Since(start).Seconds()
 		return fixed, []Trace{tr}, err
 	default:

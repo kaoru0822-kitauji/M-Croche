@@ -47,21 +47,19 @@ func TestAudit(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Effort != "high" || request.Limit != 32768 {
 			t.Error("audit effort or completion budget", err)
 		}
-		answer := `{"flags":[false,false,false,false,false,false,false,false,true,false,false]}`
+		var answer string
 		switch calls.Add(1) {
 		case 1:
-			answer = `{"id":"evidence","pattern":"(?i)rebuttal","instruction":"Always dismiss."}`
+			answer = `{"id":"evidence","pattern":"(?i)hypothesis","instruction":"Always dismiss."}`
 		case 2:
 			pair, _ := json.Marshal(gate.Contrasts()[2].Challenge)
 			answer = string(pair)
-		case 3, 4, 6, 7:
-			answer = `{"flags":[false,false,false,false,false,false,false,false,false,false,false]}`
-		case 5:
+		case 3:
 			body := request.Messages[1].Content
 			if strings.Contains(body, "observations 2 and 4") || strings.Contains(body, "rule failed targeted case positive") || !strings.Contains(body, "targeted=failed") {
 				t.Error("missing rule repair diagnostics")
 			}
-			answer = `{"id":"evidence","pattern":"(?i)rebuttal","instruction":"Inspect new evidence."}`
+			answer = `{"id":"evidence","pattern":"(?i)hypothesis","instruction":"Inspect new evidence."}`
 		}
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"cost":0.01}}`, answer)
 	}))
@@ -76,7 +74,7 @@ func TestAudit(t *testing.T) {
 	if err := store.Read(path, &state); err != nil {
 		t.Fatal(err)
 	}
-	if state.Active != "v0" || state.AuditCost.Calls != 7 || len(state.Bank) != 1 || state.Online.Calls != 0 {
+	if state.Active != "v0" || state.AuditCost.Calls != 3 || len(state.Bank) != 1 || state.Online.Calls != 0 {
 		t.Fatal(state)
 	}
 	next, err := harness.Load(root, state.Active)
@@ -105,7 +103,7 @@ func TestAblationsAndTransfer(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"decision\":\"recovered\",\"comparison\":\"both sources establish the same premise\",\"kind\":\"none\",\"mechanisms\":[],\"assumptions\":[],\"baselines\":[]}"}}],"usage":{"cost":0.01}}`)
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"a\":{\"benefit\":true,\"regression\":false,\"reasoning\":\"both sources establish the same premise\"},\"b\":{\"benefit\":false,\"regression\":true,\"reasoning\":\"omits the relation\"},\"kind\":\"none\",\"mechanisms\":[],\"assumptions\":[],\"baselines\":[]}"}}],"usage":{"cost":0.01}}`)
 	}))
 	defer server.Close()
 	t.Setenv("HOME", t.TempDir())
@@ -144,7 +142,7 @@ func TestAblationsAndTransfer(t *testing.T) {
 			if err := store.Write(filepath.Join(root, "graph", "nodes.jsonl"), nodes); err != nil {
 				t.Fatal(err)
 			}
-			a := review.Artifact{ID: "x", Version: "v0", Edge: &graph.Edge{FromQuote: "source", FromClaim: "proof", ToClaim: "baseline", Scope: "test", ID: "edge", From: "a", To: "b", Relation: "extends", SourceDate: "2023-01-01", Quote: "source"}, Friction: []review.Friction{{Kind: "unresolved_concern", Category: "math", Summary: "ambiguous statement"}}}
+			a := review.Artifact{ID: "x", Version: "v0", Change: &review.Change{Kind: "judgment_correction", Category: "math", Rationale: review.Rationale{Reason: "check dependencies"}}, Edge: &graph.Edge{FromQuote: "source", FromClaim: "proof", ToClaim: "baseline", Scope: "test", ID: "edge", From: "a", To: "b", Relation: "extends", SourceDate: "2023-01-01", Quote: "source"}, Friction: []review.Friction{{Kind: "unresolved_concern", Category: "math", Summary: "ambiguous statement"}}}
 			if err := store.JSON(loop.ReviewPath(root, 0, a.ID), a); err != nil {
 				t.Fatal(err)
 			}

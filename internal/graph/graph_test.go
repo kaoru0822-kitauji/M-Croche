@@ -537,4 +537,12 @@ func TestRevisionHistory(t *testing.T) {
 	if g.Verify("2023-01-01", e) {
 		t.Fatal("fabricated source")
 	}
+	e.ID, e.FromQuote, e.Scope = "restored", "removes boundedness", "independent samples"
+	if err := g.Append("2022-01-01", e); err != nil {
+		t.Fatal(err)
+	}
+	g, err = Open(dir)
+	if err != nil || g.Query("2022-01-02", "").Edges[0].ID != "restored" || g.Query("2022-01-01", "").Edges[0].ID != "first" {
+		t.Fatal(err)
+	}
 }

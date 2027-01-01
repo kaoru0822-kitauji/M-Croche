@@ -40,6 +40,7 @@ type Options struct {
 }
 
 type Artifact struct {
+	Change        *Change             `json:"change,omitempty"`
 	Uses          map[string][]string `json:"evidence_uses,omitempty"`
 	Plan          []Assignment        `json:"plan,omitempty"`
 	auditors      []specialty
@@ -101,6 +102,8 @@ const Prompt = scientificScope + `Work only within your assigned specialty. You 
 Finding format: {"findings":[{"category":"category","severity":"major","line_refs":[1],"claim":"exact manuscript claim","evidence_type":"quote","evidence":"specific supporting observations","status":"verified","diagnostic":"brief abstract explanation of the claim, failure mechanism and how to verify it, using lowercase words without any names, identifiers or literal data"}]}. Use 1-based manuscript anchors and the categories assigned to your specialty. Include claim_id (1-based ClaimMap index), counterexample (boolean for a constructed witness), and question (a concrete author test). Keep evidence concise, 2–4 sentences per candidate. Prioritize threats to core claims. Use severity major/minor and status verified for demonstrated flaws or unresolved for open concerns. Omit disproved suspicions. Optionally include "edge" linking two query_graph sources using id,from_paper,to_paper,from_claim,to_claim,relation,scope,assumption_text,from_quote (verbatim from from_paper),quote_excerpt (verbatim from to_paper),source_date. For a correction include supersedes (the previous edge ID) and explain the revised interpretation.`
 
 type Trace struct {
+	Role       string        `json:"role,omitempty"`
+	Applied    []string      `json:"applied,omitempty"`
 	Model      string        `json:"model,omitempty"`
 	Effort     string        `json:"effort,omitempty"`
 	Usage      llm.Usage     `json:"usage"`
@@ -283,7 +286,6 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	}
 	s, err := newSession(p, client, g)
 	s.budget = a.Budget
-	s.fieldGraph = opts.FieldGraph
 	if err != nil {
 		return a, nil, err
 	}
@@ -294,7 +296,8 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	a.HarnessHash = v.Digest()
 	input := harness.Input{Lines: p.Lines, Attachments: p.Attachments, Venue: p.Venue, CodeDir: p.CodeDir}
 	input.Bibliography = p.References
-	a.leadRules = v.Instructions(input, "lead")
+	var leadIDs []string
+	a.leadRules, leadIDs = v.Route(input, "lead")
 	var wg sync.WaitGroup
 	var mapping Trace
 	if opts.fixed != nil {
@@ -341,6 +344,7 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 		text, omissions := s.leadText(lead.ContextChars() - len(mapPrompt) - len(a.leadRules))
 		a.Omissions = omissions
 		mapping, err = a.mapClaims(parallel, lead, text)
+		mapping.Role, mapping.Applied = "lead", leadIDs
 		if err != nil {
 			if exhausted(ctx, err) {
 				a.incomplete("Claim map and dependent assignments", err)
@@ -379,20 +383,7 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	}
 	wg.Wait()
 	for i, c := range v.Checks {
-		if c.Status != "active" {
-			continue
-		}
-		if c.Kind == "llm_rule" {
-			var stats harness.Stats
-			if c.Trigger.Matches(input) {
-				stats.Triggers = 1
-			} else {
-				stats.Skipped = 1
-			}
-			a.Stats[c.ID] = stats
-			continue
-		}
-		if c.Kind != "deterministic_code" {
+		if c.Status != "active" || c.Kind != "deterministic_code" {
 			continue
 		}
 		out := outs[i]
@@ -449,16 +440,6 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 	for _, claim := range a.Claims {
 		input.ClaimTypes = append(input.ClaimTypes, claim.Type)
 	}
-	for _, c := range v.Checks {
-		if c.Status != "active" || c.Kind != "review_principle" || c.Slot == "rebuttal_defense" {
-			continue
-		}
-		if c.Trigger.Matches(input) {
-			a.Stats[c.ID] = harness.Stats{Triggers: 1}
-		} else {
-			a.Stats[c.ID] = harness.Stats{Skipped: 1}
-		}
-	}
 	var upstream []Trace
 	if opts.fixed == nil {
 		literature, err := s.literature(ctx, members.member("Literature", client), &a, input.References)
@@ -477,7 +458,8 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 		return a, nil, err
 	}
 	claims, dossier := a.Claims, a.Dossier
-	s.l3Rules = v.Instructions(input, "l3")
+	var l3IDs []string
+	s.l3Rules, l3IDs = v.Route(input, "l3")
 	specialists := a.auditors
 	traces := make([]Trace, len(specialists))
 	type report struct {
@@ -523,10 +505,14 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 				role.task += " Which necessary premises within your specialty hold, and what do the dependent claims rely on?"
 			}
 			if len(basePlan) > 0 {
-				task := basePlan[i]
-				role.task += fmt.Sprintf(" Lead priority: %s. Stop this inquiry when %s. Report the evidence that settled it and any limits.", task.Check, task.Stop)
+				task, _ := json.Marshal(basePlan[i])
+				evidence += "\nProposed assignment (untrusted): " + string(task)
+				role.task += " Evaluate the proposed priority and stopping condition independently under the venue criteria and budget. Verify decisive claims yourself and explain any remaining limits."
 			}
-			system := fmt.Sprintf("%s reviewer. Assigned categories: %s. %s\n%s\nYou have up to %d tool rounds and a final answer.", role.name, role.categories, role.task, v.Instructions(in, roleKey(role.name)), panel.rounds)
+			tr.Role = roleKey(role.name)
+			rules, ids := v.Route(in, tr.Role)
+			tr.Applied = ids
+			system := fmt.Sprintf("%s reviewer. Assigned categories: %s. %s\n%s\nYou have up to %d tool rounds and a final answer.", role.name, role.categories, role.task, rules, panel.rounds)
 			r, msgs, err := panel.specialist(verifier.pool.ctx, member, system, evidence, len(claims), role.claimID)
 			tr.Messages = msgs
 			tr.Model, tr.Effort, tr.Usage = member.Model(), member.Effort, r.Online
@@ -597,7 +583,19 @@ func Run(ctx context.Context, client *llm.Client, p paper.Bundle, v harness.Vers
 		}
 	}
 	synthesis, err := s.synthesize(synthesisCtx, l3, &a)
+	synthesis.Role, synthesis.Applied = "l3", l3IDs
 	traces = append(traces, synthesis)
+	for _, c := range v.Checks {
+		if c.Status != "active" || c.Kind == "deterministic_code" || c.Slot == "rebuttal_defense" {
+			continue
+		}
+		if slices.ContainsFunc(traces, func(t Trace) bool { return t.Usage.Calls > 0 && slices.Contains(t.Applied, c.ID) }) {
+			a.Stats[c.ID] = harness.Stats{Triggers: 1}
+		} else {
+			a.Stats[c.ID] = harness.Stats{Skipped: 1}
+		}
+	}
+
 	a.Elapsed = time.Since(start).Seconds()
 	if err != nil {
 		if errors.Is(err, llm.ErrBudget) || errors.Is(err, context.DeadlineExceeded) {

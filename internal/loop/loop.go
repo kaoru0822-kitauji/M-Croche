@@ -40,8 +40,9 @@ type State struct {
 	Active              string                   `json:"active_version"`
 	Block               int                      `json:"block_size"`
 	Completed           []string                 `json:"completed_papers"`
+	Contracts           []int                    `json:"contract_rounds,omitempty"`
 	Bank                gate.Bank                `json:"test_bank,omitempty"`
-	Memory              []evolve.Experience      `json:"experience_memory,omitempty"`
+	Memory              evolve.Memory            `json:"experience_memory,omitempty"`
 	Pending             []review.Friction        `json:"pending_friction"`
 	Versions            []string                 `json:"versions"`
 	Ledger              map[string]harness.Stats `json:"check_ledger"`
@@ -278,8 +279,12 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		}
 		if evolveHarness {
 			lessons := evolve.Lessons(a, p)
-			s.Memory = append(s.Memory, evolve.Experience{Paper: p.ID, Events: lessons})
-			s.Pending = append(s.Pending, lessons...)
+			s.Memory.Retain(lessons...)
+			for _, event := range lessons {
+				if (event.Kind == "capability_gap" || event.Kind == "judgment_correction") && !slices.Contains(s.Pending, event) {
+					s.Pending = append(s.Pending, event)
+				}
+			}
 		}
 		if evolveGraph && a.Edge != nil {
 			edges = append(edges, *a.Edge)
@@ -305,10 +310,8 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 	return s.drain(ctx, c, g)
 }
 
-// A review-tool invocation failure is not a scientific finding category.
-// Keep it in the checkpoint and send it with the next actionable block.
 func (s *State) ready() bool {
-	return !s.GraphOnly && !s.Frozen && len(s.Completed)%s.Block == 0 && slices.ContainsFunc(s.Pending, func(f review.Friction) bool { return f.Kind != "tool_failure" })
+	return !s.GraphOnly && !s.Frozen && len(s.Completed)%s.Block == 0 && len(s.Pending) > 0
 }
 
 func (s *State) flush(ctx context.Context, c Config, g *graph.Graph, date string) error {
@@ -357,28 +360,21 @@ type proposal struct {
 func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.Version, date string, edge *graph.Edge, edit *harness.Check, audit *AuditInput) error {
 	start := time.Now()
 	defer func() { s.OfflineWall += time.Since(start).Seconds() }()
-	summary := evolve.NewFeedback(v, s.Pending, s.Ledger)
-	// Compare across papers, without exposing the bank or paper identities.
-	current := map[review.Friction]bool{}
-	for _, e := range s.Pending {
-		current[e] = true
-	}
-	for _, entry := range s.Memory {
-		for _, event := range entry.Events {
-			if !current[event] {
-				summary.History = append(summary.History, event)
-				current[event] = true
-			}
+	var summary evolve.Feedback
+	if edge == nil {
+		events := s.Pending
+		if audit != nil {
+			events = audit.Events
 		}
-		if entry.Rejected != "" {
-			summary.History = append(summary.History, review.Friction{Kind: "rejected", Summary: entry.Rejected})
-		}
+		summary = evolve.NewFeedback(v, events, s.Ledger)
+		summary.History = s.Memory.Related(events)
 	}
+	work, judge, cancel := s.Budget.UpdateContexts(ctx)
+	defer cancel()
+	parents := gate.Parents{}
+	account := &s.Offline
 	if audit != nil {
-		summary.Events = audit.Events
-	}
-	if edge != nil {
-		summary = evolve.Feedback{}
+		account = &s.AuditCost
 	}
 	repair := ""
 	s.Round++
@@ -393,6 +389,16 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 			return err
 		}
 		var p proposal
+		interrupted := func(err error) error {
+			if ctx.Err() != nil || !errors.Is(err, llm.ErrBudget) && !errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
+			if saveErr := store.JSON(filepath.Join(dir, "proposal.json"), p); saveErr != nil {
+				return saveErr
+			}
+			account.Add(p.Usage)
+			return store.JSON(filepath.Join(dir, "gate.json"), gate.Result{Parent: v.Name, Decision: "deferred", Judgment: gate.Judgment{Reasoning: err.Error()}, Offline: p.Usage, Retry: attempt})
+		}
 		path := filepath.Join(dir, "proposal.json")
 		if err := store.Read(path, &p); errors.Is(err, os.ErrNotExist) {
 			p.Edge = edge
@@ -402,12 +408,12 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 				var check harness.Check
 				var err error
 				if audit != nil {
-					check, p.Usage, err = evolve.Rule(ctx, c.Evolver, summary, audit.Tests, repair)
+					check, p.Usage, err = evolve.Rule(work, c.Evolver, summary, audit.Tests, repair)
 				} else {
-					check, p.Usage, err = evolve.Propose(ctx, c.Evolver, v.Prompts, summary, repair)
+					check, p.Usage, err = evolve.Propose(work, c.Evolver, v.Prompts, summary, repair)
 				}
 				if err != nil {
-					return err
+					return interrupted(err)
 				}
 				if check.Kind == "none" {
 					p.NoOp = true
@@ -432,28 +438,41 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 					if edge == nil && !c.Ungated {
 						diagnosis := summary.Events
 						if p.Check.Diagnosis != "" {
-							diagnosis = evolve.Sanitize([]review.Friction{{Kind: "diagnosis", Summary: p.Check.Diagnosis}})
+							kind := "diagnosis"
+							if len(summary.Events) == 1 {
+								kind = summary.Events[0].Kind
+							}
+							diagnosis = evolve.Sanitize([]review.Friction{{Kind: kind, Summary: p.Check.Diagnosis}})
 						}
 						if edit == nil {
-							pair, err := evolve.Construct(ctx, c.Evolver, diagnosis, &p.Usage)
+							pair, err := evolve.Construct(work, c.Evolver, diagnosis, &p.Usage)
 							if err != nil {
-								return err
+								return interrupted(err)
 							}
 							p.Panel = []gate.Test{{Challenge: pair, Capability: p.Check.Slot}}
-							p.Panel = append(p.Panel, s.Bank.Sample(s.Round)...)
+							for _, t := range s.Bank.Sample(p.Check) {
+								p.Panel.Include(t)
+							}
 						} else {
 							var err error
-							p.Panel, err = s.maintenancePanel(ctx, c, edit, diagnosis, &p.Usage)
+							p.Panel, err = s.maintenancePanel(work, c, edit, diagnosis, &p.Usage)
 							if err != nil {
+								return interrupted(err)
+							}
+						}
+						for _, round := range s.Contracts {
+							var old proposal
+							if err := store.Read(filepath.Join(c.Root, "evolve", fmt.Sprintf("round-%d", round), "proposal.json"), &old); err != nil {
 								return err
 							}
+							t := old.Panel[0]
+							t.Required = true
+							p.Panel.Include(t)
 						}
 						if len(p.Panel) > 0 {
 							for _, contrast := range gate.Contrasts() {
 								if contrast.Role == p.Panel[0].Role || p.Panel[0].Role == "lead" || p.Panel[0].Role == "l3" {
-									if !slices.ContainsFunc(p.Panel, func(x gate.Test) bool { return reflect.DeepEqual(x.Challenge, contrast.Challenge) }) {
-										p.Panel = append(p.Panel, contrast)
-									}
+									p.Panel.Include(contrast)
 								}
 							}
 						}
@@ -470,7 +489,7 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 			return err
 		}
 		if p.NoOp {
-			s.Offline.Add(p.Usage)
+			account.Add(p.Usage)
 			return nil
 		}
 		if attempt == 0 {
@@ -480,7 +499,7 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 		var r gate.Result
 		path = filepath.Join(dir, "gate.json")
 		if err := store.Read(path, &r); errors.Is(err, os.ErrNotExist) {
-			r, err = gate.Evaluate(ctx, v, p.Proposal, g, date, c.Reviewer, s.Round, c.Ungated && audit == nil)
+			r, err = gate.Compare(work, judge, v, p.Proposal, g, date, c.Reviewer, s.Round, c.Ungated && audit == nil, parents)
 			if err != nil {
 				return err
 			}
@@ -495,23 +514,17 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 		} else if err != nil {
 			return err
 		}
-		if audit != nil {
-			s.AuditCost.Add(r.Offline)
-		} else {
-			s.Offline.Add(r.Offline)
-		}
+		account.Add(r.Offline)
 		if len(p.Panel) > 0 && edit == nil {
-			test := p.Panel[0]
-			test.Serious = r.Regression == "regressed" || r.Targeted == "failed" && len(r.Trials) > 0
-			s.Bank.Retain(test)
-			if r.Regression == "regressed" && len(r.Trials) > 0 {
-				for _, x := range p.Panel[1:] {
-					if x.Capability == r.Trials[len(r.Trials)-1].Capability {
-						x.Serious = true
-						s.Bank.Retain(x)
-					}
-				}
+			t := p.Panel[0]
+			t.LastUsed = s.Round
+			s.Bank.Retain(t)
+			if r.Adopted {
+				s.Contracts = append(s.Contracts, s.Round)
 			}
+		}
+		if p.Edge == nil {
+			s.Bank.Record(p.Panel, r.Trials, s.Round)
 		}
 		if r.Adopted {
 			if p.Edge != nil {
@@ -531,10 +544,26 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 			s.Versions = append(s.Versions, next.Name)
 			return nil
 		}
-		if p.Check != nil {
-			s.Memory = append(s.Memory, evolve.Experience{Rejected: fmt.Sprintf("%s %s targeted=%s regression=%s", p.Check.Kind, p.Check.Slot, r.Targeted, r.Regression)})
+		if p.Edge != nil {
+			return nil
 		}
-		if r.Identity == "unchanged" || edge != nil || edit != nil || c.Ungated {
+		// Only the diagnosis and disposition may enter future prompts. Case
+		// details and the judge's reasoning stay in the frozen round.
+		outcome := r.Decision
+		switch {
+		case r.Regression != nil && *r.Regression:
+			outcome += " material loss"
+		case r.Contracts == "failed":
+			outcome += " failed required contract"
+		case r.Benefit != nil && !*r.Benefit:
+			outcome += " no intended gain"
+		case r.Targeted == "failed":
+			outcome += " failed development or routing checks"
+		}
+		for _, e := range summary.Events {
+			s.Memory.Retain(evolve.Sanitize([]review.Friction{{Kind: "proposal_outcome", Category: e.Category, Summary: p.Check.Diagnosis + " " + outcome}})...)
+		}
+		if r.Decision == "deferred" || r.Identity == "unchanged" || edit != nil || c.Ungated {
 			break
 		}
 		if attempt == 0 {
@@ -548,11 +577,7 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 			if err != nil {
 				return err
 			}
-			repair = fmt.Sprintf("\nRepair this same method once, preserving its intended scope and completing any omitted development cases. Your previous manifest: %s\nGate targeted=%s, activation=%s, regression=%s.", raw, r.Targeted, r.Activation, r.Regression)
-			if n := len(r.Trials); n > 0 {
-				last := r.Trials[n-1]
-				repair += " " + last.Stage + " comparison: " + last.Assessment
-			}
+			repair = fmt.Sprintf("\nRepair the same method once, preserving its scope and completing any omitted development cases. Your previous manifest was %s. Gate targeted=%s, activation=%s. Outcome was %s.", raw, r.Targeted, r.Activation, outcome)
 		}
 	}
 	return nil
@@ -569,29 +594,13 @@ func developmentCases(original, repair harness.Pack) harness.Pack {
 	return harness.Pack{Positive: keep(original.Positive, repair.Positive), Hard: keep(original.Hard, repair.Hard), Clean: keep(original.Clean, repair.Clean)}
 }
 
-func matchesEdit(edit *harness.Check, t gate.Test) bool {
-	switch edit.Kind {
-	case "review_principle":
-		return slices.Contains(edit.TargetRoles, t.Role) && (t.Role == "lead" || edit.Trigger.Matches(t.Transfer.Input))
-	case "deterministic_code":
-		return t.Capability == edit.Slot && t.Transfer.Line > 0 && t.Transfer.Category != ""
-	default:
-		return true
-	}
-}
-
 func (s *State) maintenancePanel(ctx context.Context, c Config, edit *harness.Check, diagnosis []review.Friction, usage *llm.Usage) ([]gate.Test, error) {
-	sampled := s.Bank.Sample(s.Round)
-	var panel []gate.Test
-	addUnique := func(t gate.Test) {
-		if !slices.ContainsFunc(panel, func(x gate.Test) bool { return reflect.DeepEqual(x.Challenge, t.Challenge) }) {
-			panel = append(panel, t)
-		}
-	}
+	sampled := s.Bank.Sample(edit)
+	var panel gate.Bank
 	if edit.Status == "active" {
-		for _, t := range s.Bank {
-			if matchesEdit(edit, t) {
-				addUnique(t)
+		for _, t := range sampled {
+			if t.Matches(edit) {
+				panel.Include(t)
 				break
 			}
 		}
@@ -603,16 +612,16 @@ func (s *State) maintenancePanel(ctx context.Context, c Config, edit *harness.Ch
 			if err != nil {
 				return nil, err
 			}
-			addUnique(gate.Test{Challenge: pair, Capability: edit.Slot})
+			panel.Include(gate.Test{Challenge: pair, Capability: edit.Slot})
 		}
 	}
 	for _, t := range sampled {
-		addUnique(t)
+		panel.Include(t)
 	}
 	if edit.Status != "active" && len(panel) == 0 {
 		for _, contrast := range gate.Contrasts() {
 			if len(edit.TargetRoles) == 0 || slices.Contains(edit.TargetRoles, contrast.Role) || slices.Contains(edit.TargetRoles, "lead") || slices.Contains(edit.TargetRoles, "l3") {
-				addUnique(contrast)
+				panel.Include(contrast)
 			}
 		}
 	}

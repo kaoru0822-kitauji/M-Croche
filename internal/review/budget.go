@@ -15,6 +15,10 @@ import (
 )
 
 type Budget struct {
+	Update struct {
+		Cost    float64 `json:"max_cost_usd"`
+		Seconds int     `json:"max_wall_time_seconds"`
+	} `json:"update"`
 	Cost       float64 `json:"max_cost_usd"`
 	Seconds    int     `json:"max_wall_time_seconds"`
 	Concurrent int     `json:"max_concurrent_calls"`
@@ -45,6 +49,7 @@ func LoadBudget(path string) (*Budget, error) {
 		"max_tool_rounds.verifier": &b.Rounds.Verifier, "max_tool_rounds.synthesis": &b.Rounds.Synthesis,
 	}
 	entry := regexp.MustCompile(`^(  )?([a-z_]+):( +([0-9]+(\.[0-9]+)?))?( +#.*)? *$`)
+	update := false
 	parent := ""
 	scan := bufio.NewScanner(f)
 	for line := 1; scan.Scan(); line++ {
@@ -61,6 +66,12 @@ func LoadBudget(path string) (*Budget, error) {
 			key = parent + "." + key
 		} else {
 			parent = ""
+		}
+		if key == "update" && !update {
+			update = true
+			fields["update"] = nil
+			fields["update.max_cost_usd"] = &b.Update.Cost
+			fields["update.max_wall_time_seconds"] = &b.Update.Seconds
 		}
 		dst, ok := fields[key]
 		if !ok {
@@ -90,6 +101,9 @@ func LoadBudget(path string) (*Budget, error) {
 	for k := range fields {
 		return nil, fmt.Errorf("budget missing %s", k)
 	}
+	if update && (b.Update.Cost <= b.Reserve.Cost || b.Update.Seconds <= b.Reserve.Seconds) {
+		return nil, errors.New("update budget must exceed judgment reserve")
+	}
 	if b.Cost <= b.Reserve.Cost || b.Seconds <= b.Reserve.Seconds || b.Concurrent == 0 || b.Rounds.Proof == 0 || b.Rounds.Methodology == 0 || b.Rounds.Verifier == 0 {
 		return nil, errors.New("budget limits must be positive and exceed reserves (synthesis rounds may be zero)")
 	}
@@ -117,4 +131,17 @@ func (b *Budget) contexts(ctx context.Context, start time.Time) (context.Context
 	work, synthesis := llm.WithBudget(full, b.Concurrent, b.Cost, b.Reserve.Cost)
 	work, stop := context.WithDeadlineCause(work, start.Add(time.Duration(b.Seconds-b.Reserve.Seconds)*time.Second), errTime)
 	return work, synthesis, func() { stop(); cancel() }
+}
+
+// UpdateContexts shares one account across proposal, test construction,
+// matched replays and repair. Only the judge can draw on the reserve.
+func (b *Budget) UpdateContexts(ctx context.Context) (context.Context, context.Context, context.CancelFunc) {
+	if b == nil {
+		return ctx, ctx, func() {}
+	}
+	limits := *b
+	if b.Update.Cost > 0 {
+		limits.Cost, limits.Seconds = b.Update.Cost, b.Update.Seconds
+	}
+	return limits.contexts(ctx, time.Now())
 }
