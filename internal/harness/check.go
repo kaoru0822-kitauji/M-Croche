@@ -116,7 +116,7 @@ type Check struct {
 var idPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 func (c Check) Validate() error {
-	if !idPattern.MatchString(c.ID) || !slices.Contains([]string{"deterministic_code", "llm_rule", "review_principle"}, c.Kind) || !slices.Contains([]string{"active", "demoted", "retired"}, c.Status) || c.Timeout < 1 || c.Timeout > 10 {
+	if !idPattern.MatchString(c.ID) || !slices.Contains([]string{"deterministic_code", "llm_rule", "review_principle"}, c.Kind) || !slices.Contains([]string{"active", "demoted", "retired"}, c.Status) || c.Kind == "deterministic_code" && (c.Timeout < 1 || c.Timeout > 10) {
 		return errors.New("invalid check metadata")
 	}
 	if c.Slot != "" && !slices.Contains([]string{"proof_assumption", "methodology_design", "code_align", "prior_work_baseline", "rebuttal_defense"}, c.Slot) {

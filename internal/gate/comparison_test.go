@@ -18,7 +18,7 @@ func TestIndependentAdoption(t *testing.T) {
 	// Only the role model gets the intervention. Both anonymous outputs must
 	// reach adjudication, including the same measured effect on the control.
 	pair := Contrasts()[1]
-	ch := harness.Check{CheckManifest: harness.CheckManifest{ID: "hardware", Kind: "review_principle", Status: "active", Slot: "methodology_design", TargetRoles: []string{"methodology"}, Instruction: "Separate resource changes from method effects.", Timeout: 5, Trigger: harness.Trigger{ClaimTypes: []string{"efficiency_claim"}}, Tests: harness.Pack{Positive: pair.Transfer.Input, Hard: pair.Exception.Input, Clean: harness.Input{Lines: []string{"No timing claim."}}}}}
+	ch := harness.Check{CheckManifest: harness.CheckManifest{ID: "hardware", Kind: "review_principle", Status: "active", Slot: "methodology_design", TargetRoles: []string{"methodology"}, Instruction: "Separate resource changes from method effects.", Trigger: harness.Trigger{ClaimTypes: []string{"efficiency_claim"}}, Tests: harness.Pack{Positive: pair.Transfer.Input, Hard: pair.Exception.Input, Clean: harness.Input{Lines: []string{"No timing claim."}}}}}
 	ch.Tests.Positive.Lines = []string{"Throughput comparison changes memory."}
 	ch.Tests.Hard.Lines = []string{"Memory matched."}
 	for _, mode := range []string{"gain", "tie", "uncertain", "wrong role"} {

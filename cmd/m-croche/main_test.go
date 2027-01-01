@@ -58,7 +58,7 @@ func TestAudit(t *testing.T) {
 			answer = `{"flags":[false,false,false,false,false,false,false,false,false,false,false]}`
 		case 5:
 			body := request.Messages[1].Content
-			if strings.Contains(body, "rule failed targeted case positive") || !strings.Contains(body, "targeted=failed") {
+			if strings.Contains(body, "observations 2 and 4") || strings.Contains(body, "rule failed targeted case positive") || !strings.Contains(body, "targeted=failed") {
 				t.Error("missing rule repair diagnostics")
 			}
 			answer = `{"id":"evidence","pattern":"(?i)rebuttal","instruction":"Inspect new evidence."}`

@@ -61,16 +61,16 @@ func Sanitize(events []review.Friction, papers ...paper.Bundle) []review.Frictio
 	var out []review.Friction
 	for _, f := range events {
 		switch f.Kind {
-		case "expensive_discovery", "tool_failure", "unresolved_concern", "panel_disagreement", "expert_correction",
-			"failed", "disproved", "unresolved", "counterexample", "author_statement", "specialist_check", "independent_confirmation", "counterevidence", "not_comparable", "observation", "coverage_completed", "coverage_partial", "coverage_skipped", "coverage_failed":
-		default:
-			continue
-		}
-		if !harness.ValidCategory(f.Category) {
-			if f.Kind != "tool_failure" && f.Kind != "expert_correction" {
+		case "expensive_discovery", "unresolved_concern", "panel_disagreement":
+			if !harness.ValidCategory(f.Category) {
 				continue
 			}
-			f.Category = "verification"
+		case "diagnosis", "tool_failure", "expert_correction", "failed", "disproved", "unresolved", "counterexample", "author_statement", "specialist_check", "independent_confirmation", "counterevidence", "not_comparable", "observation", "coverage_completed", "coverage_partial", "coverage_skipped", "coverage_failed":
+			if !harness.ValidCategory(f.Category) {
+				f.Category = "verification"
+			}
+		default:
+			continue
 		}
 		text := stripLiterals(f.Summary)
 		var words []string
@@ -92,9 +92,9 @@ const Prompt = `Choose ONE reusable verification method from the sanitized frict
 - For a conceptual issue about design, assumptions, comparison, or claim scope choose review_principle. Route by the underlying scientific claim type. For a narrow textual check use llm_rule. Use a concise instruction specifying what evidence to compare, how to disprove the concern, and when to abstain. Express the evidence and applicability criteria affirmatively. Use patterns only for routing textual checks.
 - Choose deterministic_code only when a general algorithm can decide the issue from concrete data, such as tabular, numeric, code-structure or citation checks.
 - If the diagnostics do not support a reusable check, return {"kind":"none"} alone.
-For llm_rule and deterministic_code return {"id":"short-lowercase-name","kind":"llm_rule or deterministic_code","slot":"semantic slot","status":"active","trigger":{"pattern":"case-insensitive Go regexp for applicable lines"},"timeout_sec":5,"tests":{"positive":INPUT,"hard_negative":INPUT,"clean_negative":INPUT}}.
+Use only these semantic slots for every check: proof_assumption, methodology_design, code_align, prior_work_baseline or rebuttal_defense. For llm_rule and deterministic_code return {"id":"short-lowercase-name","kind":"llm_rule or deterministic_code","slot":"semantic slot","status":"active","trigger":{"pattern":"case-insensitive Go regexp for applicable lines"},"timeout_sec":5,"tests":{"positive":INPUT,"hard_negative":INPUT,"clean_negative":INPUT}}.
 For llm_rule add "instruction" and omit entrypoint. For deterministic_code add "entrypoint":["python3","run.py"]. When a slot is full, consolidate compatible same-slot principles or deterministic checks using a replaces array of active IDs of the same kind, preserving their contracts.
-For a review_principle return {"id":"short-lowercase-name","kind":"review_principle","slot":"semantic slot","target_roles":["role"],"status":"active","trigger":{"claim_types":["type"]},"instruction":"transferable evidence test with a materiality and abstention criterion","timeout_sec":5,"tests":{"positive":INPUT,"hard_negative":INPUT,"clean_negative":INPUT}}. Choose slot proof_assumption, methodology_design, code_align or prior_work_baseline and relevant roles from proof, methodology, code, literature, lead (premises, independent support and audit planning), l3 (trace corrections through necessary dependencies). Include "applies", "exception" and "withhold" strings stating applicability, a valid exception and when to withhold judgment. Compare analogous mechanisms across fields and preserve differences in the question being tested. Teach evidence inspection only. Never encode tastes, ratings or preferred conclusions. Every positive and hard_negative INPUT for a review_principle MUST include the triggering claim_types array (chosen from theoretical_bound, efficiency_claim, ablation_claim, empirical_sota, prior_work_novelty, data_protocol, other). Positive and hard negative share the triggering claim type.
+For a review_principle return {"id":"short-lowercase-name","purpose":"improve_capability","diagnosis":"specific transferable failure","kind":"review_principle","slot":"semantic slot","target_roles":["role"],"status":"active","trigger":{"claim_types":["type"]},"instruction":"transferable evidence test with a materiality and abstention criterion","tests":{"positive":INPUT,"hard_negative":INPUT,"clean_negative":INPUT}}. Choose slot proof_assumption, methodology_design, code_align or prior_work_baseline and relevant roles from proof, methodology, code, literature, lead (premises, independent support and audit planning), l3 (trace corrections through necessary dependencies). Include "applies", "exception" and "withhold" strings stating applicability, a valid exception and when to withhold judgment. Compare analogous mechanisms across fields and preserve differences in the question being tested. Teach evidence inspection only. Never encode tastes, ratings or preferred conclusions. Every positive and hard_negative INPUT for a review_principle MUST include the triggering claim_types array (chosen from theoretical_bound, efficiency_claim, ablation_claim, empirical_sota, prior_work_novelty, data_protocol, other). Positive and hard negative share the triggering claim type.
 Each INPUT is {"paper_lines":["line one","line two"],"attachments":[],"code_dir":"","venue":""}. Attachments use name and text. Invent three short independent examples without identifying details or expected answers. Positive demonstrates the flaw. Hard negative uses the same trigger and domain but satisfies the requirement. Clean negative is unrelated and correct. Scope the trigger to relevant concepts or use suffix for a file type. Use Go regexp syntax for textual patterns. Use JSON newline escapes.`
 
 const ScriptPrompt = `Implement the plugin described by the supplied manifest and diagnostics. Return ONLY JSON {"lines":["import json, sys","..."]} with the code of run.py as an array of source lines preserving indentation. Use under 50 lines, Python 3.9 standard library only, no filesystem, network, process or environment access. Read one INPUT via json.load(sys.stdin) and work directly with attachment text. Generalize to other wording, names and formats. Do not hardcode test data. Print only JSON {"triggered":true,"findings":[],"error":""}. Report confirmed flaws only. Each finding must contain category (given scientific category), severity "major" or "minor", line_refs (array of 1-based manuscript line numbers), claim (verbatim line), evidence (specific observations), status "verified". Both negatives must have no findings.`

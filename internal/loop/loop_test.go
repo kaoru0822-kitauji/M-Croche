@@ -260,6 +260,16 @@ func TestToolFailureWaitsForScientificDiagnostic(t *testing.T) {
 	}
 }
 
+func TestRepairMissingDevelopmentCase(t *testing.T) {
+	original := harness.Pack{Positive: harness.Input{Lines: []string{"error"}}, Hard: harness.Input{Lines: []string{"legitimate exception"}}}
+	repair := harness.Pack{Hard: harness.Input{Lines: []string{"easier alternative"}}, Clean: harness.Input{Lines: []string{"unrelated study"}}}
+	got := developmentCases(original, repair)
+	original.Clean = repair.Clean
+	if !reflect.DeepEqual(got, original) {
+		t.Fatal(got)
+	}
+}
+
 func TestFastRuleRepair(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -275,7 +285,7 @@ func TestFastRuleRepair(t *testing.T) {
 			pair, _ := json.Marshal(gate.Contrasts()[0].Challenge)
 			answer = string(pair)
 		case 1, 5:
-			if n == 5 && !strings.Contains(string(raw), "targeted=failed") {
+			if n == 5 && (!strings.Contains(string(raw), "targeted=failed") || !strings.Contains(string(raw), "proof-scope") || strings.Contains(string(raw), "calibration experiment")) {
 				t.Error("missing repair detail")
 			}
 			answer = `{"id":"proof-scope","kind":"llm_rule","status":"active","instruction":"Compare proof assumptions with the statement.","trigger":{"pattern":"proof"},"timeout_sec":5,"tests":{"positive":{"paper_lines":["proof assumes an unstated bound"]},"hard_negative":{"paper_lines":["proof uses an explicit bound"]},"clean_negative":{"paper_lines":["descriptive study"]}}}`
@@ -466,8 +476,19 @@ func TestFreezeRequiresVerdict(t *testing.T) {
 			t.Fatal("saved partial assessment as a checkpoint")
 		}
 	}
+	streamPath := ReviewPath(t.TempDir(), 0, p.ID)
+	abstention, err := freeze(t.Context(), Config{Reviewer: c, Stream: true}, p, harness.Version{Name: "v0"}, nil, streamPath)
+	if err != nil || abstention.Synthesis != nil || abstention.Basis == "" {
+		t.Fatal(err, abstention)
+	}
+	if _, err := freeze(t.Context(), Config{Reviewer: c}, p, harness.Version{Name: "v0"}, nil, streamPath); !errors.Is(err, review.ErrWithheld) {
+		t.Fatal("withheld decision became a verdict", err)
+	}
 	// A clean proof audit supplies a basis without producing any findings.
 	audit.Store("Proof")
+	if a, err := freeze(t.Context(), Config{Reviewer: c, Stream: true}, p, harness.Version{Name: "v0"}, nil, streamPath); err != nil || a.Synthesis != nil || a.Basis != abstention.Basis {
+		t.Fatal("retried an abstention", err)
+	}
 	complete, err := run()
 	if err != nil || complete.Synthesis == nil || len(complete.Findings) != 0 {
 		t.Fatal(err, complete)
@@ -475,5 +496,45 @@ func TestFreezeRequiresVerdict(t *testing.T) {
 	srv.Close()
 	if resumed, err := run(); err != nil || resumed.Basis != complete.Basis {
 		t.Fatal("failed to reuse completed review", err)
+	}
+}
+
+func TestDelayedCorrectionAgainstActiveParent(t *testing.T) {
+	root := t.TempDir()
+	checks, err := v0.Checks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := harness.Version{Name: "v0", Checks: checks}
+	if err := v.Publish(root, nil); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "correction.json")
+	edge := graph.Edge{ID: "unknown"}
+	if err := store.JSON(path, AuditInput{Revision: &edge, Events: []review.Friction{{Kind: "expert_correction", Summary: "scope narrower than claimed"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := QueueAudit(root, path); err != nil {
+		t.Fatal(err)
+	}
+	// An intervening adoption changes the parent before the delayed audit.
+	active := v.Advance()
+	active.Prompts = map[string]string{"reviewer": "Inspect shared assumptions."}
+	if err := active.Publish(root, nil); err != nil {
+		t.Fatal(err)
+	}
+	s := State{Active: active.Name, AsOf: "2025-04-01"}
+	g, err := graph.Open(filepath.Join(root, "graph"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.drain(t.Context(), Config{Root: root}, g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var r gate.Result
+	if err := store.Read(filepath.Join(root, "evolve", "round-1", "gate.json"), &r); err != nil || r.Parent != active.Name || r.Adopted || s.Round != 1 || len(s.Memory) != 1 || len(s.Audits) != 1 {
+		t.Fatal(err, r, s)
 	}
 }

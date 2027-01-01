@@ -723,3 +723,27 @@ func TestCounterfactualReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDependencyRepairPath(t *testing.T) {
+	claims := ClaimMap{{DependsOn: []int{2}}, {DependsOn: []int{3}}, {DependsOn: []int{2}}}
+	if err := claims.dependencies(); err == nil || !strings.Contains(err.Error(), "[2 3 2]") {
+		t.Fatal(err)
+	}
+	claims[2].DependsOn = nil
+	if err := claims.dependencies(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFocusedSpecialistPlan(t *testing.T) {
+	claims := ClaimMap{{}, {}}
+	plan := []Assignment{{Role: "proof", Claim: 2, Check: "extension", Stop: "counterexample found"}, {Role: "proof", Claim: 1, Check: "main theorem", Stop: "premises checked"}, {Role: "code", Claim: 1, Check: "compute", Stop: "verified"}}
+	selected, skipped, err := claims.assign(plan)
+	if err != nil || len(selected) != 3 || selected[0].name != "Proof" || selected[0].claimID != 2 || selected[1].claimID != 1 || selected[2].name != "Code-Forensics" || len(skipped) != 3 {
+		t.Fatal(selected, skipped, err)
+	}
+	plan[0].Claim = 3
+	if _, _, err := claims.assign(plan); err == nil {
+		t.Fatal("unknown claim")
+	}
+}

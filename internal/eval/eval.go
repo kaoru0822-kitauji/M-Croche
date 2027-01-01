@@ -172,6 +172,7 @@ func Score(root, labels string) error {
 	total := llm.Usage{}
 	total.Add(s.Online)
 	total.Add(s.Offline)
+	total.Add(s.AuditCost)
 	for prefix, u := range map[string]llm.Usage{"online_": s.Online, "": total} {
 		scores[prefix+"tokens_per_finding"] = ratio(u.Prompt+u.Completion, hits)
 		var dollars *float64

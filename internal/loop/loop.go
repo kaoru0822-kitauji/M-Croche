@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	v0 "github.com/Mila/M-Croche/checks/v0"
 	"github.com/Mila/M-Croche/internal/evolve"
@@ -25,6 +26,9 @@ import (
 
 type State struct {
 	review.Settings
+	AsOf                string                   `json:"as_of"`
+	Audits              []string                 `json:"processed_audits,omitempty"`
+	OfflineWall         float64                  `json:"offline_wall_sec"`
 	GraphOnly           bool                     `json:"graph_only"`
 	HarnessOnly         bool                     `json:"harness_only"`
 	FromVersion         string                   `json:"from_version,omitempty"`
@@ -48,6 +52,7 @@ type State struct {
 
 type Config struct {
 	Review                 review.Options
+	Stream                 bool
 	Offline                bool
 	GraphOnly, HarnessOnly bool
 	FromVersion            string
@@ -115,17 +120,25 @@ func freeze(ctx context.Context, c Config, p paper.Bundle, v harness.Version, g 
 		if a.ID != p.ID || a.Version != v.Name {
 			return a, errors.New("frozen review mismatch")
 		}
+		if !c.Stream && a.SynthesisError == review.ErrWithheld.Error() {
+			return a, review.ErrWithheld
+		}
 		return a, checkSettings(a.Settings, c.Review.Settings)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return a, err
 	}
 	a, trace, err := review.Run(ctx, c.Reviewer, p, v, g, c.Review)
+	// An explicit abstention is an outcome in a chronological experiment.
+	// Preserve its basis and null verdict. Never retry for a score.
+	if c.Stream && errors.Is(err, review.ErrWithheld) {
+		return a, writeReview(path, a, trace)
+	}
 	if err != nil {
 		if a.SynthesisError == "" {
 			return a, err
 		}
-		// Only a complete review can be reused as a frozen checkpoint.
+		// Errors are never replayable stream outcomes.
 		path = filepath.Join(filepath.Dir(path), "partial", "review.json")
 	}
 	return a, errors.Join(err, writeReview(path, a, trace))
@@ -225,6 +238,11 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if _, err := os.Stat(ReviewPath(c.Root, i, p.ID)); errors.Is(err, os.ErrNotExist) {
+			if err := s.drain(ctx, c, g); err != nil {
+				return err
+			}
+		}
 		v, err := harness.Load(c.Root, s.Active)
 		if err != nil {
 			return err
@@ -236,7 +254,9 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 		var edges []graph.Edge
 		if evolveGraph && len(p.Lines) > 0 {
 			blind, _ := p.Blind()
+			start := time.Now()
 			edges, err = evolve.Remember(ctx, c.Reviewer, g, blind, a, &s.Offline)
+			s.OfflineWall += time.Since(start).Seconds()
 			if err != nil {
 				return errors.Join(fmt.Errorf("graph extraction %s: %w", p.ID, err), store.JSON(path, s))
 			}
@@ -252,6 +272,7 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 			s.Ledger[id] = stats
 		}
 		s.Completed = append(s.Completed, p.ID)
+		s.AsOf = p.Date
 		if err := store.JSON(filepath.Join(c.Root, "check_ledger.json"), s.Ledger); err != nil {
 			return err
 		}
@@ -277,19 +298,17 @@ func Run(ctx context.Context, c Config, papers []paper.Bundle) error {
 			if err := s.flush(ctx, c, g, p.Date); err != nil {
 				return err
 			}
-			continue
-		}
-		if err := store.JSON(path, s); err != nil {
+		} else if err := store.JSON(path, s); err != nil {
 			return err
 		}
 	}
-	return nil
+	return s.drain(ctx, c, g)
 }
 
 // A review-tool invocation failure is not a scientific finding category.
 // Keep it in the checkpoint and send it with the next actionable block.
 func (s *State) ready() bool {
-	return !s.GraphOnly && !s.Frozen && len(s.Completed)%s.Block == 0 && slices.ContainsFunc(s.Pending, func(f review.Friction) bool { return harness.ValidCategory(f.Category) })
+	return !s.GraphOnly && !s.Frozen && len(s.Completed)%s.Block == 0 && slices.ContainsFunc(s.Pending, func(f review.Friction) bool { return f.Kind != "tool_failure" })
 }
 
 func (s *State) flush(ctx context.Context, c Config, g *graph.Graph, date string) error {
@@ -336,6 +355,8 @@ type proposal struct {
 // Each step is durable before the next. Replaying after a crash reuses both
 // the frozen review and any completed proposals or gate decisions.
 func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.Version, date string, edge *graph.Edge, edit *harness.Check, audit *AuditInput) error {
+	start := time.Now()
+	defer func() { s.OfflineWall += time.Since(start).Seconds() }()
 	summary := evolve.NewFeedback(v, s.Pending, s.Ledger)
 	// Compare across papers, without exposing the bank or paper identities.
 	current := map[review.Friction]bool{}
@@ -411,7 +432,7 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 					if edge == nil && !c.Ungated {
 						diagnosis := summary.Events
 						if p.Check.Diagnosis != "" {
-							diagnosis = evolve.Sanitize([]review.Friction{{Kind: "unresolved_concern", Category: "methodology", Summary: p.Check.Diagnosis}})
+							diagnosis = evolve.Sanitize([]review.Friction{{Kind: "diagnosis", Summary: p.Check.Diagnosis}})
 						}
 						if edit == nil {
 							pair, err := evolve.Construct(ctx, c.Evolver, diagnosis, &p.Usage)
@@ -431,7 +452,7 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 					}
 				} else {
 					p.Plan, p.Panel = initial.Plan, initial.Panel
-					p.Check.Tests = initial.Check.Tests
+					p.Check.Tests = developmentCases(initial.Check.Tests, p.Check.Tests)
 				}
 			}
 			if err := store.JSON(path, p); err != nil {
@@ -508,7 +529,34 @@ func (s *State) update(ctx context.Context, c Config, g *graph.Graph, v harness.
 		if r.Identity == "unchanged" || edge != nil || edit != nil || c.Ungated {
 			break
 		}
-		repair = fmt.Sprintf("\nRegenerate once. Previous gate targeted=%s, activation=%s, regression=%s. Correct the failed capability while preserving close exceptions.", r.Targeted, r.Activation, r.Regression)
+		if attempt == 0 {
+			// The author can revisit its own manifest. Never disclose expert cases,
+			// plugin output or evidence from the independent comparison.
+			own := p.Check.CheckManifest
+			if audit != nil {
+				own.Tests = harness.Pack{}
+			}
+			raw, err := json.Marshal(own)
+			if err != nil {
+				return err
+			}
+			repair = fmt.Sprintf("\nRepair this same method once, preserving its intended scope and completing any omitted development cases. Your previous manifest: %s\nGate targeted=%s, activation=%s, regression=%s.", raw, r.Targeted, r.Activation, r.Regression)
+			if n := len(r.Trials); n > 0 {
+				last := r.Trials[n-1]
+				repair += " " + last.Stage + " comparison: " + last.Assessment
+			}
+		}
 	}
 	return nil
+}
+
+// A repair may supply an omitted author example, never replace one that ran.
+func developmentCases(original, repair harness.Pack) harness.Pack {
+	keep := func(old, next harness.Input) harness.Input {
+		if len(old.Lines) > 0 {
+			return old
+		}
+		return next
+	}
+	return harness.Pack{Positive: keep(original.Positive, repair.Positive), Hard: keep(original.Hard, repair.Hard), Clean: keep(original.Clean, repair.Clean)}
 }

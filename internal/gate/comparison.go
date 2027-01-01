@@ -67,7 +67,7 @@ func runCase(ctx context.Context, model *llm.Client, v harness.Version, opts rev
 		fixed.Plan = []review.Assignment{task}
 	}
 	a, _, err := review.Replay(ctx, model, p, v, nil, opts, stage, fixed)
-	if err != nil {
+	if err != nil && !errors.Is(err, review.ErrWithheld) {
 		return paperResult{}, a.Online, err
 	}
 	return paperResult{Claims: a.Claims, Plan: a.Plan, Coverage: a.Coverage, Findings: a.Findings, Support: a.Support, Observations: a.Observations, Basis: a.Basis, Verdict: a.Synthesis}, a.Online, nil
@@ -86,7 +86,7 @@ func (p Proposal) compare(ctx context.Context, c *llm.Client, v harness.Version,
 			paperInput := paper.Bundle{ID: "case", Title: "Anonymous study", Lines: in.Lines, Attachments: in.Attachments, Venue: in.Venue}
 			a, _, err := review.Run(ctx, c, paperInput, v, nil, opts)
 			r.Offline.Add(a.Online)
-			if err != nil {
+			if err != nil && !errors.Is(err, review.ErrWithheld) {
 				return trial, err
 			}
 			fixed = a
